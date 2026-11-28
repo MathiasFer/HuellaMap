@@ -1,0 +1,6 @@
+bucket              = "huellamap-tfstate-REPLACE_WITH_PROD_ACCOUNT_ID-us-east-1"
+region              = "us-east-1"
+key                 = "prod/terraform.tfstate"
+encrypt             = true
+use_lockfile        = true
+allowed_account_ids = ["REPLACE_WITH_PROD_ACCOUNT_ID"]
