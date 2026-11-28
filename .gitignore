@@ -1,0 +1,84 @@
+# =========================
+# Terraform
+# =========================
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+backend.local.hcl
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# =========================
+# AWS and Secrets
+# =========================
+.aws/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials
+credentials.json
+secrets.json
+
+# =========================
+# Java / Spring Boot
+# =========================
+target/
+*.class
+*.jar
+!**/.mvn/wrapper/maven-wrapper.jar
+
+# =========================
+# Node.js / Frontend
+# =========================
+node_modules/
+dist/
+build/
+coverage/
+
+# =========================
+# Android
+# =========================
+.gradle/
+local.properties
+*.apk
+*.aab
+*.jks
+
+# =========================
+# Desktop / Electron
+# =========================
+release/
+out/
+
+# =========================
+# IDE
+# =========================
+.idea/
+.vscode/
+*.iml
+nbproject/private/
+
+# =========================
+# Operating System
+# =========================
+.DS_Store
+Thumbs.db
+
+# =========================
+# Logs and Temporary Files
+# =========================
+*.log
+*.tmp
+*.bak
