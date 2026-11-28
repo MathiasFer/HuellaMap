@@ -8,6 +8,7 @@
 *.tfvars
 *.tfvars.json
 !*.tfvars.example
+!infrastructure/terraform/environments/*/env.tfvars
 backend.local.hcl
 crash.log
 crash.*.log

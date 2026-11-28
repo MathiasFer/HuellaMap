@@ -1,0 +1,101 @@
+name: Terraform
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - qa
+      - prod
+    paths:
+      - "infrastructure/terraform/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        type: choice
+        options:
+          - qa
+          - prod
+        default: qa
+        required: true
+      action:
+        description: "Terraform action"
+        type: choice
+        options:
+          - plan
+          - apply
+        default: plan
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.event.inputs.environment || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Format and validate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+
+      - name: Check formatting
+        run: terraform fmt -check -recursive infrastructure/terraform/stacks infrastructure/terraform/modules
+
+      - name: Initialize without backend
+        run: terraform -chdir=infrastructure/terraform/stacks/platform init -backend=false
+
+      - name: Validate configuration
+        run: terraform -chdir=infrastructure/terraform/stacks/platform validate
+
+  terraform:
+    name: Terraform ${{ github.event.inputs.action }}
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+
+      - name: Verify AWS credentials are configured
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AWS_ACCESS_KEY_ID}" ] || [ -z "${AWS_SESSION_TOKEN}" ]; then
+            echo "::error::AWS credentials are missing or expired. Renew the AWS Academy credentials and refresh the repository secrets."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Run Terraform
+        shell: pwsh
+        run: ./infrastructure/terraform/deploy.ps1 -Environment "${{ github.event.inputs.environment }}" -Action "${{ github.event.inputs.action }}"
