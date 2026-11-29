@@ -29,6 +29,9 @@ selected only by the variable file and backend configuration passed by
   scan on push, AES256 encryption and an untagged image lifecycle policy.
 - `../../modules/compute`: Amazon Linux 2023 launch template, Auto Scaling
   Group, target group registration and CPU target tracking policy.
+- `../../modules/data`: Dedicated data EC2 instance, decoupled persistent gp3 EBS
+  volume, Docker Compose stack with PostgreSQL 16 (PostGIS), Apache Kafka 3.9
+  (KRaft single-node), Elasticsearch 8.17, systemd supervision and SSM secret retrieval.
 
 ## Account guard
 
@@ -63,6 +66,13 @@ evaluated.
 | `compute_autoscaling_group_name`, `compute_autoscaling_group_arn` | Auto Scaling Group verification and scaling operations |
 | `compute_scaling_policy_arn` | Target tracking policy inspection |
 | `compute_ami_id`, `compute_instance_profile_arn` | AMI and IAM verification |
+| `data_instance_id`, `data_instance_arn` | SSM Run Command and EC2 instance management |
+| `data_private_ip`, `data_public_ip` | Private application endpoint and outbound connectivity |
+| `data_volume_id` | Persistent EBS volume inspection and backup |
+| `data_postgres_host`, `data_postgres_port`, `data_postgres_endpoint` | PostgreSQL database connectivity for Identity and Reports services |
+| `data_kafka_bootstrap_servers`, `data_kafka_port` | Kafka bootstrap address for event producers/consumers |
+| `data_elasticsearch_endpoint`, `data_elasticsearch_port` | Elasticsearch HTTP endpoint for Search Service |
+| `data_secret_parameter_prefix` | SSM Parameter Store credential path |
 
 ## Container registry
 
@@ -225,3 +235,66 @@ Private subnets have no default route, so instances placed there cannot reach
 the internet. Before placing an Auto Scaling Group in the private subnets,
 decide between NAT gateways, VPC endpoints or public placement. The decision is
 tracked in ADR 0001.
+
+## Persistent data infrastructure (HM-21)
+
+HM-21 provisions a dedicated, stateful data EC2 instance hosting PostgreSQL 16
+(with PostGIS), Apache Kafka 3.9 (KRaft single-node), and Elasticsearch 8.17.
+Persistent storage is decoupled using a separate 50 GiB gp3 encrypted EBS volume
+protected with `prevent_destroy = true`.
+
+### 1. Secret provisioning (Prerequisite)
+
+Before applying the data infrastructure, store the service passwords in AWS Systems
+Manager Parameter Store as SecureString parameters. No passwords are stored in git or
+Terraform:
+
+```powershell
+# Auto-generate cryptographically secure passwords for QA
+.\scripts\provision-data-secrets.ps1 -Environment qa -AwsProfile huellamap-qa -AutoGenerate
+```
+
+Parameters created:
+- `/huellamap/<env>/data/postgres/admin-password`
+- `/huellamap/<env>/data/postgres/keycloak-password`
+- `/huellamap/<env>/data/postgres/reports-password`
+- `/huellamap/<env>/data/elasticsearch/password`
+- `/huellamap/<env>/data/elasticsearch/search-password`
+
+### 2. Staged deployment
+
+```powershell
+# 1. Preview changes; existing QA/PROD plans currently show 0 add, 1 in-place
+#    data-instance user-data update, and 0 destroy.
+.\deploy.ps1 -Environment qa -Action plan -AwsProfile huellamap-qa
+
+# 2. Apply infrastructure under explicit user authorization
+.\deploy.ps1 -Environment qa -Action apply -AwsProfile huellamap-qa
+```
+
+### 3. Remote service verification
+
+Audit EBS mount, Docker health, database roles, Kafka broker, and Elasticsearch
+via AWS Systems Manager Run Command (no SSH required):
+
+```powershell
+.\scripts\verify-data-services.ps1 -Environment qa -AwsProfile huellamap-qa
+```
+
+### 4. Recovery and maintenance runbook
+
+- **Safe instance replacement:** The persistent EBS volume retains all data.
+  If the EC2 instance is terminated or replaced, the new instance attaches the
+  volume, detects the existing filesystem with `blkid`, and mounts it without formatting.
+- **Service refresh:** To reload SSM-backed environment values and converge the
+  running Compose project without instance replacement:
+  ```powershell
+  # Refresh the QA Compose stack; use the PROD project name and profile for PROD.
+  aws ssm send-command --profile huellamap-qa --instance-ids <data-instance-id> `
+    --document-name "AWS-RunShellScript" `
+    --parameters 'commands=["/opt/huellamap/fetch-secrets.sh", "docker compose --project-name huellamap-qa-data --project-directory /opt/huellamap --file /opt/huellamap/compose.yaml up --detach --remove-orphans --wait --wait-timeout 600"]'
+  ```
+- **PostgreSQL logical backup:**
+  ```bash
+  docker exec huellamap-qa-postgres pg_dump -U huellamap_admin reports > reports.sql
+  ```

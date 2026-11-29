@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Redirect stdout and stderr to userdata log and system console
+exec > >(tee -a /var/log/huellamap-data-userdata.log | logger -t huellamap-data -s 2>/dev/console) 2>&1
+
+echo "======================================================================"
+echo "[init] HuellaMap Data Node Bootstrap Starting: $(date -u)"
+echo "[init] Environment: ${environment}, Region: ${aws_region}, Private IP: ${private_ip}"
+echo "======================================================================"
+
+# 1. Kernel parameter configuration for Elasticsearch
+echo "[kernel] Configuring vm.max_map_count for Elasticsearch..."
+echo "vm.max_map_count=262144" > /etc/sysctl.d/99-elasticsearch.conf
+sysctl --system
+
+# 2. Package installation (Docker, nvme-cli, AWS CLI is preinstalled on AL2023)
+echo "[packages] Installing Docker and NVMe management utilities..."
+dnf update -y --releasever=latest
+dnf install -y docker nvme-cli
+
+# 3. Docker daemon configuration (log rotation)
+echo "[docker] Configuring Docker daemon log rotation..."
+mkdir -p /etc/docker
+cat <<'EOF' > /etc/docker/daemon.json
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  }
+}
+EOF
+
+systemctl daemon-reload
+systemctl enable --now docker
+
+# 4. Install the pinned Docker Compose CLI plugin compatible with Docker Engine 25.
+echo "[docker] Installing pinned Docker Compose v2.29.7..."
+COMPOSE_VERSION="v2.29.7"
+COMPOSE_PLUGIN="/usr/local/lib/docker/cli-plugins/docker-compose"
+normalize_compose_version() {
+    local raw
+    raw="$(docker compose version 2>/dev/null)" || return 1
+    printf '%s\n' "$raw" |
+        tr -d '\r' |
+        sed -E \
+            -e 's/^[[:space:]]*Docker Compose version[[:space:]]*//' \
+            -e 's/^[[:space:]]*v[[:space:]]*//' \
+            -e 's/^[[:space:]]+//' \
+            -e 's/[[:space:]]+$//'
+}
+CURRENT_COMPOSE_VERSION="$(normalize_compose_version 2>/dev/null || true)"
+if [[ "$CURRENT_COMPOSE_VERSION" != "2.29.7" ]]; then
+    install -d -m 755 /usr/local/lib/docker/cli-plugins
+    curl -fsSL "https://github.com/docker/compose/releases/download/$COMPOSE_VERSION/docker-compose-linux-x86_64" -o "$COMPOSE_PLUGIN"
+    chmod 755 "$COMPOSE_PLUGIN"
+fi
+CURRENT_COMPOSE_VERSION="$(normalize_compose_version 2>/dev/null || true)"
+if [[ "$CURRENT_COMPOSE_VERSION" != "2.29.7" ]]; then
+    echo "[docker] ERROR: Expected Docker Compose $COMPOSE_VERSION; normalized version was '$CURRENT_COMPOSE_VERSION'." >&2
+    exit 1
+fi
+if [[ -L /usr/local/bin/docker-compose ]] && [[ "$(readlink -f /usr/local/bin/docker-compose)" == "$(readlink -f "$COMPOSE_PLUGIN")" ]]; then
+    rm /usr/local/bin/docker-compose
+fi
+
+# 5. Persistent EBS volume attachment and mounting
+DATA_VOL_ID="${data_volume_id}"
+VOL_ID_STRIPPED=$(echo "$DATA_VOL_ID" | tr -d '-')
+FILESYSTEM_LABEL="${filesystem_label}"
+MOUNT_POINT="/mnt/huellamap-data"
+
+echo "[storage] Waiting for persistent EBS volume $DATA_VOL_ID to attach..."
+DEVICE=""
+for i in $(seq 1 60); do
+    BY_ID="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$VOL_ID_STRIPPED"
+    if [[ -b "$BY_ID" ]]; then
+        DEVICE="$BY_ID"
+        break
+    fi
+    for dev in /dev/nvme*n1; do
+        if [[ -b "$dev" ]] && command -v /sbin/ebsnvme-id >/dev/null 2>&1; then
+            if /sbin/ebsnvme-id "$dev" 2>/dev/null | grep -Fq "$DATA_VOL_ID"; then
+                DEVICE="$dev"
+                break 2
+            fi
+        fi
+    done
+    sleep 2
+done
+
+if [[ -z "$DEVICE" ]]; then
+    echo "[storage] ERROR: Persistent volume $DATA_VOL_ID not found after 120 seconds." >&2
+    exit 1
+fi
+
+REAL_DEV="$(readlink -f "$DEVICE")"
+echo "[storage] Persistent volume detected at $DEVICE ($REAL_DEV)"
+
+mkdir -p "$MOUNT_POINT"
+
+# Idempotent filesystem check: never format an existing filesystem
+FS_TYPE="$(blkid -o value -s TYPE "$REAL_DEV" || true)"
+if [[ -z "$FS_TYPE" ]]; then
+    SIGNATURES="$(wipefs -n "$REAL_DEV")"
+    if [[ -n "$SIGNATURES" ]]; then
+        echo "[storage] ERROR: Unrecognized filesystem signature(s) found on intended volume; refusing to format." >&2
+        echo "$SIGNATURES" >&2
+        exit 1
+    fi
+    PARTITIONS="$(lsblk -nrpo NAME,TYPE "$REAL_DEV" | awk '$2 == "part" { print $1 }')"
+    if [[ -n "$PARTITIONS" ]]; then
+        echo "[storage] ERROR: Partitions found on intended volume; refusing to format the whole device." >&2
+        echo "$PARTITIONS" >&2
+        exit 1
+    fi
+    if (( $${#FILESYSTEM_LABEL} < 1 || $${#FILESYSTEM_LABEL} > 12 )); then
+        echo "[storage] ERROR: XFS filesystem label must be 1 to 12 characters." >&2
+        exit 1
+    fi
+    echo "[storage] Formatting new volume $REAL_DEV with XFS..."
+    mkfs.xfs -L "$FILESYSTEM_LABEL" "$REAL_DEV"
+    FS_TYPE="xfs"
+else
+    echo "[storage] Preserving existing $FS_TYPE filesystem on $REAL_DEV."
+fi
+
+UUID="$(blkid -o value -s UUID "$REAL_DEV")"
+if [[ -z "$UUID" ]]; then
+    echo "[storage] ERROR: Unable to retrieve UUID for $REAL_DEV" >&2
+    exit 1
+fi
+
+if ! grep -q "$UUID" /etc/fstab; then
+    echo "UUID=$UUID $MOUNT_POINT $FS_TYPE defaults,nofail 0 2" >> /etc/fstab
+fi
+
+if ! mountpoint -q "$MOUNT_POINT"; then
+    mount "$MOUNT_POINT"
+else
+    MOUNTED_UUID="$(findmnt -n -o UUID --target "$MOUNT_POINT")"
+    if [[ "$MOUNTED_UUID" != "$UUID" ]]; then
+        echo "[storage] ERROR: $MOUNT_POINT is mounted from a different filesystem; refusing to continue." >&2
+        exit 1
+    fi
+fi
+echo "[storage] Mounted $MOUNT_POINT successfully (UUID: $UUID)."
+
+# 6. Service data directory structure and permissions
+echo "[storage] Preparing service data directories..."
+mkdir -p "$MOUNT_POINT/postgres" "$MOUNT_POINT/kafka" "$MOUNT_POINT/elasticsearch"
+chown -R 999:999 "$MOUNT_POINT/postgres"
+chmod 700 "$MOUNT_POINT/postgres"
+
+chown -R 1000:1000 "$MOUNT_POINT/kafka"
+chmod 750 "$MOUNT_POINT/kafka"
+
+chown -R 1000:0 "$MOUNT_POINT/elasticsearch"
+chmod 750 "$MOUNT_POINT/elasticsearch"
+
+# 7. Write application files and configuration
+mkdir -p /opt/huellamap
+
+cat <<'EOF_SECRETS_MAP' > /opt/huellamap/secrets.map
+${secret_mapping}
+EOF_SECRETS_MAP
+chmod 600 /opt/huellamap/secrets.map
+
+cat <<'EOF_FETCH' > /opt/huellamap/fetch-secrets.sh
+${fetch_secrets_script}
+EOF_FETCH
+chmod 700 /opt/huellamap/fetch-secrets.sh
+
+cat <<'EOF_INIT' > /opt/huellamap/init-databases.sh
+${init_script}
+EOF_INIT
+chmod 755 /opt/huellamap/init-databases.sh
+
+cat <<'EOF_ES_INIT' > /opt/huellamap/init-elasticsearch.sh
+${init_elasticsearch_script}
+EOF_ES_INIT
+chmod 700 /opt/huellamap/init-elasticsearch.sh
+
+cat <<'EOF_COMPOSE' > /opt/huellamap/compose.yaml
+${compose}
+EOF_COMPOSE
+chmod 600 /opt/huellamap/compose.yaml
+
+# 8. Fetch secrets from SSM Parameter Store
+echo "[secrets] Fetching secrets for container environment..."
+/opt/huellamap/fetch-secrets.sh
+
+# 9. Register and start systemd service
+echo "[systemd] Registering huellamap-data service..."
+cat <<'EOF_SERVICE' > /etc/systemd/system/huellamap-data.service
+[Unit]
+Description=HuellaMap Persistent Data Stack
+After=docker.service network-online.target
+Requires=docker.service network-online.target
+ConditionPathIsMountPoint=/mnt/huellamap-data
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/huellamap
+ExecStartPre=/opt/huellamap/fetch-secrets.sh
+ExecStartPre=/usr/bin/test -d /mnt/huellamap-data/postgres
+ExecStartPre=/usr/bin/test -d /mnt/huellamap-data/kafka
+ExecStartPre=/usr/bin/test -d /mnt/huellamap-data/elasticsearch
+ExecStart=/usr/bin/docker compose --project-name huellamap-${environment}-data --project-directory /opt/huellamap --file /opt/huellamap/compose.yaml up --detach --remove-orphans --wait --wait-timeout 600
+ExecStartPost=/opt/huellamap/init-elasticsearch.sh
+ExecStop=/usr/bin/docker compose --project-name huellamap-${environment}-data --project-directory /opt/huellamap --file /opt/huellamap/compose.yaml down
+ExecReload=/usr/bin/docker compose --project-name huellamap-${environment}-data --project-directory /opt/huellamap --file /opt/huellamap/compose.yaml restart
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target
+EOF_SERVICE
+
+systemctl daemon-reload
+systemctl enable --now huellamap-data.service
+
+echo "======================================================================"
+echo "[init] HuellaMap Data Node Bootstrap Completed Successfully: $(date -u)"
+echo "======================================================================"

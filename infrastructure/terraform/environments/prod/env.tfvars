@@ -34,6 +34,8 @@ compute_desired_capacity       = 1
 compute_max_size               = 2
 compute_target_cpu_utilization = 65
 
+data_private_ip = "10.20.10.10"
+
 extra_tags = {
   Ticket = "HM-18"
   Sprint = "Sprint-1"
