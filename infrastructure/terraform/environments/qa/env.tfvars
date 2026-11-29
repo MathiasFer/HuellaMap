@@ -4,7 +4,7 @@ project_name = "huellamap"
 
 expected_account_id = "485209667102"
 
-vpc_cidr            = "10.10.0.0/16"
+vpc_cidr             = "10.10.0.0/16"
 public_subnet_cidrs  = ["10.10.0.0/20", "10.10.16.0/20"]
 private_subnet_cidrs = ["10.10.32.0/20", "10.10.48.0/20"]
 

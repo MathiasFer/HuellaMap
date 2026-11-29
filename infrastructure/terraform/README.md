@@ -6,17 +6,18 @@ Infrastructure as Code for the HuellaMap platform.
 
 ```
 infrastructure/terraform/
-â”œâ”€â”€ bootstrap/            HM-15 remote state bootstrap. Not managed by HM-16.
-â”œâ”€â”€ stacks/
-â”‚   â””â”€â”€ platform/         Single root module. Identical for QA and Production.
-â”œâ”€â”€ environments/
-â”‚   â”œâ”€â”€ qa/               backend.hcl, env.tfvars, README.md
-â”‚   â”œâ”€â”€ prod/             backend.hcl.example, env.tfvars.example, README.md
-â”‚   â””â”€â”€ shared/           Reserved for cross environment resources.
-â”œâ”€â”€ modules/
-â”‚   â”œâ”€â”€ networking/       VPC, subnets, internet gateway, route tables.
-â”‚   â””â”€â”€ security/         Load balancer, application and data security groups.
-â””â”€â”€ deploy.ps1            Single execution entrypoint.
+├── bootstrap/            HM-15 remote state bootstrap. Not managed by HM-16.
+├── stacks/
+│   └── platform/         Single root module. Identical for QA and Production.
+├── environments/
+│   ├── qa/               backend.hcl, env.tfvars, README.md
+│   ├── prod/             backend.hcl.example, env.tfvars.example, README.md
+│   └── shared/           Reserved for cross environment resources.
+├── modules/
+│   ├── networking/       VPC, subnets, internet gateway, route tables.
+│   ├── security/         Load balancer, application and data security groups.
+│   └── load-balancer/    Internet facing ALB, target groups and listeners.
+└── deploy.ps1            Single execution entrypoint.
 ```
 
 Three layers keep the environments isolated without duplicating code:
@@ -107,4 +108,5 @@ Until the templates are completed, production actions fail fast.
 ## Documentation
 
 - ADR: `docs/adr/0001-single-codebase-multi-environment-strategy.md`
+- ADR: `docs/adr/0002-public-application-load-balancer.md`
 - Stack inputs and outputs: `stacks/platform/README.md`

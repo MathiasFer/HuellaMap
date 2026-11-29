@@ -122,3 +122,58 @@ output "autoscaling_subnet_ids" {
   description = "Private subnet identifiers for an Auto Scaling Group. Private subnets have no internet route, review the egress trade off documented in the stack README before placing egress dependent workloads there."
   value       = module.networking.private_subnet_ids
 }
+
+output "alb_arn" {
+  description = "ARN of the internet facing Application Load Balancer"
+  value       = module.load_balancer.load_balancer_arn
+}
+
+output "alb_name" {
+  description = "Name of the internet facing Application Load Balancer"
+  value       = module.load_balancer.load_balancer_name
+}
+
+output "alb_dns_name" {
+  description = "Public DNS name of the Application Load Balancer"
+  value       = module.load_balancer.load_balancer_dns_name
+}
+
+output "alb_zone_id" {
+  description = "Canonical hosted zone ID of the Application Load Balancer, used for Route 53 alias records"
+  value       = module.load_balancer.load_balancer_zone_id
+}
+
+output "alb_arn_suffix" {
+  description = "ARN suffix of the Application Load Balancer, used to build CloudWatch metric dimensions"
+  value       = module.load_balancer.load_balancer_arn_suffix
+}
+
+output "alb_http_listener_arn" {
+  description = "ARN of the HTTP listener on port 80"
+  value       = module.load_balancer.http_listener_arn
+}
+
+output "alb_https_listener_arn" {
+  description = "ARN of the HTTPS listener, null while HTTPS is disabled"
+  value       = module.load_balancer.https_listener_arn
+}
+
+output "alb_target_group_arn" {
+  description = "ARN of the target group used by the default listener action"
+  value       = module.load_balancer.target_group_arn
+}
+
+output "alb_target_group_arns" {
+  description = "Map of target group keys to ARNs"
+  value       = module.load_balancer.target_group_arns
+}
+
+output "alb_target_group_names" {
+  description = "Map of target group keys to target group names"
+  value       = module.load_balancer.target_group_names
+}
+
+output "alb_target_group_arn_suffix" {
+  description = "ARN suffix of the default target group, used to build CloudWatch metric dimensions"
+  value       = module.load_balancer.target_group_arn_suffix
+}

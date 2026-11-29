@@ -123,3 +123,68 @@ variable "extra_tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "lb_target_groups" {
+  description = "Target groups consumed by the load balancer module, keyed by service name. The supported attributes are documented in modules/load-balancer/variables.tf."
+  type        = any
+
+  default = {
+    app = {
+      port                 = 8080
+      health_check_path    = "/"
+      health_check_matcher = "200-399"
+    }
+  }
+}
+
+variable "lb_default_target_group_key" {
+  description = "Key of the target group used once the load balancer default action becomes forward"
+  type        = string
+  default     = "app"
+}
+
+variable "lb_default_action" {
+  description = "Default action of the load balancer listeners. fixed-response returns HTTP 200 while no application targets exist, forward routes traffic to the default target group."
+  type        = string
+  default     = "fixed-response"
+
+  validation {
+    condition     = contains(["fixed-response", "forward"], var.lb_default_action)
+    error_message = "lb_default_action must be fixed-response or forward."
+  }
+}
+
+variable "lb_listener_rules" {
+  description = "Load balancer listener rules evaluated before the default action, keyed by rule name. Used for a reverse proxy or per service routing."
+  type        = any
+  default     = {}
+}
+
+variable "lb_https_enabled" {
+  description = "Creates the HTTPS listener. Requires lb_certificate_arn once the domain is available."
+  type        = bool
+  default     = false
+}
+
+variable "lb_certificate_arn" {
+  description = "ACM certificate ARN used by the HTTPS listener. Empty until the domain is available."
+  type        = string
+  default     = null
+}
+
+variable "lb_enable_deletion_protection" {
+  description = "Prevents accidental deletion of the load balancer. Recommended for production only."
+  type        = bool
+  default     = false
+}
+
+variable "lb_idle_timeout" {
+  description = "Idle connection timeout of the load balancer in seconds"
+  type        = number
+  default     = 60
+
+  validation {
+    condition     = var.lb_idle_timeout >= 1 && var.lb_idle_timeout <= 4000
+    error_message = "lb_idle_timeout must be between 1 and 4000 seconds."
+  }
+}
