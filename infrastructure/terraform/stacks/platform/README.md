@@ -12,7 +12,7 @@ selected only by the variable file and backend configuration passed by
 | `versions.tf` | Terraform and AWS provider version constraints |
 | `providers.tf` | AWS provider with environment aware default tags |
 | `variables.tf` | All tunable inputs with validation rules |
-| `main.tf` | `networking`, `security`, `ecr` and `load_balancer` module calls |
+| `main.tf` | `networking`, `security`, `ecr`, `compute` and `load_balancer` module calls |
 | `guards.tf` | Caller identity precondition |
 | `outputs.tf` | Stable outputs consumed by future stacks |
 
@@ -27,6 +27,8 @@ selected only by the variable file and backend configuration passed by
   target groups, HTTP and HTTPS listeners and listener rules.
 - `../../modules/ecr`: private container repositories with immutable tags,
   scan on push, AES256 encryption and an untagged image lifecycle policy.
+- `../../modules/compute`: Amazon Linux 2023 launch template, Auto Scaling
+  Group, target group registration and CPU target tracking policy.
 
 ## Account guard
 
@@ -57,6 +59,10 @@ evaluated.
 | `aws_account_id`, `aws_region`, `environment` | Deployment verification |
 | `ecr_repository_names`, `ecr_repository_urls`, `ecr_repository_arns` | Docker push, Docker pull and IAM policy resources |
 | `ecr_registry_id`, `ecr_registry_url` | Registry host for login and CI configuration |
+| `compute_launch_template_id`, `compute_launch_template_latest_version`, `compute_launch_template_name` | Launch template verification and controlled instance refresh |
+| `compute_autoscaling_group_name`, `compute_autoscaling_group_arn` | Auto Scaling Group verification and scaling operations |
+| `compute_scaling_policy_arn` | Target tracking policy inspection |
+| `compute_ami_id`, `compute_instance_profile_arn` | AMI and IAM verification |
 
 ## Container registry
 
@@ -71,6 +77,116 @@ environment (three repositories, three lifecycle policies and one registry
 scanning configuration). Image tagging, QA to production promotion by
 digest, IAM policy templates and the cost reference are documented in the
 Terraform README and ADR 0004.
+
+## Compute
+
+HM-20 adds the `compute` module: one Amazon Linux 2023 launch template, one
+Auto Scaling Group in the two public subnets with a public IPv4 address, one
+target group registration and one CPU target tracking policy at 65 percent.
+Instances are `t3.small` On-Demand with standard CPU credits, an encrypted
+20 GiB gp3 root volume, IMDSv2 required, and the existing
+`LabInstanceProfile`. Inbound is unchanged: only port 8080 from the load
+balancer security group. Inputs: `compute_instance_type`, `compute_ami_id`,
+`compute_min_size`, `compute_desired_capacity`, `compute_max_size`,
+`compute_target_cpu_utilization`, `compute_health_check_grace_period`,
+`compute_instance_warmup`, `compute_root_volume_size` and
+`compute_associate_public_ip_address`. Design decisions and the cost
+reference are documented in ADR 0005.
+
+### Staged deployment runbook
+
+**Stage A (compute only, the endpoint keeps answering the fixed HTTP 200).**
+
+```powershell
+cd infrastructure/terraform
+
+# 1. Plan and apply QA first
+./deploy.ps1 -Environment qa -Action plan  -AwsProfile huellamap-qa   # Plan: 3 to add, 0 to change, 0 to destroy
+./deploy.ps1 -Environment qa -Action apply -AwsProfile huellamap-qa   # requires explicit authorization
+
+# 2. Launch template verification
+$lt = (./deploy.ps1 -Environment qa -Action output -Json -AwsProfile huellamap-qa | ConvertFrom-Json)
+$lt.compute_launch_template_id.value
+aws ec2 describe-launch-template-templates --profile huellamap-qa `
+  --launch-template-ids $lt.compute_launch_template_id.value `
+  --query 'LaunchTemplates[0].{Latest:LatestVersionNumber,AMI:LaunchTemplateData.ImageId,Type:LaunchTemplateData.InstanceType,IMDS:LaunchTemplateData.MetadataOptions.HttpTokens}'
+
+# 3. Auto Scaling Group verification
+aws autoscaling describe-auto-scaling-groups --profile huellamap-qa `
+  --auto-scaling-group-names $lt.compute_autoscaling_group_name.value `
+  --query 'AutoScalingGroups[0].{Min:MinSize,Desired:DesiredCapacity,Max:MaxSize,Health:HealthCheckType,Grace:HealthCheckGracePeriod,Instances:Instances[].{id:InstanceId,state:LifecycleState}}'
+
+# 4. EC2 instance verification
+aws ec2 describe-instances --profile huellamap-qa `
+  --filters "Name=tag:Name,Values=huellamap-qa-app" "Name=instance-state-name,Values=running" `
+  --query 'Reservations[].Instances[].{id:InstanceId,az:Placement.AvailabilityZone,ip:PublicIpAddress,type:InstanceType}'
+
+# 5. Cloud-init diagnostics (SSM session or EC2 serial/system log)
+aws ssm start-session --profile huellamap-qa --target <instance-id>   # then:
+#   cloud-init status --long
+#   tail -n 50 /var/log/huellamap-userdata.log
+#   sudo tail -n 50 /var/log/cloud-init-output.log
+
+# 6. ECR authentication verification (the same check the user data performs)
+aws ssm start-session --profile huellamap-qa --target <instance-id>   # then:
+#   aws ecr get-login-password --region us-east-1 >/dev/null && echo ECR_OK
+#   the token itself must never be printed or logged
+
+# 7. Target group health: expect "unused" (Target.NotInUse) while no
+#    listener uses the target group. This is expected in Stage A.
+aws elbv2 describe-target-health --profile huellamap-qa `
+  --target-group-arn <app-target-group-arn>
+
+# 8. HTTP endpoint verification: still the fixed response
+$albDns = $lt.alb_dns_name.value
+(Invoke-WebRequest -UseBasicParsing "http://$albDns").Content   # HuellaMap qa - OK
+```
+
+**Stage B (activate forwarding, only after steps 2 to 8 pass).**
+
+```powershell
+# 1. In environments/qa/env.tfvars set: lb_default_action = "forward"
+./deploy.ps1 -Environment qa -Action plan  -AwsProfile huellamap-qa   # 1 to update (listener default action, in place)
+./deploy.ps1 -Environment qa -Action apply -AwsProfile huellamap-qa   # requires explicit authorization
+
+# 2. The target group must now report healthy and the traffic source InService
+aws elbv2 describe-target-health --profile huellamap-qa --target-group-arn <app-target-group-arn>
+aws autoscaling describe-traffic-sources --profile huellamap-qa --auto-scaling-group-name <asg-name>
+
+# 3. The HTTP endpoint now returns the compute instance page
+(Invoke-WebRequest -UseBasicParsing "http://$albDns").Content   # HuellaMap qa compute instance
+```
+
+Repeat Stage A and then Stage B for production
+(`-AwsProfile huellamap-prod`) only after QA passes both stages. The
+production listener keeps its deletion protection throughout.
+
+**Rollback.** Set `lb_default_action = "fixed-response"` again and apply:
+the listener default action updates in place, the load balancer is never
+replaced, and the endpoint answers the fixed HTTP 200 immediately.
+
+**Scale QA to zero (cost control).** Set `compute_min_size = 0` in
+`environments/qa/env.tfvars` and apply, then run
+`aws autoscaling update-auto-scaling-group --profile huellamap-qa
+--auto-scaling-group-name <asg-name> --desired-capacity 0`.
+`desired_capacity` is ignored by Terraform on purpose, so the value set by
+the scaling policy or by the CLI persists, while `min_size` and `max_size`
+remain Terraform-managed. To restore, set `compute_min_size = 1` and apply:
+the Auto Scaling Group raises desired capacity back to the minimum.
+
+**Desired capacity drift and instance replacement.** A plan that shows only
+`desired_capacity` changing means the target tracking policy or an operator
+scaled the group; applying is harmless because the attribute is ignored.
+Launch template edits (for example a new AMI) create a new template version
+and do not replace running instances. To replace them on purpose:
+
+```powershell
+aws autoscaling start-instance-refresh --profile huellamap-qa `
+  --auto-scaling-group-name <asg-name> `
+  --preferences MinHealthyPercentage=50,InstanceWarmup=300
+```
+
+The refresh is rolling and configured with auto rollback in the module.
 
 ## Load balancer
 

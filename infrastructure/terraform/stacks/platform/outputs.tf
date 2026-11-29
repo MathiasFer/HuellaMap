@@ -202,3 +202,38 @@ output "ecr_registry_url" {
   description = "ECR registry host URL without a repository path"
   value       = module.ecr.registry_url
 }
+
+output "compute_launch_template_id" {
+  description = "Identifier of the application launch template"
+  value       = module.compute.launch_template_id
+}
+
+output "compute_launch_template_latest_version" {
+  description = "Latest version number of the application launch template"
+  value       = module.compute.launch_template_latest_version
+}
+
+output "compute_autoscaling_group_name" {
+  description = "Name of the application Auto Scaling Group"
+  value       = module.compute.autoscaling_group_name
+}
+
+output "compute_autoscaling_group_arn" {
+  description = "ARN of the application Auto Scaling Group"
+  value       = module.compute.autoscaling_group_arn
+}
+
+output "compute_scaling_policy_arn" {
+  description = "ARN of the CPU target tracking scaling policy"
+  value       = module.compute.scaling_policy_arn
+}
+
+output "compute_ami_id" {
+  description = "AMI identifier resolved for the application launch template"
+  value       = module.compute.ami_id
+}
+
+output "compute_instance_profile_arn" {
+  description = "ARN of the instance profile attached to the application instances"
+  value       = module.compute.instance_profile_arn
+}

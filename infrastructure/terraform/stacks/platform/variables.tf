@@ -216,3 +216,113 @@ variable "ecr_enable_registry_scanning" {
   type        = bool
   default     = true
 }
+
+variable "compute_instance_type" {
+  description = "EC2 instance type of the application hosts behind the load balancer"
+  type        = string
+  default     = "t3.small"
+
+  validation {
+    condition     = can(regex("^[a-z0-9]+\\.[a-z0-9]+[a-z0-9-]*$", var.compute_instance_type))
+    error_message = "compute_instance_type must be a valid EC2 instance type identifier such as t3.small."
+  }
+}
+
+variable "compute_ami_id" {
+  description = "Optional AMI override. When null the official Amazon Linux 2023 x86_64 AMI is resolved from the public SSM parameter."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.compute_ami_id == null || can(regex("^ami-[0-9a-f]{8,17}$", var.compute_ami_id))
+    error_message = "compute_ami_id must be null or a valid AMI identifier starting with ami-."
+  }
+}
+
+variable "compute_min_size" {
+  description = "Minimum number of application instances. Set to 0 together with a scaling operation to pause the environment for cost control."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.compute_min_size >= 0 && var.compute_min_size <= 10
+    error_message = "compute_min_size must be between 0 and 10."
+  }
+
+  validation {
+    condition     = var.compute_min_size <= var.compute_desired_capacity && var.compute_desired_capacity <= var.compute_max_size
+    error_message = "compute_min_size, compute_desired_capacity and compute_max_size must satisfy min <= desired <= max."
+  }
+}
+
+variable "compute_desired_capacity" {
+  description = "Initial number of application instances. Ignored after creation so the target tracking policy and deliberate scaling operations keep ownership of the value."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.compute_desired_capacity >= 0 && var.compute_desired_capacity <= 10
+    error_message = "compute_desired_capacity must be between 0 and 10."
+  }
+}
+
+variable "compute_max_size" {
+  description = "Maximum number of application instances the Auto Scaling Group may grow to"
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.compute_max_size >= 1 && var.compute_max_size <= 10
+    error_message = "compute_max_size must be between 1 and 10."
+  }
+}
+
+variable "compute_target_cpu_utilization" {
+  description = "Average CPU utilization percent that drives the target tracking scaling policy"
+  type        = number
+  default     = 65
+
+  validation {
+    condition     = var.compute_target_cpu_utilization >= 1 && var.compute_target_cpu_utilization <= 100
+    error_message = "compute_target_cpu_utilization must be between 1 and 100."
+  }
+}
+
+variable "compute_health_check_grace_period" {
+  description = "Seconds after launch during which ELB health check failures do not count against the instance"
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.compute_health_check_grace_period >= 60 && var.compute_health_check_grace_period <= 3600
+    error_message = "compute_health_check_grace_period must be between 60 and 3600 seconds."
+  }
+}
+
+variable "compute_instance_warmup" {
+  description = "Seconds an instance is considered warming up, used by the Auto Scaling Group and by rolling instance refreshes"
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.compute_instance_warmup >= 60 && var.compute_instance_warmup <= 3600
+    error_message = "compute_instance_warmup must be between 60 and 3600 seconds."
+  }
+}
+
+variable "compute_root_volume_size" {
+  description = "Size of the encrypted gp3 root volume of the application instances in GiB"
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.compute_root_volume_size >= 8 && var.compute_root_volume_size <= 100
+    error_message = "compute_root_volume_size must be between 8 and 100 GiB."
+  }
+}
+
+variable "compute_associate_public_ip_address" {
+  description = "Assigns a public IPv4 address to the application instances. Required for outbound HTTPS while no NAT gateway exists."
+  type        = bool
+  default     = true
+}
