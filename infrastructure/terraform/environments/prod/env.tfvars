@@ -23,6 +23,17 @@ app_egress_cidr_blocks  = ["0.0.0.0/0"]
 # default (false) so that the lab can still destroy its resources.
 lb_enable_deletion_protection = true
 
+# HM-20 Stage A: compute exists and registers with the target group, but the
+# listener keeps answering the fixed HTTP 200 until Stage B verifies healthy
+# targets and switches lb_default_action to "forward".
+lb_default_action = "forward"
+
+compute_instance_type          = "t3.small"
+compute_min_size               = 1
+compute_desired_capacity       = 1
+compute_max_size               = 2
+compute_target_cpu_utilization = 65
+
 extra_tags = {
   Ticket = "HM-18"
   Sprint = "Sprint-1"

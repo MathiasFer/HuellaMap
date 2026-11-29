@@ -17,7 +17,8 @@ infrastructure/terraform/
 │   ├── networking/       VPC, subnets, internet gateway, route tables.
 │   ├── security/         Load balancer, application and data security groups.
 │   ├── load-balancer/    Internet facing ALB, target groups and listeners.
-│   └── ecr/              Private container registries for the three services.
+│   ├── ecr/              Private container registries for the three services.
+│   └── compute/          Launch template, Auto Scaling Group and CPU scaling.
 └── deploy.ps1            Single execution entrypoint.
 ```
 
@@ -271,4 +272,5 @@ Until the templates are completed, production actions fail fast.
 - ADR: `docs/adr/0002-public-application-load-balancer.md`
 - ADR: `docs/adr/0003-production-account-onboarding.md`
 - ADR: `docs/adr/0004-amazon-ecr-container-registry.md`
+- ADR: `docs/adr/0005-ec2-auto-scaling-compute.md`
 - Stack inputs and outputs: `stacks/platform/README.md`

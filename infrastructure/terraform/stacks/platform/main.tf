@@ -37,6 +37,33 @@ module "ecr" {
   tags                     = var.extra_tags
 }
 
+module "compute" {
+  source = "../../modules/compute"
+
+  project_name      = var.project_name
+  environment       = var.environment
+  aws_region        = var.aws_region
+  public_subnet_ids = module.networking.public_subnet_ids
+
+  app_security_group_id = module.security.app_security_group_id
+  target_group_arns     = [module.load_balancer.target_group_arn]
+
+  instance_type               = var.compute_instance_type
+  ami_id                      = var.compute_ami_id
+  min_size                    = var.compute_min_size
+  desired_capacity            = var.compute_desired_capacity
+  max_size                    = var.compute_max_size
+  target_cpu_utilization      = var.compute_target_cpu_utilization
+  health_check_grace_period   = var.compute_health_check_grace_period
+  instance_warmup             = var.compute_instance_warmup
+  root_volume_size            = var.compute_root_volume_size
+  associate_public_ip_address = var.compute_associate_public_ip_address
+
+  tags = merge(var.extra_tags, {
+    Ticket = "HM-20"
+  })
+}
+
 module "load_balancer" {
   source = "../../modules/load-balancer"
 
