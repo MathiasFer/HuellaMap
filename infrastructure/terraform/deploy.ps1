@@ -11,9 +11,20 @@
     - The AWS account is validated before init, plan, apply, output or destroy.
     - Credentials are never printed and never stored by this script.
     - The bootstrap directory is never touched by the formatting action.
+    - Without -AwsProfile the default AWS credential chain is used, which keeps
+      the GitHub Actions workflow (environment credentials) unchanged.
+    - With -AwsProfile both the AWS CLI and Terraform resolve credentials from
+      the same named local profile. Conflicting AWS environment variables are
+      detected, ignored for the duration of the run and restored afterwards.
+    - apply always regenerates the environment plan file and applies exactly
+      that saved plan, never a bare configuration.
+    - destroy on prod additionally requires -AllowProdDestroy.
 
 .EXAMPLE
     .\deploy.ps1 -Environment qa -Action plan
+
+.EXAMPLE
+    .\deploy.ps1 -Environment prod -Action plan -AwsProfile huellamap-prod
 
 .EXAMPLE
     .\deploy.ps1 -Environment qa -Action apply
@@ -30,11 +41,18 @@ param(
 
     [switch]$Json,
 
-    [switch]$ConfirmDestroy
+    [switch]$ConfirmDestroy,
+
+    [switch]$AllowProdDestroy,
+
+    [string]$AwsProfile
 )
 
 $ErrorActionPreference = "Continue"
-$LASTEXITCODE = 0
+
+# NOTE: never assign to $LASTEXITCODE in this script. An assignment would create
+# a script scoped shadow, native commands update the session scoped value, and
+# Assert-LastExit would then always read 0 and miss Terraform failures.
 
 $TerraformRoot = $PSScriptRoot
 $StackDir = Join-Path $TerraformRoot "stacks\platform"
@@ -44,6 +62,61 @@ $RelativeEnvironment = "../../environments/$Environment"
 $VarFile = "$RelativeEnvironment/env.tfvars"
 $BackendFile = "$RelativeEnvironment/backend.hcl"
 $PlanFile = "$RelativeEnvironment/$Environment.tfplan"
+
+# Session environment variables changed by this script. They are captured
+# before the run and restored in the finally block so that a profile based
+# execution never leaks into the caller session or into GitHub Actions.
+$SessionEnvironmentKeys = @(
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_SECURITY_TOKEN",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "TF_DATA_DIR"
+)
+
+$SavedSessionEnvironment = @{}
+foreach ($key in $SessionEnvironmentKeys) {
+    $SavedSessionEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, "Process")
+}
+
+function Restore-SessionEnvironment {
+    foreach ($key in $SessionEnvironmentKeys) {
+        [Environment]::SetEnvironmentVariable($key, $SavedSessionEnvironment[$key], "Process")
+    }
+}
+
+function Use-AwsProfile {
+    param([string]$ProfileName)
+
+    $conflicts = @()
+
+    if ($env:AWS_ACCESS_KEY_ID -or $env:AWS_SECRET_ACCESS_KEY -or $env:AWS_SESSION_TOKEN) {
+        $conflicts += "AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY/AWS_SESSION_TOKEN"
+    }
+
+    if ($env:AWS_PROFILE -and $env:AWS_PROFILE -ne $ProfileName) {
+        $conflicts += "AWS_PROFILE=$($env:AWS_PROFILE)"
+    }
+
+    if ($env:AWS_DEFAULT_PROFILE -and $env:AWS_DEFAULT_PROFILE -ne $ProfileName) {
+        $conflicts += "AWS_DEFAULT_PROFILE=$($env:AWS_DEFAULT_PROFILE)"
+    }
+
+    if ($conflicts.Count -gt 0) {
+        Write-Warning ("Conflicting AWS environment variables detected ({0}). They are ignored for this execution so that the AWS CLI and Terraform both use profile '{1}'. The variables are restored when deploy.ps1 finishes." -f ($conflicts -join ", "), $ProfileName)
+    }
+
+    foreach ($key in @("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN")) {
+        [Environment]::SetEnvironmentVariable($key, $null, "Process")
+    }
+
+    $env:AWS_PROFILE = $ProfileName
+    $env:AWS_DEFAULT_PROFILE = $ProfileName
+}
 
 function Get-ConfigValue {
     param(
@@ -67,8 +140,8 @@ function Get-ConfigValue {
 function Assert-LastExit {
     param([string]$Step)
 
-    if ($LASTEXITCODE -ne 0) {
-        throw "$Step failed with exit code $LASTEXITCODE."
+    if (${global:LASTEXITCODE} -ne 0) {
+        throw "$Step failed with exit code ${global:LASTEXITCODE}."
     }
 }
 
@@ -81,7 +154,8 @@ function Assert-TerraformInstalled {
 function Assert-Account {
     param(
         [string]$ExpectedAccountId,
-        [string]$Region
+        [string]$Region,
+        [string]$Profile
     )
 
     $env:AWS_REGION = $Region
@@ -91,9 +165,14 @@ function Assert-Account {
         throw "AWS CLI was not found in PATH."
     }
 
-    $callerAccountId = aws sts get-caller-identity --query Account --output text
+    if ($Profile) {
+        $callerAccountId = aws sts get-caller-identity --profile $Profile --query Account --output text
+    }
+    else {
+        $callerAccountId = aws sts get-caller-identity --query Account --output text
+    }
 
-    if ($LASTEXITCODE -ne 0) {
+    if ($LASTEXITCODE -ne 0 -or -not $callerAccountId) {
         throw "Unable to resolve the AWS caller identity. Verify that valid AWS credentials are configured and have not expired."
     }
 
@@ -136,6 +215,10 @@ if (-not (Test-Path -LiteralPath $StackDir)) {
 Push-Location $StackDir
 
 try {
+    if ($AwsProfile) {
+        Use-AwsProfile -ProfileName $AwsProfile
+    }
+
     Assert-TerraformInstalled
 
     $requiresBackend = @("init", "plan", "apply", "output", "destroy") -contains $Action
@@ -176,12 +259,13 @@ try {
             throw $message
         }
 
-        $callerAccountId = Assert-Account -ExpectedAccountId $expectedAccountId -Region $backendRegion
+        $callerAccountId = Assert-Account -ExpectedAccountId $expectedAccountId -Region $backendRegion -Profile $AwsProfile
 
         Write-Host "Environment : $Environment"
         Write-Host "Account    : $callerAccountId"
         Write-Host "Region     : $backendRegion"
         Write-Host "State key  : $backendStateKey"
+        Write-Host "AWS profile: $(if ($AwsProfile) { $AwsProfile } else { 'default credential chain' })"
         Write-Host "Action     : $Action"
         Write-Host ""
     }
@@ -214,7 +298,19 @@ try {
             terraform plan "-var-file=$VarFile" "-out=$PlanFile"
             Assert-LastExit "terraform plan"
 
-            terraform apply $PlanFile
+            if (-not (Test-Path -LiteralPath $PlanFile)) {
+                throw "Plan file was not created: $PlanFile"
+            }
+
+            $savedPlan = (Resolve-Path -LiteralPath $PlanFile).Path
+            $environmentPath = (Resolve-Path -LiteralPath $EnvironmentDir).Path
+
+            if (-not $savedPlan.StartsWith($environmentPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Plan file $savedPlan does not belong to environment $Environment."
+            }
+
+            Write-Host "Applying saved plan: $savedPlan"
+            terraform apply -input=false $savedPlan
             Assert-LastExit "terraform apply"
         }
 
@@ -234,6 +330,10 @@ try {
                 throw "Refusing to destroy without -ConfirmDestroy. Destruction also requires explicit authorization."
             }
 
+            if ($Environment -eq "prod" -and -not $AllowProdDestroy) {
+                throw "Refusing to destroy production. Production destruction requires -ConfirmDestroy and -AllowProdDestroy, plus explicit authorization."
+            }
+
             terraform destroy "-var-file=$VarFile"
             Assert-LastExit "terraform destroy"
         }
@@ -246,5 +346,6 @@ catch {
     exit 1
 }
 finally {
+    Restore-SessionEnvironment
     Pop-Location
 }

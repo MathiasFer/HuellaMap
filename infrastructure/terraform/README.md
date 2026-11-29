@@ -32,6 +32,18 @@ Initialization data is separated with `TF_DATA_DIR`, which `deploy.ps1` points t
 `environments/<env>/.terraform`. The only shared Terraform artifact is
 `stacks/platform/.terraform.lock.hcl`.
 
+Terraform state never lives in the repository. Every environment stores its
+state in its own S3 bucket:
+
+| Environment | State location |
+| --- | --- |
+| QA | `s3://huellamap-tfstate-485209667102-us-east-1/qa/terraform.tfstate` |
+| Production | `s3://huellamap-tfstate-911352156609-us-east-1/prod/terraform.tfstate` |
+
+The local directories `environments/<env>/.terraform` and the ignored plan
+files are the only local Terraform artifacts; they can be deleted and recreated
+at any time without data loss.
+
 ## Prerequisites
 
 - Terraform `>= 1.10.0`
@@ -51,13 +63,28 @@ cd infrastructure/terraform
 ./deploy.ps1 -Environment qa -Action plan
 ./deploy.ps1 -Environment qa -Action apply
 ./deploy.ps1 -Environment qa -Action output -Json
+
+# Local AWS profiles (AWS CLI and Terraform use the same credentials)
+./deploy.ps1 -Environment qa -Action plan -AwsProfile huellamap-qa
+./deploy.ps1 -Environment prod -Action plan -AwsProfile huellamap-prod
 ```
+
+Without `-AwsProfile` the default AWS credential chain is used, which is how
+GitHub Actions authenticates through environment credentials. With
+`-AwsProfile` the script points both the AWS CLI (`--profile`) and Terraform
+(`AWS_PROFILE`) at the same named profile, warns about conflicting AWS
+environment variables, and restores every environment variable it touched
+before exiting.
 
 `apply` always generates a fresh plan first, so the applied configuration can
 never be stale. The plan file is stored in
-`environments/<env>/<env>.tfplan` and is ignored by git.
+`environments/<env>/<env>.tfplan` and is ignored by git. `apply` then applies
+exactly that saved plan file after verifying that it belongs to the selected
+environment; a bare `terraform apply` is never executed.
 
 `destroy` additionally requires `-ConfirmDestroy` and explicit authorization.
+Destroying production requires `-ConfirmDestroy` **and** `-AllowProdDestroy`,
+so a production destroy is blocked by default.
 
 ## Account validation
 
@@ -72,12 +99,35 @@ the selected environment agree with each other before Terraform runs.
 
 ## AWS credential renewal
 
-AWS Academy issues temporary credentials. When they expire, renew them in the
-lab and update:
+AWS Academy issues temporary credentials that expire when the lab ends. Two
+independent local profiles keep QA and production isolated:
 
-- Workstation: `aws configure` or the active profile.
-- GitHub: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-  `AWS_SESSION_TOKEN` repository secrets, used by the Terraform workflow.
+| Profile | Account | Used by |
+| --- | --- | --- |
+| `huellamap-qa` | `485209667102` | `./deploy.ps1 -Environment qa -AwsProfile huellamap-qa` |
+| `huellamap-prod` | `911352156609` | `./deploy.ps1 -Environment prod -AwsProfile huellamap-prod` |
+
+When the credentials expire, renew them in the AWS Academy lab and update the
+matching profile on the workstation:
+
+```powershell
+aws configure --profile huellamap-qa     # paste the QA lab credentials
+aws configure --profile huellamap-prod   # paste the production lab credentials
+
+# Verify before running Terraform
+aws sts get-caller-identity --profile huellamap-qa    # must return 485209667102
+aws sts get-caller-identity --profile huellamap-prod  # must return 911352156609
+```
+
+Never print, copy or commit the credential values themselves; only the profile
+names and account IDs appear in the repository.
+
+GitHub Actions authenticates with environment credentials instead of profiles.
+After each lab, refresh the repository secrets `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (one set per environment,
+ideally stored as GitHub Environment secrets for `qa` and `prod`). The workflow
+calls `deploy.ps1` without `-AwsProfile`, so it keeps using the default
+credential chain and is unaffected by local profile changes.
 
 No other periodic authentication task is required.
 
