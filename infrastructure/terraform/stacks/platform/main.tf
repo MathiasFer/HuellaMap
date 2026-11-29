@@ -27,6 +27,16 @@ module "security" {
   tags                    = var.extra_tags
 }
 
+module "ecr" {
+  source = "../../modules/ecr"
+
+  project_name             = var.project_name
+  repositories             = var.ecr_repositories
+  untagged_expiration_days = var.ecr_untagged_expiration_days
+  enable_registry_scanning = var.ecr_enable_registry_scanning
+  tags                     = var.extra_tags
+}
+
 module "load_balancer" {
   source = "../../modules/load-balancer"
 

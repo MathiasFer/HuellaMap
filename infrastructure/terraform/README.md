@@ -16,7 +16,8 @@ infrastructure/terraform/
 ├── modules/
 │   ├── networking/       VPC, subnets, internet gateway, route tables.
 │   ├── security/         Load balancer, application and data security groups.
-│   └── load-balancer/    Internet facing ALB, target groups and listeners.
+│   ├── load-balancer/    Internet facing ALB, target groups and listeners.
+│   └── ecr/              Private container registries for the three services.
 └── deploy.ps1            Single execution entrypoint.
 ```
 
@@ -142,6 +143,115 @@ No other periodic authentication task is required.
 
 Add required reviewers to those GitHub environments to gate every apply.
 
+## Container registry (ECR)
+
+HM-19 adds `modules/ecr`, provisioned identically in both accounts through
+`stacks/platform`:
+
+| Repository | Image |
+| --- | --- |
+| `huellamap/identity-service` | Customized Keycloak |
+| `huellamap/reports-service` | Java 21, Spring Boot, PostgreSQL/PostGIS, Kafka, transactional outbox |
+| `huellamap/search-service` | Java 21, Spring Boot, Elasticsearch, Kafka |
+
+Repositories are private, use immutable tags, AES256 encryption at rest,
+`force_delete = false`, scan on push (repository level plus one account wide
+BASIC wildcard rule) and a lifecycle policy that expires untagged images
+after 14 days while never touching tagged release images. Design decisions
+are documented in `docs/adr/0004-amazon-ecr-container-registry.md`.
+
+### Image tagging
+
+- Primary tag: the full Git commit SHA of the build (for example
+  `a84574b1f2c3...`), unique, immutable and traceable to the source.
+- `latest` is never used as a deployment tag.
+- Optional immutable release tags follow `vX.Y.Z`.
+
+### Promotion from QA to production
+
+QA and production are separate accounts with separate registries. The same
+artifact is promoted by digest, without rebuilding:
+
+```powershell
+$sha   = git rev-parse HEAD
+$repo  = "huellamap/identity-service"
+$qaReg = "485209667102.dkr.ecr.us-east-1.amazonaws.com"
+$prReg = "911352156609.dkr.ecr.us-east-1.amazonaws.com"
+
+# Authenticate both registries
+aws ecr get-login-password --profile huellamap-qa   | docker login --username AWS --password-stdin $qaReg
+aws ecr get-login-password --profile huellamap-prod | docker login --username AWS --password-stdin $prReg
+
+# Resolve the QA digest for the SHA tag
+$digest = aws ecr describe-images --profile huellamap-qa --repository-name $repo `
+  --image-ids imageTag=$sha --query 'imageDetails[0].imageDigest' --output text
+
+# Pull by digest from QA, push the identical manifest to production
+docker pull "$qaReg/$repo@$digest"
+docker tag  "$qaReg/$repo@$digest" "$prReg/$repo:$sha"
+docker push "$prReg/$repo:$sha"
+
+# Both digests must be identical
+aws ecr describe-images --profile huellamap-prod --repository-name $repo `
+  --image-ids imageTag=$sha --query 'imageDetails[0].imageDigest' --output text
+```
+
+### IAM permissions
+
+CI/CD publishing needs the following policy on the future GitHub Actions
+identity (one per account, replace the account ID). No IAM object is created
+by HM-19:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EcrAuth",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "EcrPublish",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage",
+        "ecr:PutImage",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:DescribeImages",
+        "ecr:DescribeRepositories"
+      ],
+      "Resource": "arn:aws:ecr:us-east-1:REPLACE_WITH_ACCOUNT_ID:repository/huellamap/*"
+    }
+  ]
+}
+```
+
+EC2 pulling needs no new IAM: `LabInstanceProfile` already points at
+`LabRole`, and `LabRole` in both accounts already has
+`AmazonEC2ContainerRegistryReadOnly` attached.
+
+### Registry verification
+
+```powershell
+aws ecr describe-repositories --profile huellamap-qa `
+  --query 'repositories[].{name:repositoryName,url:repositoryUrl}' --output table
+aws ecr get-lifecycle-policy --profile huellamap-qa --repository-name huellamap/identity-service
+aws ecr get-registry-scanning-configuration --profile huellamap-qa
+
+# After the first image push
+aws ecr describe-images --profile huellamap-qa --repository-name huellamap/identity-service `
+  --query 'imageDetails[].{tags:imageTags,digest:imageDigest}' --output table
+```
+
+A future `huellamap/gateway-service` repository is added by inserting one
+key into `ecr_repositories`; it is not created in HM-19.
+
 ## Production onboarding
 
 Production is shipped as templates only:
@@ -159,4 +269,6 @@ Until the templates are completed, production actions fail fast.
 
 - ADR: `docs/adr/0001-single-codebase-multi-environment-strategy.md`
 - ADR: `docs/adr/0002-public-application-load-balancer.md`
+- ADR: `docs/adr/0003-production-account-onboarding.md`
+- ADR: `docs/adr/0004-amazon-ecr-container-registry.md`
 - Stack inputs and outputs: `stacks/platform/README.md`

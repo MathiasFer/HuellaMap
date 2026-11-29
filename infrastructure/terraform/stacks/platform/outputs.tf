@@ -174,6 +174,31 @@ output "alb_target_group_names" {
 }
 
 output "alb_target_group_arn_suffix" {
-  description = "ARN suffix of the default target group, used to build CloudWatch metric dimensions"
+  description = "ARN suffix of the default target group, used in CloudWatch metric dimensions"
   value       = module.load_balancer.target_group_arn_suffix
+}
+
+output "ecr_repository_names" {
+  description = "Map of service keys to ECR repository names"
+  value       = module.ecr.repository_names
+}
+
+output "ecr_repository_urls" {
+  description = "Map of service keys to ECR repository URLs including the registry host"
+  value       = module.ecr.repository_urls
+}
+
+output "ecr_repository_arns" {
+  description = "Map of service keys to ECR repository ARNs"
+  value       = module.ecr.repository_arns
+}
+
+output "ecr_registry_id" {
+  description = "AWS account ID that owns the ECR registry"
+  value       = module.ecr.registry_id
+}
+
+output "ecr_registry_url" {
+  description = "ECR registry host URL without a repository path"
+  value       = module.ecr.registry_url
 }

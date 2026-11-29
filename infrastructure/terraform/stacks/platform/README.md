@@ -12,7 +12,7 @@ selected only by the variable file and backend configuration passed by
 | `versions.tf` | Terraform and AWS provider version constraints |
 | `providers.tf` | AWS provider with environment aware default tags |
 | `variables.tf` | All tunable inputs with validation rules |
-| `main.tf` | `networking`, `security` and `load_balancer` module calls |
+| `main.tf` | `networking`, `security`, `ecr` and `load_balancer` module calls |
 | `guards.tf` | Caller identity precondition |
 | `outputs.tf` | Stable outputs consumed by future stacks |
 
@@ -25,6 +25,8 @@ selected only by the variable file and backend configuration passed by
   groups.
 - `../../modules/load-balancer`: internet facing Application Load Balancer,
   target groups, HTTP and HTTPS listeners and listener rules.
+- `../../modules/ecr`: private container repositories with immutable tags,
+  scan on push, AES256 encryption and an untagged image lifecycle policy.
 
 ## Account guard
 
@@ -53,6 +55,22 @@ evaluated.
 | `security_group_ids` | Any consumer that needs the role map |
 | `internet_gateway_id`, `public_route_table_id`, `private_route_table_id` | Network troubleshooting and future route changes |
 | `aws_account_id`, `aws_region`, `environment` | Deployment verification |
+| `ecr_repository_names`, `ecr_repository_urls`, `ecr_repository_arns` | Docker push, Docker pull and IAM policy resources |
+| `ecr_registry_id`, `ecr_registry_url` | Registry host for login and CI configuration |
+
+## Container registry
+
+HM-19 adds the `ecr` module with three private repositories per account:
+`huellamap/identity-service`, `huellamap/reports-service` and
+`huellamap/search-service`. Tags are immutable, images are scanned on push,
+encryption is AES256, `force_delete` stays false and untagged images expire
+after 14 days while tagged release images are kept for deployments and
+rollbacks. Inputs: `ecr_repositories`, `ecr_untagged_expiration_days` and
+`ecr_enable_registry_scanning`. The module adds seven resources per
+environment (three repositories, three lifecycle policies and one registry
+scanning configuration). Image tagging, QA to production promotion by
+digest, IAM policy templates and the cost reference are documented in the
+Terraform README and ADR 0004.
 
 ## Load balancer
 
