@@ -24,6 +24,7 @@ module "security" {
   app_ports               = var.app_ports
   data_ports              = var.data_ports
   app_egress_cidr_blocks  = var.app_egress_cidr_blocks
+  data_egress_cidr_blocks = var.data_egress_cidr_blocks
   tags                    = var.extra_tags
 }
 
@@ -61,6 +62,45 @@ module "compute" {
 
   tags = merge(var.extra_tags, {
     Ticket = "HM-20"
+  })
+}
+
+module "data" {
+  source = "../../modules/data"
+
+  project_name     = var.project_name
+  environment      = var.environment
+  aws_region       = var.aws_region
+  public_subnet_id = module.networking.public_subnet_ids[0]
+
+  data_security_group_id = module.security.data_security_group_id
+  private_ip             = var.data_private_ip
+
+  instance_type               = var.data_instance_type
+  ami_id                      = var.data_ami_id
+  instance_profile_name       = var.data_instance_profile_name
+  associate_public_ip_address = var.data_associate_public_ip_address
+  root_volume_size            = var.data_root_volume_size
+  data_volume_size            = var.data_volume_size
+  secret_parameter_prefix     = var.data_secret_parameter_prefix
+
+  postgres_admin_user        = var.data_postgres_admin_user
+  postgres_keycloak_database = var.data_postgres_keycloak_database
+  postgres_reports_database  = var.data_postgres_reports_database
+  postgres_port              = var.data_postgres_port
+  postgres_memory_limit      = var.data_postgres_memory_limit
+
+  kafka_port                = var.data_kafka_port
+  kafka_memory_limit        = var.data_kafka_memory_limit
+  kafka_log_retention_hours = var.data_kafka_log_retention_hours
+  kafka_log_retention_bytes = var.data_kafka_log_retention_bytes
+
+  elasticsearch_port         = var.data_elasticsearch_port
+  elasticsearch_heap         = var.data_elasticsearch_heap
+  elasticsearch_memory_limit = var.data_elasticsearch_memory_limit
+
+  tags = merge(var.extra_tags, {
+    Ticket = "HM-21"
   })
 }
 

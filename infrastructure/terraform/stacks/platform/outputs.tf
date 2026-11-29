@@ -237,3 +237,68 @@ output "compute_instance_profile_arn" {
   description = "ARN of the instance profile attached to the application instances"
   value       = module.compute.instance_profile_arn
 }
+
+output "data_instance_id" {
+  description = "Identifier of the dedicated data EC2 instance"
+  value       = module.data.instance_id
+}
+
+output "data_instance_arn" {
+  description = "ARN of the dedicated data EC2 instance"
+  value       = module.data.instance_arn
+}
+
+output "data_private_ip" {
+  description = "Stable private IPv4 address of the data host inside the VPC"
+  value       = module.data.private_ip
+}
+
+output "data_public_ip" {
+  description = "Public IPv4 address of the data host used exclusively for outbound internet access"
+  value       = module.data.public_ip
+}
+
+output "data_volume_id" {
+  description = "Identifier of the persistent gp3 EBS volume attached to the data host"
+  value       = module.data.data_volume_id
+}
+
+output "data_postgres_host" {
+  description = "Private hostname or IP address of the PostgreSQL service"
+  value       = module.data.postgres_host
+}
+
+output "data_postgres_port" {
+  description = "TCP port of the PostgreSQL service"
+  value       = module.data.postgres_port
+}
+
+output "data_postgres_endpoint" {
+  description = "Combined private host:port endpoint for PostgreSQL"
+  value       = module.data.postgres_endpoint
+}
+
+output "data_kafka_bootstrap_servers" {
+  description = "Bootstrap servers string for Apache Kafka producers and consumers"
+  value       = module.data.kafka_bootstrap_servers
+}
+
+output "data_kafka_port" {
+  description = "TCP port of the Apache Kafka broker"
+  value       = module.data.kafka_port
+}
+
+output "data_elasticsearch_endpoint" {
+  description = "HTTP endpoint for Elasticsearch REST API queries"
+  value       = module.data.elasticsearch_endpoint
+}
+
+output "data_elasticsearch_port" {
+  description = "TCP port of the Elasticsearch service"
+  value       = module.data.elasticsearch_port
+}
+
+output "data_secret_parameter_prefix" {
+  description = "SSM Parameter Store prefix where data service credentials are stored"
+  value       = module.data.secret_parameter_prefix
+}

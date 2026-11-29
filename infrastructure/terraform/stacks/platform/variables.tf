@@ -118,6 +118,12 @@ variable "app_egress_cidr_blocks" {
   default     = ["0.0.0.0/0"]
 }
 
+variable "data_egress_cidr_blocks" {
+  description = "IPv4 CIDR blocks the data tier may reach over HTTPS for package repositories, container images and AWS APIs"
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
 variable "extra_tags" {
   description = "Environment specific tags merged into every resource. Name and Tier tags are managed by the modules."
   type        = map(string)
@@ -325,4 +331,128 @@ variable "compute_associate_public_ip_address" {
   description = "Assigns a public IPv4 address to the application instances. Required for outbound HTTPS while no NAT gateway exists."
   type        = bool
   default     = true
+}
+
+variable "data_private_ip" {
+  description = "Stable private IPv4 address assigned to the data EC2 instance inside the public subnet"
+  type        = string
+
+  validation {
+    condition     = can(regex("^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$", var.data_private_ip)) && !startswith(var.data_private_ip, "127.")
+    error_message = "data_private_ip must be a valid IPv4 address that is not part of the loopback range (127.x.x.x)."
+  }
+}
+
+variable "data_instance_type" {
+  description = "EC2 instance type of the dedicated data host"
+  type        = string
+  default     = "t3.large"
+}
+
+variable "data_ami_id" {
+  description = "Optional AMI identifier for the data instance. When null the official AL2023 AMI is resolved via SSM."
+  type        = string
+  default     = null
+}
+
+variable "data_instance_profile_name" {
+  description = "IAM instance profile attached to the data instance"
+  type        = string
+  default     = "LabInstanceProfile"
+}
+
+variable "data_associate_public_ip_address" {
+  description = "Assigns a public IPv4 address to the data instance for outbound HTTPS access"
+  type        = bool
+  default     = true
+}
+
+variable "data_root_volume_size" {
+  description = "Size of the encrypted gp3 root volume of the data host in GiB"
+  type        = number
+  default     = 20
+}
+
+variable "data_volume_size" {
+  description = "Size of the persistent gp3 data EBS volume in GiB"
+  type        = number
+  default     = 50
+}
+
+variable "data_secret_parameter_prefix" {
+  description = "Prefix for SSM Parameter Store credentials. When empty, /huellamap/<environment>/data is derived."
+  type        = string
+  default     = ""
+}
+
+variable "data_postgres_admin_user" {
+  description = "PostgreSQL administrative user"
+  type        = string
+  default     = "huellamap_admin"
+}
+
+variable "data_postgres_keycloak_database" {
+  description = "Database and role name for Keycloak (Identity Service)"
+  type        = string
+  default     = "keycloak"
+}
+
+variable "data_postgres_reports_database" {
+  description = "Database and role name for Reports Service with PostGIS"
+  type        = string
+  default     = "reports"
+}
+
+variable "data_postgres_port" {
+  description = "TCP port of the PostgreSQL service"
+  type        = number
+  default     = 5432
+}
+
+variable "data_postgres_memory_limit" {
+  description = "Container memory limit for PostgreSQL"
+  type        = string
+  default     = "1g"
+}
+
+variable "data_kafka_port" {
+  description = "TCP port of the Apache Kafka broker"
+  type        = number
+  default     = 9092
+}
+
+variable "data_kafka_memory_limit" {
+  description = "Container memory limit for Apache Kafka"
+  type        = string
+  default     = "1536m"
+}
+
+variable "data_kafka_log_retention_hours" {
+  description = "Log retention in hours for Kafka topics"
+  type        = number
+  default     = 168
+}
+
+variable "data_kafka_log_retention_bytes" {
+  description = "Log retention in bytes per partition for Kafka topics"
+  type        = number
+  default     = 2147483648
+}
+
+variable "data_elasticsearch_port" {
+  description = "TCP port of the Elasticsearch service"
+  type        = number
+  default     = 9200
+}
+
+variable "data_elasticsearch_heap" {
+  description = "JVM heap size for Elasticsearch"
+  type        = string
+  default     = "1536m"
+}
+
+variable "data_elasticsearch_memory_limit" {
+  description = "Container memory limit for Elasticsearch"
+  type        = string
+  default     = "3g"
 }

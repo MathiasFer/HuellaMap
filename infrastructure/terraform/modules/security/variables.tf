@@ -74,6 +74,12 @@ variable "app_egress_cidr_blocks" {
   default     = ["0.0.0.0/0"]
 }
 
+variable "data_egress_cidr_blocks" {
+  description = "IPv4 CIDR blocks the data tier may reach over HTTPS for package repositories, container images and AWS APIs"
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
 variable "tags" {
   description = "Additional tags merged into every resource. Project and Environment tags are applied by the provider default_tags."
   type        = map(string)

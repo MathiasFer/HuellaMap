@@ -119,3 +119,15 @@ resource "aws_security_group_rule" "data_ingress_from_app" {
   source_security_group_id = aws_security_group.app.id
   security_group_id        = aws_security_group.data.id
 }
+
+resource "aws_security_group_rule" "data_egress_https" {
+  for_each = toset(distinct(var.data_egress_cidr_blocks))
+
+  type              = "egress"
+  description       = "HTTPS egress to ${each.value} for packages, container images and AWS APIs"
+  from_port         = 443
+  to_port           = 443
+  protocol          = "tcp"
+  cidr_blocks       = [each.value]
+  security_group_id = aws_security_group.data.id
+}
