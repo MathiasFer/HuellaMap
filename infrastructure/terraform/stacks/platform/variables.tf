@@ -188,3 +188,31 @@ variable "lb_idle_timeout" {
     error_message = "lb_idle_timeout must be between 1 and 4000 seconds."
   }
 }
+
+variable "ecr_repositories" {
+  description = "Container repositories consumed by the ECR module, keyed by service name. The repository name is <project_name>/<key>. The supported attributes are documented in modules/ecr/variables.tf."
+  type        = any
+
+  default = {
+    identity-service = {}
+    reports-service  = {}
+    search-service   = {}
+  }
+}
+
+variable "ecr_untagged_expiration_days" {
+  description = "Days after push before untagged images expire. Tagged release images are never expired automatically."
+  type        = number
+  default     = 14
+
+  validation {
+    condition     = var.ecr_untagged_expiration_days >= 1 && var.ecr_untagged_expiration_days <= 3650
+    error_message = "ecr_untagged_expiration_days must be between 1 and 3650."
+  }
+}
+
+variable "ecr_enable_registry_scanning" {
+  description = "Applies the account wide BASIC scan-on-push rule. Disable it when custom registry scanning rules must be preserved or when IAM denies ecr:PutRegistryScanningConfiguration."
+  type        = bool
+  default     = true
+}
