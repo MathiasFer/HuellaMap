@@ -26,3 +26,22 @@ module "security" {
   app_egress_cidr_blocks  = var.app_egress_cidr_blocks
   tags                    = var.extra_tags
 }
+
+module "load_balancer" {
+  source = "../../modules/load-balancer"
+
+  project_name               = var.project_name
+  environment                = var.environment
+  vpc_id                     = module.networking.vpc_id
+  public_subnet_ids          = module.networking.public_subnet_ids
+  alb_security_group_id      = module.security.alb_security_group_id
+  target_groups              = var.lb_target_groups
+  default_target_group_key   = var.lb_default_target_group_key
+  default_action             = var.lb_default_action
+  listener_rules             = var.lb_listener_rules
+  https_enabled              = var.lb_https_enabled
+  certificate_arn            = var.lb_certificate_arn
+  enable_deletion_protection = var.lb_enable_deletion_protection
+  idle_timeout               = var.lb_idle_timeout
+  tags                       = var.extra_tags
+}
