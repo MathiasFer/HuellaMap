@@ -143,7 +143,14 @@ CI/CD must satisfy the following hard constraints:
    gzip+Base64 payloads inside `AWS-RunShellScript` commands and written under
    `/opt/huellamap/app/`. Every remote command is polled with a hard deadline;
    failures print the captured stdout/stderr. Concurrent deploys are serialized
-   with `flock` on the instance.
+   with `flock` on the instance. Before any image pull, the instance-side
+   script verifies that the EC2 role resolves to the account assigned to the
+   selected environment, obtains a short-lived ECR token with
+   `aws ecr get-login-password`, and passes it to `docker login` via
+   `--password-stdin`. Login and Compose run as the same instance user and use
+   the same private Docker configuration directory; Compose pulls the
+   manifest-pinned digests before `up --pull never`. Authentication failures
+   stop deployment without printing credentials.
 
 7. **Bootstrap from the active release on launch.**
    The compute user-data template (`modules/compute/templates/user-data.sh.tftpl`)
