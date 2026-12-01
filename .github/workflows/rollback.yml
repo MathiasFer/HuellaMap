@@ -1,0 +1,161 @@
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to roll back to the previous known-good release
+        type: choice
+        required: true
+        options:
+          - qa
+          - prod
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve previous release
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      release_id: ${{ steps.resolve.outputs.release_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Verify AWS account
+        shell: bash
+        env:
+          EXPECTED_ACCOUNT_ID: ${{ inputs.environment == 'qa' && '485209667102' || '911352156609' }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "$TARGET_ENVIRONMENT"
+
+      - name: Resolve and validate the previous release
+        id: resolve
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/release.sh
+
+          base="/huellamap/${TARGET_ENVIRONMENT}/app/releases"
+          mkdir -p dist
+
+          previous="$(aws ssm get-parameter --name "$base/previous" \
+            --query Parameter.Value --output text 2>/dev/null || true)"
+          if [[ -z "$previous" ]]; then
+            echo "::error::No previous known-good release exists for $TARGET_ENVIRONMENT; rollback is not possible."
+            exit 1
+          fi
+
+          aws ssm get-parameter --name "$base/$previous" \
+            --query Parameter.Value --output text > dist/release.json
+          manifest_validate dist/release.json "$TARGET_ENVIRONMENT" > /dev/null
+
+          if ! python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1], encoding="utf-8")).get("validated") is True else 1)' dist/release.json; then
+            echo "::error::Previous release $previous is not marked validated; failing closed."
+            exit 1
+          fi
+
+          missing=0
+          while IFS=$'\t' read -r repository digest; do
+            [[ -n "$repository" ]] || continue
+            if ! aws ecr describe-images --repository-name "$repository" \
+              --image-ids "imageDigest=$digest" \
+              --query 'imageDetails[0].imageDigest' --output text 2>/dev/null | grep -q "$digest"; then
+              echo "::error::Image $repository@$digest for release $previous is missing from the ECR registry."
+              missing=1
+            fi
+          done < <(jq -r '.services[] | [.repository, .digest] | @tsv' dist/release.json)
+          if ((missing != 0)); then
+            exit 1
+          fi
+
+          echo "release_id=$previous" >> "$GITHUB_OUTPUT"
+          jq . dist/release.json
+
+      - name: Upload release manifest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-manifest
+          path: dist/release.json
+          if-no-files-found: error
+
+  rollback-deploy:
+    name: Deploy previous release
+    needs: prepare
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      environment: ${{ inputs.environment }}
+      expected_account_id: ${{ inputs.environment == 'qa' && '485209667102' || '911352156609' }}
+    secrets: inherit
+
+  finalize:
+    name: Swap release pointers
+    needs: [prepare, rollback-deploy]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Verify AWS account
+        shell: bash
+        env:
+          EXPECTED_ACCOUNT_ID: ${{ inputs.environment == 'qa' && '485209667102' || '911352156609' }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "$TARGET_ENVIRONMENT"
+
+      - name: Swap SSM release pointers
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          NEW_ACTIVE: ${{ needs.prepare.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/release.sh
+          base="/huellamap/${TARGET_ENVIRONMENT}/app/releases"
+
+          old_active="$(aws ssm get-parameter --name "$base/active" \
+            --query Parameter.Value --output text 2>/dev/null || true)"
+          while read -r action pointer_release; do
+            [[ -n "$action" ]] || continue
+            aws ssm put-parameter --name "$base/$action" --type String --value "$pointer_release" --overwrite > /dev/null
+          done < <(release_pointer_plan "$NEW_ACTIVE" "$old_active")
+
+          {
+            echo "## Rollback of $TARGET_ENVIRONMENT to $NEW_ACTIVE"
+            echo ""
+            echo "- Previous release deployed and verified on every instance."
+            echo "- SSM pointer 'active' now references $NEW_ACTIVE."
+            echo "- SSM pointer 'previous' references: ${old_active:-<none>}"
+          } >> "$GITHUB_STEP_SUMMARY"

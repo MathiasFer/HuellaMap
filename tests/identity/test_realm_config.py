@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Static contract tests for the version-controlled Keycloak realm."""
+
+import json
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+REALM_PATH = ROOT / "services" / "identity-service" / "realm" / "huellamap-realm.json"
+
+
+class RealmConfigurationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.realm = json.loads(REALM_PATH.read_text(encoding="utf-8"))
+        cls.clients = {client["clientId"]: client for client in cls.realm["clients"]}
+        cls.scopes = {scope["name"]: scope for scope in cls.realm["clientScopes"]}
+
+    def test_self_registration_and_default_user_role(self):
+        self.assertEqual(self.realm["realm"], "huellamap")
+        self.assertTrue(self.realm["enabled"])
+        self.assertTrue(self.realm["registrationAllowed"])
+        self.assertEqual(self.realm["defaultRole"]["name"], "USER")
+        role_names = {role["name"] for role in self.realm["roles"]["realm"]}
+        self.assertTrue({"USER", "ADMIN", "ORGANIZATION"}.issubset(role_names))
+        self.assertNotIn("users", self.realm)
+
+    def test_public_native_clients_require_authorization_code_and_pkce(self):
+        expected = {
+            "huellamap-android": {
+                "callback": "com.huellamap.app://auth/callback",
+                "logout": "com.huellamap.app://auth/logout",
+            },
+            "huellamap-desktop": {
+                "callback": "http://127.0.0.1:49152/oauth/callback",
+                "logout": "http://127.0.0.1:49152/oauth/logout",
+            },
+            "huellamap-web": {
+                "redirects": [
+                    "http://localhost:5173/oidc/callback",
+                    "https://matiasfernandezqa1.distribuidauce.org/oidc/callback",
+                ],
+                "origins": [
+                    "http://localhost:5173",
+                    "https://matiasfernandezqa1.distribuidauce.org",
+                ],
+                "logout": "http://localhost:5173/##https://matiasfernandezqa1.distribuidauce.org/",
+            },
+        }
+        self.assertEqual(set(self.clients), set(expected))
+        for client_id, uris in expected.items():
+            with self.subTest(client=client_id):
+                client = self.clients[client_id]
+                self.assertTrue(client["publicClient"])
+                self.assertTrue(client["standardFlowEnabled"])
+                self.assertFalse(client["implicitFlowEnabled"])
+                self.assertFalse(client["directAccessGrantsEnabled"])
+                self.assertFalse(client["serviceAccountsEnabled"])
+                self.assertEqual(client["attributes"]["pkce.code.challenge.method"], "S256")
+                self.assertEqual(
+                    client["attributes"]["post.logout.redirect.uris"],
+                    uris["logout"],
+                )
+                self.assertNotIn("secret", client)
+                self.assertNotIn("clientSecret", client)
+                self.assertIn("reports-service-audience", client["defaultClientScopes"])
+                self.assertFalse(any("*" in uri for uri in client["redirectUris"]))
+                if client_id == "huellamap-web":
+                    self.assertEqual(client["redirectUris"], uris["redirects"])
+                    self.assertEqual(client["webOrigins"], uris["origins"])
+                else:
+                    self.assertEqual(client["redirectUris"], [uris["callback"]])
+                    self.assertFalse(client["webOrigins"])
+
+    def test_reports_audience_is_added_only_to_access_tokens(self):
+        scope = self.scopes["reports-service-audience"]
+        mapper = scope["protocolMappers"][0]
+        self.assertEqual(mapper["protocolMapper"], "oidc-audience-mapper")
+        self.assertEqual(mapper["config"]["included.custom.audience"], "reports-service")
+        self.assertEqual(mapper["config"]["access.token.claim"], "true")
+        self.assertEqual(mapper["config"]["id.token.claim"], "false")
+
+    def test_clients_only_reference_scopes_imported_with_the_realm(self):
+        available = set(self.scopes)
+        for client in self.clients.values():
+            with self.subTest(client=client["clientId"]):
+                self.assertTrue(set(client["defaultClientScopes"]).issubset(available))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,419 @@
+package org.huellamap.reports.infrastructure;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.huellamap.reports.api.CreateReportRequest;
+import org.huellamap.reports.api.ReportImageResponse;
+import org.huellamap.reports.api.ReportResponse;
+import org.huellamap.reports.api.UpdateReportRequest;
+import org.huellamap.reports.domain.ClosureReason;
+import org.huellamap.reports.domain.ReportStatus;
+import org.huellamap.reports.domain.ReportType;
+import org.huellamap.reports.domain.Sex;
+import org.huellamap.reports.domain.Species;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.sql.Array;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.springframework.http.HttpStatus.CONFLICT;
+
+@Repository
+public class ReportRepository {
+    private static final String SELECT_REPORT = """
+            SELECT r.id, r.publisher_id, r.type, r.species, r.sex, r.size, r.age_range,
+                   r.colors, r.description, ST_Y(r.location::geometry) AS latitude,
+                   ST_X(r.location::geometry) AS longitude, r.location_accuracy_meters,
+                   l.name AS locality, r.status, r.closure_reason, r.valid_until,
+                   r.created_at, r.updated_at
+            FROM reports r
+            LEFT JOIN locality l ON l.id = r.locality_id
+            """;
+
+    private final JdbcTemplate jdbc;
+    private final NamedParameterJdbcTemplate namedJdbc;
+    private final ObjectMapper objectMapper;
+
+    public ReportRepository(JdbcTemplate jdbc, NamedParameterJdbcTemplate namedJdbc, ObjectMapper objectMapper) {
+        this.jdbc = jdbc;
+        this.namedJdbc = namedJdbc;
+        this.objectMapper = objectMapper;
+    }
+
+    @Transactional
+    public ReportResponse create(UUID publisherId, CreateReportRequest request, List<StoredImage> images) {
+        UUID reportId = UUID.randomUUID();
+        UUID localityId = ensureLocality(request.locality());
+        jdbc.update(connection -> {
+            PreparedStatement statement = connection.prepareStatement("""
+                    INSERT INTO reports (id, publisher_id, type, species, sex, size, age_range, colors,
+                        description, location, location_accuracy_meters, locality_id, valid_until)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE
+                        WHEN ?::double precision IS NULL OR ?::double precision IS NULL THEN NULL
+                        ELSE ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography END, ?, ?, ?)
+                    """, Statement.NO_GENERATED_KEYS);
+            statement.setObject(1, reportId);
+            statement.setObject(2, publisherId);
+            statement.setString(3, request.type().name());
+            statement.setString(4, request.species().name());
+            statement.setString(5, request.sex().name());
+            statement.setString(6, request.size());
+            statement.setString(7, request.ageRange());
+            statement.setArray(8, connection.createArrayOf("text", request.colors().toArray()));
+            statement.setString(9, request.description());
+            if (request.latitude() == null) {
+                statement.setNull(10, Types.DOUBLE);
+                statement.setNull(11, Types.DOUBLE);
+                statement.setNull(12, Types.DOUBLE);
+                statement.setNull(13, Types.DOUBLE);
+                statement.setNull(14, Types.DOUBLE);
+            } else {
+                statement.setDouble(10, request.latitude());
+                statement.setDouble(11, request.longitude());
+                statement.setDouble(12, coarseCoordinate(request.longitude()));
+                statement.setDouble(13, coarseCoordinate(request.latitude()));
+                statement.setDouble(14, Math.max(request.locationAccuracyMeters(), 50));
+            }
+            statement.setObject(15, localityId);
+            statement.setTimestamp(16, Timestamp.from(request.validUntil()));
+            return statement;
+        });
+        for (StoredImage image : images) {
+            jdbc.update("""
+                    INSERT INTO report_images (id, report_id, object_key, content_type, size_bytes)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, image.id(), reportId, image.key(), image.contentType(), image.sizeBytes());
+        }
+        addProvenance(reportId, publisherId, List.of("type", "species", "sex", "size", "ageRange",
+                "colors", "description", "location", "locationAccuracyMeters", "validUntil", "locality"), "USER");
+        jdbc.update("""
+                INSERT INTO report_status_history (report_id, new_status, actor_id)
+                VALUES (?, 'PUBLISHED', ?)
+                """, reportId, publisherId);
+        enqueue(reportId, "ReportCreated", Map.of(
+                "reportId", reportId,
+                "publisherId", publisherId,
+                "type", request.type(),
+                "species", request.species(),
+                "createdAt", Instant.now()));
+        return findById(reportId).orElseThrow();
+    }
+
+    public Optional<ReportResponse> findById(UUID reportId) {
+        List<ReportResponse> reports = jdbc.query(SELECT_REPORT + " WHERE r.id = ?", reportRowMapper(), reportId);
+        if (reports.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(withImages(reports.getFirst()));
+    }
+
+    public List<ReportResponse> search(
+            ReportType type,
+            Species species,
+            String locality,
+            Double nearLatitude,
+            Double nearLongitude,
+            Double radiusMeters,
+            int page,
+            int size) {
+        MapSqlParameterSource parameters = new MapSqlParameterSource()
+                .addValue("type", type == null ? null : type.name(), Types.VARCHAR)
+                .addValue("species", species == null ? null : species.name(), Types.VARCHAR)
+                .addValue("locality", locality == null || locality.isBlank() ? null : locality.trim(), Types.VARCHAR)
+                .addValue("nearLatitude", nearLatitude, Types.DOUBLE)
+                .addValue("nearLongitude", nearLongitude, Types.DOUBLE)
+                .addValue("radiusMeters", radiusMeters, Types.DOUBLE)
+                .addValue("limit", size)
+                .addValue("offset", page * size);
+        List<ReportResponse> reports = namedJdbc.query(SELECT_REPORT + """
+                WHERE r.status = 'PUBLISHED'
+                  AND r.valid_until > now()
+                  AND (:type IS NULL OR r.type = :type)
+                  AND (:species IS NULL OR r.species = :species)
+                  AND (:locality IS NULL OR lower(l.name) = lower(:locality))
+                  AND (:nearLatitude IS NULL OR ST_DWithin(
+                      r.location,
+                      ST_SetSRID(ST_MakePoint(:nearLongitude, :nearLatitude), 4326)::geography,
+                      :radiusMeters))
+                ORDER BY r.created_at DESC
+                LIMIT :limit OFFSET :offset
+                """, parameters, reportRowMapper());
+        return reports.stream().map(this::withImages).toList();
+    }
+
+    public List<ReportResponse> findByPublisher(UUID publisherId, int page, int size) {
+        List<ReportResponse> reports = jdbc.query(SELECT_REPORT + """
+                WHERE r.publisher_id = ?
+                ORDER BY r.created_at DESC
+                LIMIT ? OFFSET ?
+                """, reportRowMapper(), publisherId, size, page * size);
+        return reports.stream().map(this::withImages).toList();
+    }
+
+    public Optional<UUID> findPublisherId(UUID reportId) {
+        return jdbc.query("SELECT publisher_id FROM reports WHERE id = ?", (rs, row) -> rs.getObject(1, UUID.class), reportId)
+                .stream().findFirst();
+    }
+
+    @Transactional
+    public ReportResponse update(UUID reportId, UUID actorId, UpdateReportRequest request) {
+        UUID localityId = ensureLocality(request.locality());
+        int updated = jdbc.update(connection -> {
+            PreparedStatement statement = connection.prepareStatement("""
+                    UPDATE reports SET
+                        size = COALESCE(?::varchar, size),
+                        age_range = COALESCE(?::varchar, age_range),
+                        sex = COALESCE(?::varchar, sex),
+                        species = COALESCE(?::varchar, species),
+                        colors = CASE WHEN ?::text[] IS NULL THEN colors ELSE ?::text[] END,
+                        description = COALESCE(?::varchar, description),
+                        location = CASE WHEN ?::double precision IS NULL OR ?::double precision IS NULL THEN location
+                            ELSE ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography END,
+                        location_accuracy_meters = COALESCE(?::double precision, location_accuracy_meters),
+                        valid_until = COALESCE(?::timestamptz, valid_until),
+                        locality_id = COALESCE(?, locality_id),
+                        updated_at = now(),
+                        version = version + 1
+                    WHERE id = ? AND status = 'PUBLISHED'
+                    """);
+            int index = 1;
+            statement.setString(index++, request.size());
+            statement.setString(index++, request.ageRange());
+            statement.setString(index++, enumName(request.sex()));
+            statement.setString(index++, enumName(request.species()));
+            if (request.colors() == null) {
+                statement.setNull(index++, Types.ARRAY);
+                statement.setNull(index++, Types.ARRAY);
+            } else {
+                Array colors = connection.createArrayOf("text", request.colors().toArray(String[]::new));
+                statement.setArray(index++, colors);
+                statement.setArray(index++, colors);
+            }
+            statement.setString(index++, request.description());
+            if (request.latitude() == null) statement.setNull(index++, Types.DOUBLE);
+            else statement.setDouble(index++, request.latitude());
+            if (request.longitude() == null) statement.setNull(index++, Types.DOUBLE);
+            else statement.setDouble(index++, request.longitude());
+            if (request.longitude() == null) statement.setNull(index++, Types.DOUBLE);
+            else statement.setDouble(index++, coarseCoordinate(request.longitude()));
+            if (request.latitude() == null) statement.setNull(index++, Types.DOUBLE);
+            else statement.setDouble(index++, coarseCoordinate(request.latitude()));
+            if (request.locationAccuracyMeters() == null) statement.setNull(index++, Types.DOUBLE);
+            else statement.setDouble(index++, Math.max(request.locationAccuracyMeters(), 50));
+            if (request.validUntil() == null) statement.setNull(index++, Types.TIMESTAMP_WITH_TIMEZONE);
+            else statement.setTimestamp(index++, Timestamp.from(request.validUntil()));
+            statement.setObject(index++, localityId);
+            statement.setObject(index, reportId);
+            return statement;
+        });
+        if (updated == 0) {
+            throw new ResponseStatusException(CONFLICT, "Only published reports can be edited.");
+        }
+
+        List<String> changed = changedFields(request);
+        if (!changed.isEmpty()) {
+            addProvenance(reportId, actorId, changed, "USER");
+        }
+        enqueue(reportId, "ReportUpdated", Map.of("reportId", reportId, "actorId", actorId));
+        return findById(reportId).orElseThrow();
+    }
+
+    @Transactional
+    public ReportResponse close(UUID reportId, UUID actorId, ClosureReason reason, String note) {
+        String status = reason == ClosureReason.REMOVED ? ReportStatus.REMOVED.name() : ReportStatus.CLOSED.name();
+        int updated = jdbc.update("""
+                UPDATE reports
+                   SET status = ?, closure_reason = ?, updated_at = now(), version = version + 1
+                 WHERE id = ? AND status = 'PUBLISHED'
+                """, status, reason.name(), reportId);
+        if (updated == 0) {
+            throw new ResponseStatusException(CONFLICT, "Only published reports can be closed.");
+        }
+        jdbc.update("""
+                INSERT INTO report_status_history (report_id, old_status, new_status, closure_reason, note, actor_id)
+                VALUES (?, 'PUBLISHED', ?, ?, ?, ?)
+                """, reportId, status, reason.name(), note, actorId);
+        enqueue(reportId, "ReportClosed", Map.of(
+                "reportId", reportId, "actorId", actorId, "reason", reason.name()));
+        return findById(reportId).orElseThrow();
+    }
+
+    public Optional<ImageObject> findImage(UUID reportId, UUID imageId) {
+        return jdbc.query("""
+                SELECT r.publisher_id, i.object_key, i.content_type, i.size_bytes
+                  FROM reports r JOIN report_images i ON i.report_id = r.id
+                 WHERE r.id = ? AND i.id = ?
+                """, (rs, row) -> new ImageObject(
+                rs.getObject("publisher_id", UUID.class),
+                rs.getString("object_key"),
+                rs.getString("content_type"),
+                rs.getLong("size_bytes")), reportId, imageId).stream().findFirst();
+    }
+
+    public boolean hasProcessedEvent(UUID eventId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM processed_event WHERE event_id = ?)", Boolean.class, eventId));
+    }
+
+    @Transactional
+    public void markEventProcessed(UUID eventId) {
+        jdbc.update("INSERT INTO processed_event (event_id) VALUES (?) ON CONFLICT DO NOTHING", eventId);
+    }
+
+    public Optional<OutboxRecord> claimOutboxRecord() {
+        return jdbc.query("""
+                WITH candidate AS (
+                    SELECT id FROM outbox_event
+                     WHERE published_at IS NULL
+                       AND (claimed_until IS NULL OR claimed_until < now())
+                     ORDER BY created_at
+                     FOR UPDATE SKIP LOCKED
+                     LIMIT 1
+                )
+                UPDATE outbox_event event
+                   SET claimed_until = now() + interval '2 minutes',
+                       attempts = attempts + 1
+                  FROM candidate
+                 WHERE event.id = candidate.id
+                RETURNING event.id, event.aggregate_id, event.event_type, event.payload::text
+                """, (rs, row) -> new OutboxRecord(
+                rs.getObject("id", UUID.class),
+                rs.getObject("aggregate_id", UUID.class),
+                rs.getString("event_type"),
+                rs.getString("payload"))).stream().findFirst();
+    }
+
+    @Transactional
+    public void markOutboxPublished(UUID eventId) {
+        jdbc.update("""
+                UPDATE outbox_event
+                   SET published_at = now(), claimed_until = NULL, last_error = NULL
+                 WHERE id = ?
+                """, eventId);
+    }
+
+    @Transactional
+    public void markOutboxFailure(UUID eventId, String diagnostic) {
+        jdbc.update("""
+                UPDATE outbox_event SET claimed_until = NULL, last_error = ?
+                 WHERE id = ? AND published_at IS NULL
+                """, diagnostic.substring(0, Math.min(500, diagnostic.length())), eventId);
+    }
+
+    private UUID ensureLocality(String locality) {
+        if (locality == null || locality.isBlank()) {
+            return null;
+        }
+        jdbc.update("INSERT INTO locality (name) VALUES (?) ON CONFLICT (name) DO NOTHING", locality.trim());
+        return jdbc.queryForObject("SELECT id FROM locality WHERE name = ?", UUID.class, locality.trim());
+    }
+
+    private ReportResponse withImages(ReportResponse report) {
+        List<ReportImageResponse> images = jdbc.query("""
+                SELECT id, content_type, size_bytes, created_at
+                  FROM report_images
+                 WHERE report_id = ?
+                 ORDER BY created_at
+                """, (rs, row) -> new ReportImageResponse(
+                rs.getObject("id", UUID.class),
+                rs.getString("content_type"),
+                rs.getLong("size_bytes"),
+                rs.getTimestamp("created_at").toInstant()), report.id());
+        return new ReportResponse(
+                report.id(), report.type(), report.species(), report.sex(), report.size(), report.ageRange(),
+                report.colors(), report.description(), report.latitude(), report.longitude(),
+                report.locationAccuracyMeters(), report.locality(), report.status(), report.closureReason(),
+                report.validUntil(), report.createdAt(), report.updatedAt(), report.publisherId(), images);
+    }
+
+    private RowMapper<ReportResponse> reportRowMapper() {
+        return (rs, row) -> {
+            Array sqlColors = rs.getArray("colors");
+            String[] colors = sqlColors == null ? new String[0] : (String[]) sqlColors.getArray();
+            return new ReportResponse(
+                    rs.getObject("id", UUID.class),
+                    ReportType.valueOf(rs.getString("type")),
+                    Species.valueOf(rs.getString("species")),
+                    Sex.valueOf(rs.getString("sex")),
+                    rs.getString("size"),
+                    rs.getString("age_range"),
+                    List.of(colors),
+                    rs.getString("description"),
+                    rs.getObject("latitude", Double.class),
+                    rs.getObject("longitude", Double.class),
+                    rs.getObject("location_accuracy_meters", Double.class),
+                    rs.getString("locality"),
+                    ReportStatus.valueOf(rs.getString("status")),
+                    rs.getString("closure_reason") == null ? null : ClosureReason.valueOf(rs.getString("closure_reason")),
+                    rs.getTimestamp("valid_until").toInstant(),
+                    rs.getTimestamp("created_at").toInstant(),
+                    rs.getTimestamp("updated_at").toInstant(),
+                    rs.getObject("publisher_id", UUID.class),
+                    List.of());
+        };
+    }
+
+    private void addProvenance(UUID reportId, UUID actorId, List<String> fields, String source) {
+        for (String field : fields) {
+            jdbc.update("""
+                    INSERT INTO report_field_provenance (report_id, field_name, source, actor_id)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT (report_id, field_name) DO UPDATE
+                        SET source = EXCLUDED.source, actor_id = EXCLUDED.actor_id, updated_at = now()
+                    """, reportId, field, source, actorId);
+        }
+    }
+
+    private void enqueue(UUID aggregateId, String eventType, Map<String, ?> payload) {
+        try {
+            jdbc.update("""
+                    INSERT INTO outbox_event (aggregate_id, event_type, payload)
+                    VALUES (?, ?, ?::jsonb)
+                    """, aggregateId, eventType, objectMapper.writeValueAsString(payload));
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Could not serialize the report event.", exception);
+        }
+    }
+
+    private static String enumName(Enum<?> value) {
+        return value == null ? null : value.name();
+    }
+
+    private static double coarseCoordinate(double coordinate) {
+        return Math.round(coordinate * 1000.0) / 1000.0;
+    }
+
+    private static List<String> changedFields(UpdateReportRequest request) {
+        List<String> fields = new ArrayList<>();
+        if (request.size() != null) fields.add("size");
+        if (request.ageRange() != null) fields.add("ageRange");
+        if (request.sex() != null) fields.add("sex");
+        if (request.species() != null) fields.add("species");
+        if (request.colors() != null) fields.add("colors");
+        if (request.description() != null) fields.add("description");
+        if (request.latitude() != null) fields.add("location");
+        if (request.locationAccuracyMeters() != null) fields.add("locationAccuracyMeters");
+        if (request.validUntil() != null) fields.add("validUntil");
+        if (request.locality() != null) fields.add("locality");
+        return fields;
+    }
+
+    public record ImageObject(UUID publisherId, String key, String contentType, long sizeBytes) {}
+    public record OutboxRecord(UUID id, UUID aggregateId, String eventType, String payload) {}
+}

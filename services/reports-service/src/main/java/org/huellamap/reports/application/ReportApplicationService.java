@@ -1,0 +1,230 @@
+package org.huellamap.reports.application;
+
+import org.huellamap.reports.api.CloseReportRequest;
+import org.huellamap.reports.api.CreateReportRequest;
+import org.huellamap.reports.api.ImageAnalysisResponse;
+import org.huellamap.reports.api.ReportResponse;
+import org.huellamap.reports.api.UpdateReportRequest;
+import org.huellamap.reports.domain.ClosureReason;
+import org.huellamap.reports.domain.ReportStatus;
+import org.huellamap.reports.domain.ReportType;
+import org.huellamap.reports.domain.Species;
+import org.huellamap.reports.infrastructure.ObjectStorage;
+import org.huellamap.reports.infrastructure.ReportRepository;
+import org.huellamap.reports.infrastructure.StoredImage;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.springframework.http.HttpStatus.FORBIDDEN;
+import static org.springframework.http.HttpStatus.NOT_FOUND;
+
+@Service
+public class ReportApplicationService {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(ReportApplicationService.class);
+
+    private final ReportRepository repository;
+    private final ObjectStorage storage;
+    private final ImageSanitizer imageSanitizer;
+    private final GroqVisionClient visionClient;
+    private final AnalysisRateLimiter rateLimiter;
+
+    public ReportApplicationService(
+            ReportRepository repository,
+            ObjectStorage storage,
+            ImageSanitizer imageSanitizer,
+            GroqVisionClient visionClient,
+            AnalysisRateLimiter rateLimiter) {
+        this.repository = repository;
+        this.storage = storage;
+        this.imageSanitizer = imageSanitizer;
+        this.visionClient = visionClient;
+        this.rateLimiter = rateLimiter;
+    }
+
+    public ReportResponse create(Authentication authentication, CreateReportRequest request, MultipartFile upload) {
+        boolean hasLocation = request.latitude() != null
+                && request.longitude() != null
+                && request.locationAccuracyMeters() != null;
+        boolean hasPartialLocation = request.latitude() != null
+                || request.longitude() != null
+                || request.locationAccuracyMeters() != null;
+        if (hasPartialLocation && !hasLocation) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Provide latitude, longitude, and location accuracy together, or omit all three.");
+        }
+        UUID publisherId = subject(authentication);
+        List<String> uploadedKeys = new ArrayList<>();
+        List<StoredImage> images = new ArrayList<>();
+        if (upload != null && !upload.isEmpty()) {
+            SanitizedImage sanitized = sanitize(upload);
+            String key = storage.put(sanitized.content(), sanitized.contentType());
+            uploadedKeys.add(key);
+            images.add(new StoredImage(UUID.randomUUID(), key, sanitized.contentType(), sanitized.content().length));
+        }
+        try {
+            return repository.create(publisherId, request, images);
+        } catch (RuntimeException exception) {
+            for (String key : uploadedKeys) {
+                try {
+                    storage.delete(key);
+                } catch (RuntimeException cleanupFailure) {
+                    LOGGER.warn("Could not remove staged report image after database failure (key {}).", key, cleanupFailure);
+                }
+            }
+            throw exception;
+        }
+    }
+
+    public List<ReportResponse> search(
+            ReportType type,
+            Species species,
+            String locality,
+            Double nearLatitude,
+            Double nearLongitude,
+            Double radiusMeters,
+            int page,
+            int size) {
+        validatePage(page, size);
+        if ((nearLatitude == null) != (nearLongitude == null)) {
+            throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "Nearby searches require both latitude and longitude.");
+        }
+        if (nearLatitude == null && radiusMeters != null) {
+            throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "radiusMeters requires a nearby-search coordinate.");
+        }
+        if (nearLatitude != null) {
+            if (!Double.isFinite(nearLatitude) || !Double.isFinite(nearLongitude)
+                    || nearLatitude < -90 || nearLatitude > 90
+                    || nearLongitude < -180 || nearLongitude > 180) {
+                throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                        "Nearby search coordinates are outside valid latitude/longitude ranges.");
+            }
+            if (radiusMeters == null) radiusMeters = 5_000.0;
+            if (!Double.isFinite(radiusMeters) || radiusMeters < 1 || radiusMeters > 100_000) {
+                throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                        "radiusMeters must be between 1 and 100000.");
+            }
+        }
+        return repository.search(type, species, locality, nearLatitude, nearLongitude, radiusMeters, page, size).stream()
+                .map(ReportApplicationService::publicView)
+                .toList();
+    }
+
+    public List<ReportResponse> mine(Authentication authentication, int page, int size) {
+        validatePage(page, size);
+        return repository.findByPublisher(subject(authentication), page, size);
+    }
+
+    public ReportResponse get(UUID reportId, Authentication authentication) {
+        ReportResponse report = repository.findById(reportId).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        if (report.status() == ReportStatus.PUBLISHED && report.validUntil().isAfter(java.time.Instant.now())) {
+            return publicView(report);
+        }
+        requireOwnerOrAdmin(report.publisherId(), authentication);
+        return report;
+    }
+
+    @Transactional
+    public ReportResponse update(UUID reportId, Authentication authentication, UpdateReportRequest request) {
+        UUID actorId = subject(authentication);
+        requireOwnerOrAdmin(reportId, actorId, authentication);
+        if (request.latitude() != null ^ request.longitude() != null) {
+            throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "Latitude and longitude must be updated together.");
+        }
+        if (request.isEmpty()) {
+            throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "At least one report field must be provided.");
+        }
+        return repository.update(reportId, actorId, request);
+    }
+
+    @Transactional
+    public ReportResponse close(UUID reportId, Authentication authentication, CloseReportRequest request) {
+        UUID actorId = subject(authentication);
+        requireOwnerOrAdmin(reportId, actorId, authentication);
+        if (request.reason() == ClosureReason.REMOVED && !isAdmin(authentication)) {
+            throw new ResponseStatusException(FORBIDDEN, "Only an administrator can remove a report.");
+        }
+        return repository.close(reportId, actorId, request.reason(), request.note());
+    }
+
+    public ImageContent image(UUID reportId, UUID imageId, Authentication authentication) {
+        ReportRepository.ImageObject image = repository.findImage(reportId, imageId)
+                .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        requireOwnerOrAdmin(image.publisherId(), authentication);
+        return new ImageContent(storage.get(image.key()), image.contentType());
+    }
+
+    public ImageAnalysisResponse analyze(Authentication authentication, MultipartFile upload) {
+        SanitizedImage sanitized = sanitize(upload);
+        rateLimiter.check(subject(authentication));
+        return visionClient.analyze(sanitized);
+    }
+
+    private SanitizedImage sanitize(MultipartFile upload) {
+        try {
+            return imageSanitizer.sanitize(upload.getBytes(), upload.getContentType());
+        } catch (IOException exception) {
+            throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Could not read the uploaded image.");
+        }
+    }
+
+    private void requireOwnerOrAdmin(UUID reportId, UUID actorId, Authentication authentication) {
+        UUID owner = repository.findPublisherId(reportId).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        if (!owner.equals(actorId) && !isAdmin(authentication)) {
+            throw new ResponseStatusException(FORBIDDEN, "Only the report owner or an administrator can modify this report.");
+        }
+    }
+
+    private void requireOwnerOrAdmin(UUID ownerId, Authentication authentication) {
+        if (!ownerId.equals(subject(authentication)) && !isAdmin(authentication)) {
+            throw new ResponseStatusException(FORBIDDEN, "Only the report owner or an administrator can access this image.");
+        }
+    }
+
+    private static boolean isAdmin(Authentication authentication) {
+        return authentication.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch("ROLE_ADMIN"::equals);
+    }
+
+    private static UUID subject(Authentication authentication) {
+        if (!(authentication instanceof JwtAuthenticationToken jwtAuthentication)) {
+            throw new ResponseStatusException(FORBIDDEN, "A validated HuellaMap access token is required.");
+        }
+        try {
+            return UUID.fromString(jwtAuthentication.getToken().getSubject());
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(FORBIDDEN, "The access token subject must be a UUID.");
+        }
+    }
+
+    private static void validatePage(int page, int size) {
+        if (page < 0 || page > 1_000_000 || size < 1 || size > 50) {
+            throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "page must be between 0 and 1000000 and size must be between 1 and 50.");
+        }
+    }
+
+    private static ReportResponse publicView(ReportResponse report) {
+        return new ReportResponse(
+                report.id(), report.type(), report.species(), report.sex(), report.size(), report.ageRange(),
+                report.colors(), report.description(), report.latitude(), report.longitude(),
+                report.locationAccuracyMeters(), report.locality(), report.status(), report.closureReason(),
+                report.validUntil(), report.createdAt(), report.updatedAt(), null, report.images());
+    }
+
+    public record ImageContent(byte[] bytes, String contentType) {}
+}

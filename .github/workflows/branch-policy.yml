@@ -1,0 +1,85 @@
+name: Branch Policy
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - qa
+      - prod
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+      - ready_for_review
+
+permissions:
+  contents: read
+
+jobs:
+  validate-branch:
+    name: Validate Branch Policy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate branching strategy
+        shell: bash
+        env:
+          SOURCE: ${{ github.head_ref }}
+          TARGET: ${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          TARGET_REPO: ${{ github.repository }}
+
+        run: |
+          set -euo pipefail
+
+          echo "Source: $SOURCE"
+          echo "Target: $TARGET"
+
+          if [[ "$SOURCE_REPO" != "$TARGET_REPO" ]]; then
+            echo "::error::External repositories are not allowed."
+            exit 1
+          fi
+
+          case "$TARGET" in
+
+            dev)
+              PATTERN='^feature/(HM-[1-9][0-9]*)-[a-z0-9]+(-[a-z0-9]+)*$'
+
+              if [[ ! "$SOURCE" =~ $PATTERN ]]; then
+                echo "::error::Invalid feature branch name."
+                echo "Expected: feature/HM-14-task-description"
+                exit 1
+              fi
+
+              ISSUE="${BASH_REMATCH[1]}"
+
+              if [[ "$PR_TITLE" != "$ISSUE: "* ]]; then
+                echo "::error::PR title must start with $ISSUE:"
+                exit 1
+              fi
+              ;;
+
+            qa)
+              if [[ "$SOURCE" != "dev" ]]; then
+                echo "::error::Only dev can merge into qa."
+                exit 1
+              fi
+              ;;
+
+            prod)
+              if [[ "$SOURCE" != "qa" ]]; then
+                echo "::error::Only qa can merge into prod."
+                exit 1
+              fi
+              ;;
+
+            *)
+              echo "::error::Invalid target branch."
+              exit 1
+              ;;
+          esac
+
+          echo "Branch policy validated successfully."
+          echo "$SOURCE -> $TARGET"

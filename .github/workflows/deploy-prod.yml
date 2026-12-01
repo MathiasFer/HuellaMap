@@ -1,0 +1,475 @@
+name: Deploy Production
+
+on:
+  push:
+    branches:
+      - prod
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  detect-changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.detect.outputs.services }}
+      has_services: ${{ steps.detect.outputs.has_services }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Detect services
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          services=()
+          while IFS= read -r dockerfile; do
+            [[ -n "$dockerfile" ]] || continue
+            services+=("$(basename "$(dirname "$dockerfile")")")
+          done < <(find services -mindepth 2 -maxdepth 2 -type f -name Dockerfile 2>/dev/null | sort)
+
+          if ((${#services[@]} > 0)); then
+            echo "services=$(printf '%s\n' "${services[@]}" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+            echo "has_services=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "services=[]" >> "$GITHUB_OUTPUT"
+            echo "has_services=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  report-no-services:
+    name: No services to deploy
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_services != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report
+        shell: bash
+        run: |
+          echo "::notice::No microservices are implemented yet; production deployment is not applicable." >> "$GITHUB_STEP_SUMMARY"
+
+  promotion-gate:
+    # Intentionally runs WITHOUT an environment: this job holds no secrets and
+    # only proves that Production is being deployed through an APPROVED, merged
+    # qa -> prod pull request whose merge commit is exactly the commit this
+    # workflow runs on. Every downstream job needs its output, so neither the
+    # push trigger nor workflow_dispatch can bypass the approval.
+    name: Production promotion gate
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head_sha: ${{ steps.gate.outputs.head_sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Verify the approved qa to prod pull request
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/promotion.sh
+
+          prs_json="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls")"
+          pr="$(jq -c --arg target "$GITHUB_SHA" \
+            '[.[] | select(.merge_commit_sha == $target)][0] // empty' <<<"$prs_json")"
+          if [[ -z "$pr" ]]; then
+            echo "::error::No pull request has merge commit $GITHUB_SHA; Production promotion fails closed (direct pushes are not a promotion path)."
+            exit 1
+          fi
+
+          number="$(jq -r '.number' <<<"$pr")"
+          base_ref="$(jq -r '.base.ref' <<<"$pr")"
+          head_ref="$(jq -r '.head.ref' <<<"$pr")"
+          merged="$(jq -r '.merged' <<<"$pr")"
+          merge_commit_sha="$(jq -r '.merge_commit_sha' <<<"$pr")"
+          head_sha="$(jq -r '.head.sha' <<<"$pr")"
+
+          verdict="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number/reviews" \
+            --jq '.[] | "\(.state) \(.user.login)"' | promotion_reviews_verdict)"
+
+          promotion_gate_check "$base_ref" "$head_ref" "$merged" "$verdict" "$merge_commit_sha" "$GITHUB_SHA"
+
+          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Pull request #$number has an invalid head sha '$head_sha'."
+            exit 1
+          fi
+          echo "Approved QA revision: $head_sha (pull request #$number)"
+
+          {
+            echo "### Mandatory QA quality evidence"
+            echo ""
+            echo "The exact QA release must include successful Unit, Functional, Load, and E2E evidence."
+            echo "The resolver verifies the immutable release manifest and originating Deploy QA run before any image is promoted."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+
+  resolve-qa-release:
+    name: Resolve exact QA release
+    needs: [detect-changes, promotion-gate]
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    environment: qa
+    outputs:
+      release_id: ${{ steps.select.outputs.release_id }}
+      source_commit: ${{ steps.select.outputs.source_commit }}
+      has_frontend: ${{ steps.select.outputs.has_frontend }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Verify AWS account
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "485209667102" "qa"
+
+      - name: Guard branch and log in to the QA ECR registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/prod" ]]; then
+            echo "::error::Deploy Production must run from the prod branch (got $GITHUB_REF)."
+            exit 1
+          fi
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          echo "ECR_REGISTRY=$account.dkr.ecr.us-east-1.amazonaws.com" >> "$GITHUB_ENV"
+          aws ecr get-login-password --region us-east-1 \
+            | docker login --username AWS --password-stdin "$account.dkr.ecr.us-east-1.amazonaws.com"
+
+      - name: Select the exact validated QA release for the approved revision
+        id: select
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ needs.promotion-gate.outputs.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/release.sh
+
+          if [[ ! "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Promotion gate produced no valid QA revision (got '$EXPECTED_COMMIT')."
+            exit 1
+          fi
+
+          base="/huellamap/qa/app/releases"
+          mkdir -p candidates dist
+
+          names="$(aws ssm get-parameters-by-path --path "$base" --recursive \
+            --query 'Parameters[].Name' --output text)"
+          for name in $names; do
+            id="${name##*/}"
+            if [[ "$id" == "active" || "$id" == "previous" ]]; then
+              continue
+            fi
+            aws ssm get-parameter --name "$name" \
+              --query Parameter.Value --output text > "candidates/$id.json"
+          done
+
+          shopt -s nullglob
+          candidate_list=(candidates/*.json)
+          shopt -u nullglob
+          if ((${#candidate_list[@]} == 0)); then
+            echo "::error::No release manifests exist under $base; promotion fails closed (missing release)."
+            exit 1
+          fi
+
+          # Exact selection on the QA revision approved in the pull request:
+          # no ancestry heuristics, fail closed on missing/incompatible/
+          # ambiguous releases.
+          release_select_exact "$EXPECTED_COMMIT" qa "${candidate_list[@]}"
+          qa_run_id="$(jq -er '.quality_gates.workflow_run_id' "$RELEASE_SELECTED_FILE")"
+          qa_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$qa_run_id")"
+          if ! jq -e --arg commit "$EXPECTED_COMMIT" '
+            .status == "completed"
+            and .conclusion == "success"
+            and .head_sha == $commit
+            and .head_branch == "qa"
+            and .event == "push"
+            and .path == ".github/workflows/deploy-qa.yml"
+          ' <<<"$qa_run" >/dev/null; then
+            echo "::error::QA gate run $qa_run_id is missing, unsuccessful, or does not match the approved commit; promotion fails closed."
+            exit 1
+          fi
+          echo "Verified QA workflow run $qa_run_id for exact commit $EXPECTED_COMMIT."
+          {
+            echo "### Verified QA quality gates"
+            echo ""
+            echo "- Unit, Functional, Load, and E2E gates passed."
+            echo "- Exact source commit: $EXPECTED_COMMIT"
+            echo "- QA release: $RELEASE_SELECTED_ID"
+            echo "- Successful Deploy QA run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$qa_run_id"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # The promoted copy targets production; provenance stays in
+          # source_commit/source_ref (refs/heads/qa). The frontend object is
+          # rewritten to the production bucket - same key, same checksum.
+          prod_frontend_bucket="huellamap-frontend-prod-911352156609"
+          jq --arg environment prod --arg bucket "$prod_frontend_bucket" \
+            '.environment = $environment
+             | if .frontend then .frontend.bucket = $bucket else . end' \
+            "$RELEASE_SELECTED_FILE" > dist/release.json
+          manifest_validate dist/release.json prod > /dev/null
+
+          # Export the QA-hosted frontend artifact while QA credentials are
+          # available; the production publish happens in the prod environment.
+          has_frontend=false
+          if jq -e '.frontend' dist/release.json >/dev/null; then
+            has_frontend=true
+            qa_bucket="$(jq -r .frontend.bucket "$RELEASE_SELECTED_FILE")"
+            qa_key="$(jq -r .frontend.key "$RELEASE_SELECTED_FILE")"
+            expected_sha="$(jq -r .frontend.sha256 dist/release.json)"
+            aws s3 cp "s3://${qa_bucket}/${qa_key}" dist/frontend.tgz > /dev/null
+            frontend_verify_checksum dist/frontend.tgz "$expected_sha" > /dev/null
+            echo "Frontend artifact exported from s3://${qa_bucket}/${qa_key} (sha256=$expected_sha)."
+          fi
+
+          echo "release_id=$RELEASE_SELECTED_ID" >> "$GITHUB_OUTPUT"
+          echo "source_commit=$(jq -r .source_commit dist/release.json)" >> "$GITHUB_OUTPUT"
+          echo "has_frontend=$has_frontend" >> "$GITHUB_OUTPUT"
+          jq . dist/release.json
+
+      - name: Pull QA images and export them for promotion
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ steps.select.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/images
+          while IFS=$'\t' read -r name repository digest; do
+            [[ -n "$name" ]] || continue
+            docker pull "$ECR_REGISTRY/$repository@$digest"
+            docker tag "$ECR_REGISTRY/$repository@$digest" "$repository:$SOURCE_COMMIT"
+            docker save -o "dist/images/$name.tar" "$repository:$SOURCE_COMMIT"
+            echo "Exported $repository:$SOURCE_COMMIT ($digest)"
+          done < <(jq -r '.services[] | [.name, .repository, .digest] | @tsv' dist/release.json)
+
+      - name: Upload release manifest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-manifest
+          path: dist/release.json
+          if-no-files-found: error
+
+      - name: Upload promoted image archives
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: promoted-images
+          path: dist/images/*.tar
+          if-no-files-found: error
+
+      - name: Upload frontend artifact for production publish
+        if: steps.select.outputs.has_frontend == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: frontend-artifact
+          path: dist/frontend.tgz
+          if-no-files-found: error
+
+  promote-images:
+    name: Promote images to production
+    needs: [detect-changes, resolve-qa-release]
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Verify AWS account
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "911352156609" "prod"
+
+      - name: Download release manifest artifact
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
+        with:
+          name: release-manifest
+          path: dist
+
+      - name: Download promoted image archives
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
+        with:
+          name: promoted-images
+          path: dist/images
+
+      - name: Download frontend artifact
+        if: needs.resolve-qa-release.outputs.has_frontend == 'true'
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
+        with:
+          name: frontend-artifact
+          path: dist
+
+      - name: Push images to production ECR and verify digests
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ needs.resolve-qa-release.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          prod_registry="$account.dkr.ecr.us-east-1.amazonaws.com"
+          echo "ECR_REGISTRY=$prod_registry" >> "$GITHUB_ENV"
+          aws ecr get-login-password --region us-east-1 \
+            | docker login --username AWS --password-stdin "$prod_registry"
+
+          failed=0
+          while IFS=$'\t' read -r name repository digest; do
+            [[ -n "$name" ]] || continue
+            tar_path="dist/images/$name.tar"
+            if [[ ! -f "$tar_path" ]]; then
+              echo "::error::Missing exported image archive $tar_path."
+              failed=1
+              continue
+            fi
+            docker load -i "$tar_path"
+            docker push "$prod_registry/$repository:$SOURCE_COMMIT" > /dev/null
+            pushed_digest="$(aws ecr describe-images --repository-name "$repository" \
+              --image-ids "imageTag=$SOURCE_COMMIT" --query 'imageDetails[0].imageDigest' --output text)"
+            if [[ "$pushed_digest" != "$digest" ]]; then
+              echo "::error::Digest mismatch for $repository: expected $digest but production has $pushed_digest."
+              failed=1
+              continue
+            fi
+            echo "Promoted $repository:$SOURCE_COMMIT -> $pushed_digest (digest verified)."
+          done < <(jq -r '.services[] | [.name, .repository, .digest] | @tsv' dist/release.json)
+          exit "$failed"
+
+      - name: Publish the promoted frontend artifact to production S3
+        if: needs.resolve-qa-release.outputs.has_frontend == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/release.sh
+
+          bucket="$(jq -r .frontend.bucket dist/release.json)"
+          key="$(jq -r .frontend.key dist/release.json)"
+          expected_sha="$(jq -r .frontend.sha256 dist/release.json)"
+          frontend_verify_checksum dist/frontend.tgz "$expected_sha" > /dev/null
+
+          aws s3 cp dist/frontend.tgz "s3://${bucket}/${key}" > /dev/null
+          actual_sha="$(aws s3 cp "s3://${bucket}/${key}" - | sha256sum | awk '{print $1}')"
+          if [[ "$actual_sha" != "$expected_sha" ]]; then
+            echo "::error::Published frontend object s3://${bucket}/${key} checksum mismatch: expected $expected_sha, got $actual_sha."
+            exit 1
+          fi
+          echo "Frontend published to s3://${bucket}/${key} (sha256=$actual_sha)."
+
+  deploy:
+    name: Deploy
+    needs: [detect-changes, resolve-qa-release, promote-images]
+    if: needs.detect-changes.outputs.has_services == 'true'
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      environment: prod
+      expected_account_id: "911352156609"
+    secrets: inherit
+
+  finalize:
+    name: Validate and activate release
+    needs: [detect-changes, resolve-qa-release, promote-images, deploy]
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Verify AWS account
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "911352156609" "prod"
+
+      - name: Download release manifest artifact
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
+        with:
+          name: release-manifest
+          path: dist
+
+      - name: Mark validated and publish SSM release pointers
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/release.sh
+
+          environment_name=prod
+          base="/huellamap/${environment_name}/app/releases"
+
+          jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '.validated = true | .validated_at = $now' \
+            dist/release.json > dist/release.validated.json
+          mv dist/release.validated.json dist/release.json
+          manifest_validate dist/release.json "$environment_name" > /dev/null
+
+          release_id="$(jq -r .release_id dist/release.json)"
+          manifest_value="$(cat dist/release.json)"
+
+          existing="$(aws ssm get-parameter --name "$base/$release_id" \
+            --query Parameter.Value --output text 2>/dev/null || true)"
+          if [[ -n "$existing" ]]; then
+            if [[ "$(jq -S 'del(.validated_at)' <<<"$existing")" == "$(jq -S 'del(.validated_at)' dist/release.json)" ]]; then
+              echo "Release $release_id is already recorded; finalize is idempotent."
+            else
+              echo "::error::Immutable release parameter $base/$release_id exists with different content."
+              exit 1
+            fi
+          else
+            aws ssm put-parameter --name "$base/$release_id" --type String --value "$manifest_value" > /dev/null
+          fi
+
+          old_active="$(aws ssm get-parameter --name "$base/active" \
+            --query Parameter.Value --output text 2>/dev/null || true)"
+          while read -r action pointer_release; do
+            [[ -n "$action" ]] || continue
+            aws ssm put-parameter --name "$base/$action" --type String --value "$pointer_release" --overwrite > /dev/null
+          done < <(release_pointer_plan "$release_id" "$old_active")
+
+          {
+            echo "## Production release $release_id"
+            echo ""
+            echo "- Promoted from QA commit $(jq -r .source_commit dist/release.json)."
+            echo "- Activated in SSM Parameter Store ($base/active)."
+            echo "- Previous active release: ${old_active:-<none>}"
+          } >> "$GITHUB_STEP_SUMMARY"

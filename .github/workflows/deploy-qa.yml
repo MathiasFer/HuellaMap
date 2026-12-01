@@ -1,0 +1,672 @@
+name: Deploy QA
+
+on:
+  push:
+    branches:
+      - qa
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-qa
+  cancel-in-progress: false
+
+jobs:
+  detect-changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.detect.outputs.services }}
+      has_services: ${{ steps.detect.outputs.has_services }}
+      has_frontend: ${{ steps.detect.outputs.has_frontend }}
+      frontend_manager: ${{ steps.detect.outputs.frontend_manager }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Detect services and frontend
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          services=()
+          while IFS= read -r dockerfile; do
+            [[ -n "$dockerfile" ]] || continue
+            services+=("$(basename "$(dirname "$dockerfile")")")
+          done < <(find services -mindepth 2 -maxdepth 2 -type f -name Dockerfile 2>/dev/null | sort)
+
+          if ((${#services[@]} > 0)); then
+            echo "services=$(printf '%s\n' "${services[@]}" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+            echo "has_services=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "services=[]" >> "$GITHUB_OUTPUT"
+            echo "has_services=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          frontend_manager=""
+          if [[ -f frontend/package.json ]]; then
+            if [[ -f frontend/package-lock.json ]]; then
+              frontend_manager="npm"
+            elif [[ -f frontend/yarn.lock ]]; then
+              frontend_manager="yarn"
+            elif [[ -f frontend/pnpm-lock.yaml ]]; then
+              frontend_manager="pnpm"
+            fi
+          fi
+          if [[ -n "$frontend_manager" ]]; then
+            echo "has_frontend=true" >> "$GITHUB_OUTPUT"
+            echo "frontend_manager=$frontend_manager" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_frontend=false" >> "$GITHUB_OUTPUT"
+            echo "frontend_manager=" >> "$GITHUB_OUTPUT"
+          fi
+
+  predeploy-tests:
+    name: Required pre-deployment Unit and Functional gates
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Java 21
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Run Reports Service Unit and Functional tests
+        shell: bash
+        run: mvn -B -f services/reports-service/pom.xml verify
+
+      - name: Run Keycloak configuration and authentication tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/identity/test_realm_config.py
+          bash tests/identity/run-integration.sh
+
+      - name: Run CI/CD regression tests
+        shell: bash
+        run: bash tests/cicd/run-tests.sh
+
+      - name: Run PowerShell credential regression tests
+        shell: pwsh
+        run: ./tests/cicd/test-credentials.ps1
+
+      - name: Validate Compose files
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r file; do
+            [[ -n "$file" ]] || continue
+            docker compose -f "$file" config -q
+          done < <(find . -path './.git' -prune -o \( -name compose.yaml -o -name docker-compose.yaml -o -name docker-compose.yml \) -print | sort)
+
+      - name: Set up Node.js
+        if: needs.detect-changes.outputs.has_frontend == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Run frontend type, unit, and production build checks
+        if: needs.detect-changes.outputs.has_frontend == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd frontend
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+  report-no-services:
+    name: No services to deploy
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_services != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report
+        shell: bash
+        run: |
+          echo "::notice::No microservices are implemented yet; QA deployment is not applicable." >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build and push images
+    needs: [detect-changes, predeploy-tests]
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    environment: qa
+    outputs:
+      release_id: ${{ steps.build.outputs.release_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Verify AWS account
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "485209667102" "qa"
+
+      - name: Guard branch and log in to ECR
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/qa" ]]; then
+            echo "::error::Deploy QA must run from the qa branch (got $GITHUB_REF)."
+            exit 1
+          fi
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          echo "ECR_REGISTRY=$account.dkr.ecr.us-east-1.amazonaws.com" >> "$GITHUB_ENV"
+          aws ecr get-login-password --region us-east-1 \
+            | docker login --username AWS --password-stdin "$account.dkr.ecr.us-east-1.amazonaws.com"
+
+      - name: Set up Node.js
+        if: needs.detect-changes.outputs.has_frontend == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+
+      - name: Build frontend, upload to S3 and bind the manifest
+        id: frontend_build
+        if: needs.detect-changes.outputs.has_frontend == 'true'
+        shell: bash
+        env:
+          FRONTEND_MANAGER: ${{ needs.detect-changes.outputs.frontend_manager }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/release.sh
+
+          cd frontend
+          case "$FRONTEND_MANAGER" in
+            npm)
+              npm ci
+              npm run build
+              ;;
+            yarn)
+              yarn install --frozen-lockfile
+              yarn build
+              ;;
+            pnpm)
+              pnpm install --frozen-lockfile
+              pnpm build
+              ;;
+            *)
+              echo "::error::Unsupported frontend package manager: $FRONTEND_MANAGER"
+              exit 1
+              ;;
+          esac
+
+          out=""
+          if [[ -d dist ]]; then
+            out=dist
+          elif [[ -d build ]]; then
+            out=build
+          fi
+          if [[ -z "$out" || ! -f "$out/index.html" ]]; then
+            echo "::error::Frontend build produced no index.html in dist/ or build/."
+            exit 1
+          fi
+          cd ..
+
+          mkdir -p dist
+          tar -czf dist/frontend.tgz -C "frontend/$out" .
+          sha256="$(sha256sum dist/frontend.tgz | awk '{print $1}')"
+          frontend_verify_checksum dist/frontend.tgz "$sha256" > /dev/null
+
+          bucket="huellamap-frontend-qa-485209667102"
+          key="releases/${GITHUB_SHA}/frontend.tgz"
+          aws s3 cp dist/frontend.tgz "s3://${bucket}/${key}" > /dev/null
+
+          echo "bucket=$bucket" >> "$GITHUB_OUTPUT"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          echo "Frontend published to s3://${bucket}/${key} (sha256=$sha256)."
+
+      - name: Upload frontend artifact
+        if: needs.detect-changes.outputs.has_frontend == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: frontend-artifact
+          path: dist/frontend.tgz
+          if-no-files-found: error
+
+      - name: Build, push and write release manifest
+        id: build
+        shell: bash
+        env:
+          SERVICES_JSON: ${{ needs.detect-changes.outputs.services }}
+          HAS_FRONTEND: ${{ needs.detect-changes.outputs.has_frontend }}
+          FRONTEND_BUCKET: ${{ steps.frontend_build.outputs.bucket }}
+          FRONTEND_KEY: ${{ steps.frontend_build.outputs.key }}
+          FRONTEND_SHA256: ${{ steps.frontend_build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/release.sh
+
+          registry="$ECR_REGISTRY"
+          release_id="qa-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}"
+
+          mapfile -t services < <(jq -r '.[]' <<<"$SERVICES_JSON")
+          if ((${#services[@]} == 0)); then
+            echo "::error::No services detected but the build job was triggered."
+            exit 1
+          fi
+
+          mkdir -p dist
+          entries=()
+          for service in "${services[@]}"; do
+            repository="huellamap/$service"
+            image_ref="$registry/$repository:$GITHUB_SHA"
+
+            digest="$(aws ecr describe-images --repository-name "$repository" \
+              --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+            if [[ "$digest" == sha256:* ]]; then
+              echo "Reusing immutable image $repository:$GITHUB_SHA -> $digest"
+            else
+              docker build -t "$image_ref" "services/$service"
+              docker push "$image_ref" > /dev/null
+              digest="$(aws ecr describe-images --repository-name "$repository" \
+                --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+              if [[ "$digest" != sha256:* ]]; then
+                echo "::error::Could not resolve the pushed digest for $repository:$GITHUB_SHA."
+                exit 1
+              fi
+            fi
+
+            entries+=("$(jq -cn \
+              --arg name "$service" \
+              --arg repository "$repository" \
+              --arg tag "$GITHUB_SHA" \
+              --arg digest "$digest" \
+              '{name: $name, repository: $repository, tag: $tag, digest: $digest}')")
+          done
+
+          services_json="$(printf '%s\n' "${entries[@]}" | jq -cs .)"
+          if [[ "$HAS_FRONTEND" == "true" ]]; then
+            frontend_json="$(jq -cn \
+              --arg bucket "$FRONTEND_BUCKET" \
+              --arg key "$FRONTEND_KEY" \
+              --arg sha256 "$FRONTEND_SHA256" \
+              '{bucket: $bucket, key: $key, sha256: $sha256}')"
+          else
+            frontend_json='null'
+          fi
+
+          jq -n \
+            --argjson schema 1 \
+            --arg environment qa \
+            --arg release_id "$release_id" \
+            --arg source_commit "$GITHUB_SHA" \
+            --arg source_ref "$GITHUB_REF" \
+            --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson services "$services_json" \
+            --argjson frontend "$frontend_json" \
+            '{
+              schema: $schema,
+              environment: $environment,
+              release_id: $release_id,
+              source_commit: $source_commit,
+              source_ref: $source_ref,
+              created_at: $created_at,
+              validated: false,
+              validated_at: null,
+              services: $services
+            }
+            + (if $frontend == null then {} else {frontend: $frontend} end)' \
+            > dist/release.json
+
+          manifest_validate dist/release.json qa > /dev/null
+          jq . dist/release.json
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release manifest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-manifest
+          path: dist/release.json
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy
+    needs: [detect-changes, build]
+    if: needs.detect-changes.outputs.has_services == 'true'
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      environment: qa
+      expected_account_id: "485209667102"
+      public_url: "https://matiasfernandezqa1.distribuidauce.org"
+    secrets: inherit
+
+  load-test:
+    name: Required 20-VU / 60-second Load gate
+    needs: [detect-changes, deploy]
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    environment: qa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Load test the public read-only Reports API
+        shell: bash
+        env:
+          QA_BASE_URL: https://matiasfernandezqa1.distribuidauce.org
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e BASE_URL="$QA_BASE_URL" \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            -w /workspace \
+            grafana/k6:0.54.0 run tests/load/reports-api.js
+
+  e2e-test:
+    name: Required authenticated Reports API E2E gate
+    needs: [detect-changes, deploy, load-test]
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    environment: qa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials for read-only origin discovery
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Verify QA account and origin TLS before using test credentials
+        shell: bash
+        env:
+          QA_HOST: matiasfernandezqa1.distribuidauce.org
+          QA_ISSUER: https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "485209667102" "qa"
+
+          load_balancer_arn="$(aws elbv2 describe-load-balancers \
+            --names huellamap-qa-alb \
+            --query 'LoadBalancers[0].LoadBalancerArn' --output text)"
+          if [[ -z "$load_balancer_arn" || "$load_balancer_arn" == "None" ]]; then
+            echo "::error::QA ALB was not found; refusing authenticated QA tests."
+            exit 1
+          fi
+          listener_arn="$(aws elbv2 describe-listeners --load-balancer-arn "$load_balancer_arn" \
+            --query 'Listeners[?Port==`443`].ListenerArn | [0]' --output text)"
+          if [[ -z "$listener_arn" || "$listener_arn" == "None" ]]; then
+            echo "::error::QA ALB has no HTTPS origin listener. Cloudflare edge HTTPS does not prove origin TLS; no test credentials will be sent."
+            exit 1
+          fi
+
+          alb_dns="$(aws elbv2 describe-load-balancers --names huellamap-qa-alb \
+            --query 'LoadBalancers[0].DNSName' --output text)"
+          mapfile -t origin_ips < <(getent ahostsv4 "$alb_dns" | awk '{print $1}' | sort -u)
+          if ((${#origin_ips[@]} == 0)); then
+            echo "::error::Could not resolve the QA ALB origin addresses."
+            exit 1
+          fi
+          if grep -Eq "[[:space:]]${QA_HOST}([[:space:]]|$)" /etc/hosts; then
+            echo "::error::The QA hostname already has a static hosts entry; refusing to test an unverified origin."
+            exit 1
+          fi
+          for origin_ip in "${origin_ips[@]}"; do
+            printf '%s %s\n' "$origin_ip" "$QA_HOST" | sudo tee -a /etc/hosts >/dev/null
+          done
+
+          curl --fail --silent --show-error --max-time 15 "https://${QA_HOST}/health" >/dev/null
+          curl --fail --silent --show-error --max-time 15 \
+            "https://${QA_HOST}/auth/realms/huellamap/.well-known/openid-configuration" \
+            | jq -e --arg issuer "$QA_ISSUER" '.issuer == $issuer' >/dev/null
+          echo "Verified direct QA ALB TLS certificate, service health, and OIDC issuer."
+
+      - name: Run authenticated PKCE, ownership, CRUD, and private image E2E
+        shell: bash
+        env:
+          E2E_API_BASE_URL: https://matiasfernandezqa1.distribuidauce.org
+          IDENTITY_ISSUER: https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap
+          IDENTITY_CLIENT_ID: huellamap-web
+          IDENTITY_REDIRECT_URI: http://localhost:5173/oidc/callback
+          IDENTITY_FORWARD_HEADERS: "false"
+          QA_E2E_USER_A_USERNAME: ${{ secrets.QA_E2E_USER_A_USERNAME }}
+          QA_E2E_USER_A_PASSWORD: ${{ secrets.QA_E2E_USER_A_PASSWORD }}
+          QA_E2E_USER_B_USERNAME: ${{ secrets.QA_E2E_USER_B_USERNAME }}
+          QA_E2E_USER_B_PASSWORD: ${{ secrets.QA_E2E_USER_B_PASSWORD }}
+        run: python3 tests/e2e/test_reports_api_e2e.py
+
+  rollback-on-failed-gates:
+    name: Restore active release after failed deployment or QA gates
+    needs: [detect-changes, deploy, load-test, e2e-test]
+    if: >-
+      always() &&
+      needs.detect-changes.outputs.has_services == 'true' &&
+      (needs.deploy.result == 'failure' ||
+       (needs.deploy.result == 'success' &&
+        (needs.load-test.result == 'failure' || needs.e2e-test.result == 'failure')))
+    runs-on: ubuntu-latest
+    environment: qa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Restore the previously active release on QA instances
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "485209667102" "qa"
+
+          base="/huellamap/qa/app/releases"
+          active="$(aws ssm get-parameter --name "$base/active" \
+            --query Parameter.Value --output text 2>/dev/null || true)"
+          if [[ -z "$active" || "$active" == "None" ]]; then
+            echo "::error::QA deployment or a required gate failed, but no previously active release exists to restore."
+            exit 1
+          fi
+          aws ssm get-parameter --name "$base/$active" \
+            --query Parameter.Value --output text >/dev/null
+          echo "Restoring previously active QA release $active."
+
+          asg="huellamap-qa-asg"
+          ids="$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$asg" \
+            --query 'AutoScalingGroups[0].Instances[?LifecycleState==`InService` && HealthStatus==`Healthy`].InstanceId' \
+            --output text)"
+          ids="$(printf '%s' "$ids" | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')"
+          if [[ -z "$ids" || "$ids" == "None" ]]; then
+            echo "::error::No healthy instances found in $asg; automatic QA rollback cannot proceed."
+            exit 1
+          fi
+
+          payload_lib="$(gzip -c scripts/lib/release.sh | base64 -w0)"
+          payload_deploy="$(gzip -c scripts/deploy-services.sh | base64 -w0)"
+          for instance_id in $ids; do
+            command="set -e
+          mkdir -p /opt/huellamap/app/lib
+          printf '%s' '$payload_lib' | base64 -d | gzip -d > /opt/huellamap/app/lib/release.sh
+          printf '%s' '$payload_deploy' | base64 -d | gzip -d > /opt/huellamap/app/deploy-services.sh
+          chmod 755 /opt/huellamap/app/lib/release.sh
+          chmod 700 /opt/huellamap/app/deploy-services.sh
+          /opt/huellamap/app/deploy-services.sh --environment qa --from-active"
+            params="$(jq -n --arg c "$command" '{commands: [$c]}')"
+            command_id="$(aws ssm send-command --document-name AWS-RunShellScript \
+              --instance-ids "$instance_id" \
+              --timeout 600 \
+              --parameters "$params" \
+              --query 'Command.CommandId' --output text)"
+
+            status="Pending"
+            for attempt in $(seq 1 60); do
+              invocation="$(aws ssm get-command-invocation --command-id "$command_id" \
+                --instance-id "$instance_id" \
+                --query '[Status,StandardOutputContent,StandardErrorContent]' --output json 2>/dev/null \
+                || echo '["Pending","",""]')"
+              status="$(jq -r '.[0]' <<<"$invocation")"
+              case "$status" in
+                Success)
+                  jq -r '.[1]' <<<"$invocation"
+                  echo "Restored active release on $instance_id."
+                  break
+                  ;;
+                Failed | Cancelled | TimedOut)
+                  echo "::error::Automatic rollback ended with status $status on $instance_id."
+                  jq -r '.[1], .[2]' <<<"$invocation"
+                  exit 1
+                  ;;
+              esac
+              echo "Rollback on $instance_id: status=$status, poll=$attempt/60."
+              sleep 10
+            done
+            if [[ "$status" != "Success" ]]; then
+              echo "::error::Automatic rollback did not finish on $instance_id (last status: $status)."
+              aws ssm get-command-invocation --command-id "$command_id" \
+                --instance-id "$instance_id" --output json || true
+              exit 1
+            fi
+          done
+
+          {
+            echo "## Automatic QA rollback"
+            echo ""
+            echo "- Restored previously active release: $active"
+            echo "- The candidate was not activated because deployment verification or a mandatory QA gate failed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  finalize:
+    name: Validate and activate release
+    needs: [detect-changes, predeploy-tests, build, deploy, load-test, e2e-test]
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    environment: qa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Verify AWS account
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "485209667102" "qa"
+
+      - name: Download release manifest artifact
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
+        with:
+          name: release-manifest
+          path: dist
+
+      - name: Bind successful quality gates to this exact QA release
+        shell: bash
+        env:
+          RELEASE_ID: ${{ needs.build.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/release.sh
+
+          environment_name=qa
+          if [[ "$(jq -r .release_id dist/release.json)" != "$RELEASE_ID" || \
+                "$(jq -r .source_commit dist/release.json)" != "$GITHUB_SHA" ]]; then
+            echo "::error::The build manifest does not match this workflow commit and release id."
+            exit 1
+          fi
+          jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg commit "$GITHUB_SHA" \
+            --arg release "$RELEASE_ID" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            '.validated = true
+             | .validated_at = $now
+             | .quality_gates = {
+                 unit: "passed",
+                 functional: "passed",
+                 load: "passed",
+                 e2e: "passed",
+                 source_commit: $commit,
+                 release_id: $release,
+                 workflow_run_id: $run_id
+               }' \
+            dist/release.json > dist/release.validated.json
+          mv dist/release.validated.json dist/release.json
+          manifest_validate dist/release.json "$environment_name" > /dev/null
+          echo "All four gates passed for commit $GITHUB_SHA and release $RELEASE_ID."
+
+      - name: Upload immutable QA gate evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qa-quality-gates-${{ needs.build.outputs.release_id }}
+          path: dist/release.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish validated SSM release manifest and pointers
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/release.sh
+          environment_name=qa
+          base="/huellamap/${environment_name}/app/releases"
+          release_id="$(jq -r .release_id dist/release.json)"
+          manifest_value="$(cat dist/release.json)"
+
+          existing="$(aws ssm get-parameter --name "$base/$release_id" \
+            --query Parameter.Value --output text 2>/dev/null || true)"
+          if [[ -n "$existing" ]]; then
+            if [[ "$(jq -S 'del(.validated_at)' <<<"$existing")" == "$(jq -S 'del(.validated_at)' dist/release.json)" ]]; then
+              echo "Release $release_id is already recorded; finalize is idempotent."
+            else
+              echo "::error::Immutable release parameter $base/$release_id exists with different content."
+              exit 1
+            fi
+          else
+            aws ssm put-parameter --name "$base/$release_id" --type String --value "$manifest_value" > /dev/null
+          fi
+
+          old_active="$(aws ssm get-parameter --name "$base/active" \
+            --query Parameter.Value --output text 2>/dev/null || true)"
+          while read -r action pointer_release; do
+            [[ -n "$action" ]] || continue
+            aws ssm put-parameter --name "$base/$action" --type String --value "$pointer_release" --overwrite > /dev/null
+          done < <(release_pointer_plan "$release_id" "$old_active")
+
+          {
+            echo "## QA release $release_id"
+            echo ""
+            echo "- Unit, Functional, Load, and E2E gates passed for commit $(jq -r .source_commit dist/release.json)."
+            echo "- Evidence is attached as workflow artifact \`qa-quality-gates-$release_id\`."
+            echo "- Activated in SSM Parameter Store ($base/active)."
+            echo "- Previous active release: ${old_active:-<none>}"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,85 @@
+spring:
+  application:
+    name: reports-service
+  datasource:
+    url: ${REPORTS_DB_URL:jdbc:postgresql://localhost:5432/reports}
+    username: ${REPORTS_DB_USER:reports}
+    password: ${REPORTS_DB_PASSWORD:reports-local-only}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:8}
+      connection-timeout: 5000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: reports-n8n-adapter
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8180/auth/realms/huellamap}
+
+server:
+  port: ${PORT:8080}
+  forward-headers-strategy: framework
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+huellamap:
+  security:
+    issuer: ${OIDC_ISSUER_URI:http://localhost:8180/auth/realms/huellamap}
+    jwks-uri: ${OIDC_JWKS_URI:}
+    audience: ${OIDC_AUDIENCE:reports-service}
+  storage:
+    bucket: ${REPORTS_S3_BUCKET:huellamap-reports-local}
+    region: ${AWS_REGION:us-east-1}
+    endpoint: ${S3_ENDPOINT:}
+  ai:
+    groq:
+      enabled: ${GROQ_ENABLED:false}
+      api-key: ${GROQ_API_KEY:}
+      model: ${GROQ_MODEL:qwen/qwen3.8-27b}
+      max-requests-per-hour: ${GROQ_MAX_REQUESTS_PER_HOUR:10}
+  events:
+    topic: ${REPORTS_KAFKA_TOPIC:reports.events}
+    retention-ms: ${REPORTS_KAFKA_RETENTION_MS:604800000}
+    retention-bytes: ${REPORTS_KAFKA_RETENTION_BYTES:1073741824}
+    outbox-delay-ms: ${OUTBOX_POLL_DELAY_MS:2000}
+    outbox-enabled: ${N8N_ENABLED:false}
+    consumer-enabled: ${N8N_ENABLED:false}
+    n8n-enabled: ${N8N_ENABLED:false}
+    n8n-webhook-url: ${N8N_WEBHOOK_URL:}
+    n8n-webhook-secret: ${N8N_WEBHOOK_SECRET:}
+
+logging:
+  level:
+    root: INFO
+    org.huellamap.reports: INFO
