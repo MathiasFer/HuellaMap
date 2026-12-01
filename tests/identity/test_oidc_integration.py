@@ -171,19 +171,34 @@ def make_opener():
     return urllib.request.build_opener(*handlers)
 
 
+def authorization_failure(page_url, html):
+    parser = FormParser()
+    parser.feed(html)
+    message = " ".join(" ".join(parser.text).lower().split())
+    if "invalid username or password" in message:
+        return "Keycloak rejected the username or password."
+    if "cookie not found" in message or "restart login cookie" in message:
+        return "Keycloak could not resume the login session because a cookie was missing."
+    if "account is temporarily disabled" in message or "account is disabled" in message:
+        return "Keycloak returned a disabled-account message."
+    if "/login-actions/required-action" in urllib.parse.urlsplit(page_url).path:
+        return "Keycloak requires an additional account action before sign-in can complete."
+    if any({"username", "password"}.issubset(form["inputs"]) for form in parser.forms):
+        return "Keycloak returned the sign-in form again after submission."
+    return "Keycloak returned a page outside the configured loopback callback."
+
+
 def fetch_page(opener, url):
     try:
         with opener.open(url, timeout=30) as response:
             return response.geturl(), response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as error:
         body = error.read().decode("utf-8", errors="replace")
-        page = FormParser()
-        page.feed(body)
-        details = " ".join(" ".join(page.text).split())
-        raise AssertionError(
-            f"Keycloak returned HTTP {error.code} at {urllib.parse.urlsplit(error.url).path}: "
-            f"{details[:300]}"
-        ) from error
+        reason = authorization_failure(error.url, body)
+        raise AssertionError(f"Authorization returned HTTP {error.code}. {reason}") from None
+    except (urllib.error.URLError, TimeoutError):
+        raise AssertionError("Could not reach an authorization endpoint or the loopback callback.") from None
+
 
 
 def get_form(page_url, html, required_fields):
@@ -231,23 +246,8 @@ def submit_authorization(mode, discovery, issuer, username, password, state_file
             None,
         )
         if not registration_url:
-            page_text = " ".join(" ".join(page.text).split())
-            callback_details = ""
-            try:
-                callback = CALLBACK_RESULT.get_nowait()
-                callback_details = (
-                    " OAuth callback error: "
-                    + callback.get("error", ["unknown"])[0]
-                    + " "
-                    + callback.get("error_description", [""])[0]
-                )
-            except queue.Empty:
-                pass
-            raise AssertionError(
-                "Self-registration link is not available in the realm login screen. "
-                f"Final path: {urllib.parse.urlsplit(page_url).path}. "
-                f"Keycloak response: {page_text[:300]}.{callback_details}"
-            )
+            raise AssertionError("Self-registration link is not available on the Keycloak sign-in page.")
+
         page_url, html = fetch_page(opener, registration_url)
         form_url, fields = get_form(
             page_url,
@@ -274,14 +274,19 @@ def submit_authorization(mode, discovery, issuer, username, password, state_file
         data=urllib.parse.urlencode(fields).encode("utf-8"),
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
-    with opener.open(request, timeout=30) as response:
-        response.read()
+    final_url, response_html = fetch_page(opener, request)
+    destination = urllib.parse.urlsplit(final_url)._replace(query="", fragment="")
+    if destination != urllib.parse.urlsplit(REDIRECT_URI):
+        raise AssertionError(authorization_failure(final_url, response_html))
 
     try:
-        callback = CALLBACK_RESULT.get(timeout=30)
-    except queue.Empty as error:
-        raise AssertionError("Keycloak did not complete authorization and redirect to the loopback callback.") from error
+        callback = CALLBACK_RESULT.get_nowait()
+    except queue.Empty:
+        raise AssertionError("The loopback response did not reach the callback handler.") from None
     assert callback.get("state", [None])[0] == state, "OAuth state mismatch."
+    if callback.get("error"):
+        raise AssertionError("Keycloak returned an OAuth error to the loopback callback.")
+
     assert callback.get("code"), "Authorization code was not returned."
 
     token_data = urllib.parse.urlencode(
@@ -317,7 +322,8 @@ def submit_authorization(mode, discovery, issuer, username, password, state_file
             json.dumps({"username": username, "subject": access_claims["sub"]}),
             encoding="utf-8",
         )
-    else:
+    elif mode == "persisted":
+        assert state_file is not None and state_file.is_file(), "Persisted login requires state from registration."
         saved = json.loads(state_file.read_text(encoding="utf-8"))
         assert access_claims["sub"] == saved["subject"], "User subject changed across Keycloak restart."
     return tokens, access_claims
@@ -438,7 +444,7 @@ def main():
             password,
             args.state_file,
         )
-        print("PASS: " + ("user registration" if args.mode == "register" else "persisted user login"))
+        print("PASS: " + {"register": "user registration", "login": "existing user login", "persisted": "persisted user login"}[args.mode])
         print("PASS: Authorization Code + PKCE S256 and state/nonce validation")
         print("PASS: JWT signature, issuer, expiration, audience, and subject")
 
