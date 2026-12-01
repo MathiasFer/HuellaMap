@@ -1,31 +1,7 @@
 #!/usr/bin/env bash
-# Deploy the HuellaMap application services described by a release manifest.
-#
-# Usage:
-#   deploy-services.sh --environment <qa|prod>
-#                      (--manifest-file <path> | --manifest-b64 <base64> | --from-active)
-#                      [--project-dir <path>] [--wait-timeout <seconds>]
-#                      [--public-url <url>] [--registry <host>]
-#                      [--render-only]
-#
-# Modes:
-#   (default)        validate the given manifest, sync the frontend artifact
-#                    when the manifest binds one, generate compose.yaml and
-#                    deploy/health-check the services over Docker Compose.
-#   --from-active    acquire the deploy lock FIRST, then resolve the active
-#                    release from SSM Parameter Store and deploy it. Used by
-#                    the cloud-init user data so a boot can never race an
-#                    overlapping SSM deployment (the lock serializes them).
-#                    A missing active release is a successful no-op.
-#   --render-only    validate the manifest and generate compose.yaml only:
-#                    no Docker, no AWS, no lock, no secrets, no frontend sync.
-#                    Used by the test suites to validate the rendered Compose
-#                    file with `docker compose config -q`.
-#
-# Runs on the application instances (Amazon Linux 2023) through AWS SSM Run
-# Command and from the cloud-init user data on boot. It never prints secret
-# values. Services publish only on 127.0.0.1; the host Nginx entry point on
-# port 8080 owns all external traffic and proxies /auth/ and /api/reports/.
+# Deploy validated releases through SSM or cloud-init.
+# --from-active locks before reading SSM's pointer; --render-only is for tests.
+# Secrets are never logged, and service ports remain loopback-bound.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,8 +11,7 @@ usage() {
 Usage: deploy-services.sh --environment <qa|prod>
                           (--manifest-file <path> | --manifest-b64 <base64> | --from-active)
                           [--project-dir <path>] [--wait-timeout <seconds>]
-                          [--public-url <url>] [--registry <host>]
-                          [--render-only]
+                          [--public-url <url>] [--render-only [--registry <host>]]
 USAGE
 }
 
@@ -105,6 +80,25 @@ if [[ "$environment" != "qa" && "$environment" != "prod" ]]; then
   echo "::error::--environment must be 'qa' or 'prod'." >&2
   exit 2
 fi
+case "$environment" in
+  qa)
+    expected_account_id="485209667102"
+    expected_region="us-east-1"
+    ;;
+  prod)
+    expected_account_id="911352156609"
+    expected_region="us-east-1"
+    ;;
+esac
+region="${AWS_REGION:-${AWS_DEFAULT_REGION:-$expected_region}}"
+if [[ "$region" != "$expected_region" ]]; then
+  echo "::error::AWS region '$region' does not match the validated $environment region '$expected_region'." >&2
+  exit 1
+fi
+if [[ -n "$registry_arg" && "$render_only" != true ]]; then
+  echo "::error::--registry is only supported with --render-only." >&2
+  exit 2
+fi
 manifest_sources=0
 [[ -n "$manifest_file" ]] && manifest_sources=$((manifest_sources + 1))
 [[ -n "$manifest_b64" ]] && manifest_sources=$((manifest_sources + 1))
@@ -138,7 +132,6 @@ fi
 source "$SCRIPT_DIR/lib/release.sh"
 
 www_dir="${HUELLAMAP_WWW_DIR:-/opt/huellamap/www}"
-region="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
 
 mkdir -p "$project_dir"
 
@@ -237,11 +230,56 @@ render_compose_file() {
 }
 
 resolve_registry() {
-  if [[ -n "$registry_arg" ]]; then
-    registry="$registry_arg"
-  elif registry="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)"; then
-    registry="${registry}.dkr.ecr.${region}.amazonaws.com"
-  else
+  local actual_account
+
+  if [[ "$render_only" == true ]]; then
+    if [[ -n "$registry_arg" ]]; then
+      registry="$registry_arg"
+      return 0
+    fi
+    if actual_account="$(aws sts get-caller-identity --region "$region" \
+      --query Account --output text 2>/dev/null)"; then
+      actual_account="$(printf '%s' "$actual_account" | tr -d '[:space:]')"
+      registry="${actual_account}.dkr.ecr.${region}.amazonaws.com"
+      return 0
+    fi
+    return 1
+  fi
+
+  if ! actual_account="$(aws sts get-caller-identity --region "$region" \
+    --query Account --output text 2>/dev/null)"; then
+    echo "::error::Could not resolve the EC2 instance role account for $environment ECR access." >&2
+    return 1
+  fi
+  actual_account="$(printf '%s' "$actual_account" | tr -d '[:space:]')"
+  if [[ "$actual_account" != "$expected_account_id" ]]; then
+    echo "::error::AWS account mismatch for $environment ECR access: got '$actual_account', expected '$expected_account_id'." >&2
+    return 1
+  fi
+
+  registry="${expected_account_id}.dkr.ecr.${region}.amazonaws.com"
+}
+
+login_to_ecr() {
+  local docker_config="${DOCKER_CONFIG:-${HOME:-/root}/.docker}"
+  export DOCKER_CONFIG="$docker_config"
+
+  if ! mkdir -p "$DOCKER_CONFIG" || ! chmod 700 "$DOCKER_CONFIG"; then
+    echo "::error::Could not secure the Docker configuration directory used for ECR authentication." >&2
+    return 1
+  fi
+
+  if ! (
+    umask 077
+    aws ecr get-login-password --region "$region" 2>/dev/null |
+      docker login --username AWS --password-stdin "$registry" >/dev/null 2>&1
+  ); then
+    echo "::error::ECR authentication failed for $registry in $region. Verify the instance role has ecr:GetAuthorizationToken and ECR image-pull permissions." >&2
+    return 1
+  fi
+
+  if [[ -f "$DOCKER_CONFIG/config.json" ]] && ! chmod 600 "$DOCKER_CONFIG/config.json"; then
+    echo "::error::Could not restrict permissions on the Docker ECR credential configuration." >&2
     return 1
   fi
 }
@@ -250,10 +288,6 @@ resolve_registry() {
 # deploy lock so a boot can never read a pointer a concurrent SSM
 # deployment is mid-swap of. A missing active release is a successful no-op.
 resolve_manifest_from_ssm() {
-  if ! command -v aws >/dev/null 2>&1 || ! aws sts get-caller-identity >/dev/null 2>&1; then
-    echo "::error::--from-active requires working AWS credentials." >&2
-    exit 1
-  fi
   local active
   active="$(aws ssm get-parameter --region "$region" \
     --name "/huellamap/${environment}/app/releases/active" \
@@ -306,6 +340,10 @@ if [[ "$from_active" == true ]]; then
     echo "::error::Timed out waiting for the deploy lock in $project_dir." >&2
     exit 1
   fi
+  if ! resolve_registry; then
+    echo "::error::Could not resolve the ECR registry from the validated deployment configuration." >&2
+    exit 1
+  fi
   resolve_manifest_from_ssm
 else
   if [[ -n "$manifest_b64" ]]; then
@@ -325,6 +363,10 @@ fi
 
 manifest_validate "$manifest_file" "$environment" >/dev/null
 resolve_service_arrays
+if [[ "$from_active" != true ]] && ! resolve_registry; then
+  echo "::error::Could not resolve the ECR registry from the validated deployment configuration." >&2
+  exit 1
+fi
 
 # --- Docker and Compose availability -----------------------------------------
 if ! command -v curl >/dev/null 2>&1; then
@@ -434,11 +476,6 @@ if [[ -n "$public_url" ]]; then
 fi
 
 # --- Compose file -------------------------------------------------------------
-if ! resolve_registry; then
-  echo "::error::Could not resolve the ECR registry from the caller identity." >&2
-  exit 1
-fi
-
 compose_file="$project_dir/compose.yaml"
 render_compose_file "$compose_file"
 
@@ -449,7 +486,15 @@ compose_args=(
   --file "$compose_file"
 )
 
-docker compose "${compose_args[@]}" up -d --remove-orphans --wait --wait-timeout "$wait_timeout"
+if ! login_to_ecr; then
+  exit 1
+fi
+if ! docker compose "${compose_args[@]}" pull; then
+  echo "::error::Docker Compose could not pull the validated image digests from $registry." >&2
+  exit 1
+fi
+docker compose "${compose_args[@]}" up -d --remove-orphans --pull never \
+  --wait --wait-timeout "$wait_timeout"
 
 # --- Bounded health verification ----------------------------------------------
 deadline=$(($(date +%s) + wait_timeout))
