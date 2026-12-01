@@ -64,7 +64,9 @@ public class ReportRepository {
             PreparedStatement statement = connection.prepareStatement("""
                     INSERT INTO reports (id, publisher_id, type, species, sex, size, age_range, colors,
                         description, location, location_accuracy_meters, locality_id, valid_until)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE
+                        WHEN ?::double precision IS NULL OR ?::double precision IS NULL THEN NULL
+                        ELSE ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography END, ?, ?, ?)
                     """, Statement.NO_GENERATED_KEYS);
             statement.setObject(1, reportId);
             statement.setObject(2, publisherId);
@@ -75,11 +77,21 @@ public class ReportRepository {
             statement.setString(7, request.ageRange());
             statement.setArray(8, connection.createArrayOf("text", request.colors().toArray()));
             statement.setString(9, request.description());
-            statement.setDouble(10, coarseCoordinate(request.longitude()));
-            statement.setDouble(11, coarseCoordinate(request.latitude()));
-            statement.setDouble(12, Math.max(request.locationAccuracyMeters(), 50));
-            statement.setObject(13, localityId);
-            statement.setTimestamp(14, Timestamp.from(request.validUntil()));
+            if (request.latitude() == null) {
+                statement.setNull(10, Types.DOUBLE);
+                statement.setNull(11, Types.DOUBLE);
+                statement.setNull(12, Types.DOUBLE);
+                statement.setNull(13, Types.DOUBLE);
+                statement.setNull(14, Types.DOUBLE);
+            } else {
+                statement.setDouble(10, request.latitude());
+                statement.setDouble(11, request.longitude());
+                statement.setDouble(12, coarseCoordinate(request.longitude()));
+                statement.setDouble(13, coarseCoordinate(request.latitude()));
+                statement.setDouble(14, Math.max(request.locationAccuracyMeters(), 50));
+            }
+            statement.setObject(15, localityId);
+            statement.setTimestamp(16, Timestamp.from(request.validUntil()));
             return statement;
         });
         for (StoredImage image : images) {
@@ -343,9 +355,9 @@ public class ReportRepository {
                     rs.getString("age_range"),
                     List.of(colors),
                     rs.getString("description"),
-                    rs.getDouble("latitude"),
-                    rs.getDouble("longitude"),
-                    rs.getDouble("location_accuracy_meters"),
+                    rs.getObject("latitude", Double.class),
+                    rs.getObject("longitude", Double.class),
+                    rs.getObject("location_accuracy_meters", Double.class),
                     rs.getString("locality"),
                     ReportStatus.valueOf(rs.getString("status")),
                     rs.getString("closure_reason") == null ? null : ClosureReason.valueOf(rs.getString("closure_reason")),

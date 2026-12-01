@@ -273,6 +273,37 @@
         "roles",
         "reports-service-audience"
       ]
+    },
+    {
+      "clientId": "huellamap-web",
+      "name": "HuellaMap Web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "authorizationServicesEnabled": false,
+      "redirectUris": [
+        "http://localhost:5173/oidc/callback",
+        "https://matiasfernandezqa1.distribuidauce.org/oidc/callback"
+      ],
+      "webOrigins": [
+        "http://localhost:5173",
+        "https://matiasfernandezqa1.distribuidauce.org"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:5173/##https://matiasfernandezqa1.distribuidauce.org/"
+      },
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email",
+        "roles",
+        "reports-service-audience"
+      ]
     }
   ]
 }

@@ -143,6 +143,25 @@ class ReportsServiceIntegrationTest {
     }
 
     @Test
+    void createsReportWithoutLocationWhenBrowserGeolocationIsUnavailable() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String report = "{\"type\":\"FOUND\",\"species\":\"CAT\",\"sex\":\"UNKNOWN\","
+                + "\"size\":\"Small\",\"ageRange\":\"Adult\",\"colors\":[\"black\"],"
+                + "\"description\":\"A cat reported by a neighbor\","
+                + "\"validUntil\":\"" + Instant.now().plusSeconds(86_400) + "\","
+                + "\"locality\":\"Quito\"}";
+
+        mockMvc.perform(multipart("/api/reports")
+                        .file(jsonPart(report))
+                        .with(jwt().jwt(token -> token.subject(owner.toString()))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.latitude").doesNotExist())
+                .andExpect(jsonPath("$.longitude").doesNotExist())
+                .andExpect(jsonPath("$.locationAccuracyMeters").doesNotExist())
+                .andExpect(jsonPath("$.locality").value("Quito"));
+    }
+
+    @Test
     void enforcesTheAnalysisLimitAcrossDatabaseBackedRequests() {
         UUID subject = UUID.randomUUID();
         for (int request = 0; request < 10; request++) {
