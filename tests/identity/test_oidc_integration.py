@@ -19,8 +19,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 
-CLIENT_ID = "huellamap-desktop"
-REDIRECT_URI = "http://127.0.0.1:49152/oauth/callback"
+CLIENT_ID = os.environ.get("IDENTITY_CLIENT_ID", "huellamap-desktop")
+REDIRECT_URI = os.environ.get("IDENTITY_REDIRECT_URI", "http://127.0.0.1:49152/oauth/callback")
 CALLBACK_RESULT = queue.Queue()
 
 
@@ -157,15 +157,18 @@ def assert_token(token, discovery, expected_audience, expected_nonce=None):
 
 def open_url(url, data=None, headers=None):
     request = urllib.request.Request(url, data=data, headers=headers or {})
-    opener = urllib.request.build_opener(ForwardedHeaderHandler())
+    handlers = []
+    if os.environ.get("IDENTITY_FORWARD_HEADERS", "true").lower() == "true":
+        handlers.append(ForwardedHeaderHandler())
+    opener = urllib.request.build_opener(*handlers)
     return opener.open(request, timeout=20)
 
 
 def make_opener():
-    return urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(LoopbackCookieJar()),
-        ForwardedHeaderHandler(),
-    )
+    handlers = [urllib.request.HTTPCookieProcessor(LoopbackCookieJar())]
+    if os.environ.get("IDENTITY_FORWARD_HEADERS", "true").lower() == "true":
+        handlers.append(ForwardedHeaderHandler())
+    return urllib.request.build_opener(*handlers)
 
 
 def fetch_page(opener, url):
@@ -304,10 +307,12 @@ def submit_authorization(mode, discovery, issuer, username, password, state_file
         f"access_claims={sorted(access_claims)}."
     )
     assert access_claims.get("sub"), "JWT subject is missing."
-    if mode == "register":
+    if mode in ("register", "login"):
         roles = access_claims.get("realm_access", {}).get("roles", [])
         assert "USER" in roles, "Self-registered account did not receive USER."
         assert "ADMIN" not in roles and "ORGANIZATION" not in roles, "Self-registration received a privileged role."
+
+    if mode == "register":
         state_file.write_text(
             json.dumps({"username": username, "subject": access_claims["sub"]}),
             encoding="utf-8",
@@ -398,7 +403,7 @@ def logout_and_assert_refresh_revoked(discovery, refresh_token):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("register", "persisted"), required=True)
+    parser.add_argument("--mode", choices=("register", "login", "persisted"), required=True)
     parser.add_argument("--state-file", type=Path, required=True)
     args = parser.parse_args()
 
@@ -417,7 +422,11 @@ def main():
     assert discovery.get("end_session_endpoint", "").endswith("/protocol/openid-connect/logout"), "Logout endpoint missing."
     print("PASS: realm discovery and issuer")
 
-    callback_server = HTTPServer(("127.0.0.1", 49152), CallbackHandler)
+    redirect = urllib.parse.urlsplit(REDIRECT_URI)
+    if redirect.hostname not in ("localhost", "127.0.0.1") or redirect.port is None:
+        raise AssertionError("The OIDC callback must use an explicit loopback hostname and port.")
+    callback_host = "127.0.0.1" if redirect.hostname == "localhost" else redirect.hostname
+    callback_server = HTTPServer((callback_host, redirect.port), CallbackHandler)
     callback_thread = threading.Thread(target=callback_server.serve_forever, daemon=True)
     callback_thread.start()
     try:

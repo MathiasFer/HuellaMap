@@ -73,7 +73,10 @@ huellamap:
     retention-ms: ${REPORTS_KAFKA_RETENTION_MS:604800000}
     retention-bytes: ${REPORTS_KAFKA_RETENTION_BYTES:1073741824}
     outbox-delay-ms: ${OUTBOX_POLL_DELAY_MS:2000}
-    n8n-webhook-url: ${N8N_WEBHOOK_URL:http://n8n:5678/webhook/huellamap-report}
+    outbox-enabled: ${N8N_ENABLED:false}
+    consumer-enabled: ${N8N_ENABLED:false}
+    n8n-enabled: ${N8N_ENABLED:false}
+    n8n-webhook-url: ${N8N_WEBHOOK_URL:}
     n8n-webhook-secret: ${N8N_WEBHOOK_SECRET:}
 
 logging:

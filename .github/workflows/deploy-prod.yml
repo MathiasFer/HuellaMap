@@ -110,19 +110,12 @@ jobs:
           fi
           echo "Approved QA revision: $head_sha (pull request #$number)"
 
-          # HM-22 quality gates: Unit, Functional, Load and E2E tests must ALL
-          # pass in CI before production promotion. They arrive with the
-          # subsequent microservice/integration tickets; until each gate exists
-          # and passes, production readiness is NOT achieved - a missing
-          # mandatory test never counts as a pass.
           {
-            echo "### Mandatory quality gates"
+            echo "### Mandatory QA quality evidence"
             echo ""
-            echo "Unit, Functional, Load and E2E tests must all succeed in CI before"
-            echo "production promotion. Status: not implemented yet -> production"
-            echo "readiness NOT achieved; missing mandatory tests never count as passing."
+            echo "The exact QA release must include successful Unit, Functional, Load, and E2E evidence."
+            echo "The resolver verifies the immutable release manifest and originating Deploy QA run before any image is promoted."
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::warning::Mandatory quality gates (Unit, Functional, Load, E2E) are not yet implemented in CI; production readiness is NOT achieved. Missing tests never count as passing."
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
 
   resolve-qa-release:
@@ -172,6 +165,7 @@ jobs:
         shell: bash
         env:
           EXPECTED_COMMIT: ${{ needs.promotion-gate.outputs.head_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           source scripts/lib/release.sh
@@ -207,6 +201,28 @@ jobs:
           # no ancestry heuristics, fail closed on missing/incompatible/
           # ambiguous releases.
           release_select_exact "$EXPECTED_COMMIT" qa "${candidate_list[@]}"
+          qa_run_id="$(jq -er '.quality_gates.workflow_run_id' "$RELEASE_SELECTED_FILE")"
+          qa_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$qa_run_id")"
+          if ! jq -e --arg commit "$EXPECTED_COMMIT" '
+            .status == "completed"
+            and .conclusion == "success"
+            and .head_sha == $commit
+            and .head_branch == "qa"
+            and .event == "push"
+            and .path == ".github/workflows/deploy-qa.yml"
+          ' <<<"$qa_run" >/dev/null; then
+            echo "::error::QA gate run $qa_run_id is missing, unsuccessful, or does not match the approved commit; promotion fails closed."
+            exit 1
+          fi
+          echo "Verified QA workflow run $qa_run_id for exact commit $EXPECTED_COMMIT."
+          {
+            echo "### Verified QA quality gates"
+            echo ""
+            echo "- Unit, Functional, Load, and E2E gates passed."
+            echo "- Exact source commit: $EXPECTED_COMMIT"
+            echo "- QA release: $RELEASE_SELECTED_ID"
+            echo "- Successful Deploy QA run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$qa_run_id"
+          } >> "$GITHUB_STEP_SUMMARY"
 
           # The promoted copy targets production; provenance stays in
           # source_commit/source_ref (refs/heads/qa). The frontend object is

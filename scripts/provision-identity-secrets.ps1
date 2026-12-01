@@ -28,14 +28,22 @@ $adminPasswordConfirmation = $null
 function Invoke-AwsText {
     param([Parameter(Mandatory = $true)][string[]]$Arguments)
 
-    $result = & aws @Arguments 2>&1
-    $exitCode = $LASTEXITCODE
-    return @{
-        ExitCode = $exitCode
-        Output   = ($result -join [Environment]::NewLine)
+    $previousPreference = $ErrorActionPreference
+
+    try {
+        $ErrorActionPreference = "Continue"
+        $result = & aws @Arguments 2>&1
+        $exitCode = $LASTEXITCODE
+
+        return @{
+            ExitCode = $exitCode
+            Output   = ($result -join [Environment]::NewLine)
+        }
+    }
+    finally {
+        $ErrorActionPreference = $previousPreference
     }
 }
-
 function Set-PrivateTempFilePermissions {
     param([Parameter(Mandatory = $true)][string]$Path)
 

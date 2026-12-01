@@ -228,12 +228,12 @@ CI/CD must satisfy the following hard constraints:
 12. **Mandatory quality gates before production promotion.**
     Four quality gates must succeed in CI/CD before any production promotion:
     **Unit, Functional, Load and E2E** tests. They are implemented in the
-    subsequent microservice and integration tickets; until each gate exists
-    and passes, production readiness must never be claimed. `ci.yml`
-    currently reports the corresponding jobs as "not applicable" - that
-    notice is explicitly NOT a pass: a missing mandatory test is a failure
-    condition for production readiness, never a success. When the gates are
-    implemented they become required status checks for `prod` (see
+    Deploy QA workflow: Unit/Functional gates run before deployment, then
+    read-only Load and authenticated API E2E gates run against the candidate.
+    A release is marked validated and made active only after all four pass.
+    Production promotion checks the immutable manifest and successful QA run
+    for the exact approved commit. Missing or skipped gates never count as
+    passes; branch protection should also require the QA gate jobs (see
     `docs/github-settings-production-gate.md`).
 
 ## Consequences
@@ -256,10 +256,10 @@ CI/CD must satisfy the following hard constraints:
   `docs/github-settings-production-gate.md`). Workflow code enforces the gate;
   repository/environment settings are admin-side controls - both layers are
   documented because neither alone is sufficient against a repo admin.
-- Production readiness additionally requires the four mandatory quality gates
-  (Unit, Functional, Load, E2E) to exist and pass in CI. Today they do not
-  exist: pipelines may deploy to QA, but production readiness is NOT
-  achieved, and "not applicable" notices must never be read as green gates.
+- Production readiness requires all four mandatory quality gates (Unit,
+  Functional, Load, E2E) to pass for the exact QA release. A failed post-deploy
+  gate triggers an attempt to restore the previously active QA release; the
+  release pointer is not advanced.
 - ECR image tags are immutable, so re-running a QA build for the same commit
   reuses the existing digest; release ids still differ per run, and SSM keeps
   one manifest per release id. Duplicate releases of one commit are only
@@ -273,5 +273,5 @@ CI/CD must satisfy the following hard constraints:
   "not applicable" and will activate automatically once `services/*` assets
   exist; the frontend jobs activate once `frontend/package.json` exists; the
   same pipelines carry the future unit/integration test gates.
-- n8n integration is prepared as documentation only (ADR 0008); no n8n
-  instance, security-group rule, or database is created by this ticket.
+- n8n remains disabled by default; Reports Service events stay in the
+  PostgreSQL outbox until the n8n event flow is explicitly enabled.

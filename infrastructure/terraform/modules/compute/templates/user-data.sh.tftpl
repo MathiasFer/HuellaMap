@@ -4,7 +4,6 @@ set -euo pipefail
 exec > >(tee -a /var/log/huellamap-userdata.log) 2>&1
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] HM-20 user data started (environment=${environment}, region=${aws_region})"
 
-# --- Docker -----------------------------------------------------------------
 if ! command -v docker >/dev/null 2>&1; then
   dnf install -y docker
 fi
@@ -27,10 +26,6 @@ systemctl start docker
 systemctl is-active --quiet docker
 echo "Docker: active"
 
-# --- Nginx reverse proxy on port 8080 (HM-22 entry point) --------------------
-# Routing table (templates/huellamap-nginx.conf): / -> static frontend,
-# /auth/ -> identity-service :8081, /api/reports/ -> reports-service :8082,
-# /health -> static entry healthcheck. Containers bind loopback only.
 if ! command -v nginx >/dev/null 2>&1; then
   dnf install -y nginx
 fi
@@ -38,7 +33,6 @@ fi
 rm -f /etc/nginx/conf.d/default.conf
 printf '%s' '${nginx_conf_gzip_b64}' | base64 -d | gzip -d > /etc/nginx/conf.d/huellamap.conf
 
-# Placeholder only when no frontend release is synced yet.
 mkdir -p /opt/huellamap/www
 if [[ ! -f /opt/huellamap/www/index.html ]]; then
   cat > /opt/huellamap/www/index.html <<HTML
@@ -63,7 +57,6 @@ systemctl restart nginx
 systemctl is-active --quiet nginx
 echo "Nginx: active on port 8080 (entry reverse proxy)"
 
-# --- Local verification ------------------------------------------------------
 if ! command -v curl >/dev/null 2>&1; then
   dnf install -y curl >/dev/null
 fi
@@ -71,7 +64,6 @@ curl -fsS http://127.0.0.1:8080/health >/dev/null
 curl -fsS http://127.0.0.1:8080/ >/dev/null
 echo "Local HTTP verification: OK"
 
-# --- ECR authentication with the instance role -------------------------------
 if ! command -v aws >/dev/null 2>&1; then
   dnf install -y awscli-2 || dnf install -y awscli
 fi
@@ -88,7 +80,6 @@ else
   exit 1
 fi
 
-# --- Application release bootstrap (HM-22) ------------------------------------
 # --from-active takes the deploy lock BEFORE reading the active release
 # pointer, so this boot can never race an overlapping SSM deployment.
 echo "Checking for an active application release..."

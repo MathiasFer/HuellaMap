@@ -20,7 +20,10 @@ public class ReportEventConsumer {
         this.webhook = webhook;
     }
 
-    @KafkaListener(topics = "${huellamap.events.topic}", groupId = "reports-n8n-adapter")
+    @KafkaListener(
+            topics = "${huellamap.events.topic}",
+            groupId = "reports-n8n-adapter",
+            autoStartup = "${huellamap.events.consumer-enabled:false}")
     public void consume(String message) {
         ReportEventEnvelope event;
         try {

@@ -87,27 +87,34 @@ Notes:
 The professor requires **four mandatory quality gates** to succeed in CI/CD
 **before production promotion**:
 
-| # | Gate | Expected CI job (future) |
+| # | Gate | Required QA workflow job |
 | --- | --- | --- |
-| 1 | Unit tests | part of the service build job |
-| 2 | Functional tests | part of the service build job |
-| 3 | Load tests | dedicated load job |
-| 4 | E2E tests | dedicated E2E job |
+| 1 | Unit tests | `Deploy QA / Required pre-deployment Unit and Functional gates` |
+| 2 | Functional tests | `Deploy QA / Required pre-deployment Unit and Functional gates` |
+| 3 | Load tests | `Deploy QA / Required 20-VU / 60-second Load gate` |
+| 4 | E2E tests | `Deploy QA / Required authenticated Reports API E2E gate` |
 
 Rules:
 
-- The tests themselves are implemented in the subsequent microservice and
-  integration tickets - HM-22 only defines the requirement.
+- The QA pre-deployment job runs Reports Service unit/PostGIS API tests, real
+  Keycloak integration, CI/CD regressions, credential tests, Compose validation,
+  and frontend checks when present. The post-deployment jobs run the read-only
+  20-VU/60-second load test and authenticated PKCE/API E2E.
+- `Deploy QA` binds `unit`, `functional`, `load`, and `e2e` as passed only after
+  all required jobs succeed, and records the source commit, release id, and
+  workflow run id in the validated immutable release manifest.
+- If deployment or either post-deployment gate fails, the QA workflow attempts
+  to restore the previously active release; a missing previous release or a
+  failed restore is reported as an error.
 - **Missing mandatory tests must never be treated as successful production
-  readiness.** While a gate does not exist (or fails), pipelines may still
-  build and deploy to QA, but production readiness is explicitly **NOT**
-  achieved. The "not applicable" notices in `ci.yml` and the warning in the
-  `deploy-prod.yml` promotion gate state exactly this on every run.
-- When the four jobs exist, add them as **required status checks on `prod`**
-  (branch protection / ruleset, step 1 above) so a PR cannot merge - and
-  therefore `deploy-prod.yml` cannot start - unless all four gates pass.
-  This repository-side enforcement is the administrative follow-up to this
-  checklist and must be completed before the first real production promotion.
+  readiness.** Skipped jobs and "not applicable" notices are not passes.
+  `deploy-prod.yml` validates all four gates and confirms the matching QA run
+  succeeded for the exact approved source commit before copying any artifacts.
+- Add the three listed `Deploy QA` job names as **required status checks on
+  `prod`** (branch protection / ruleset, step 1 above). Promotion also fails
+  closed in workflow code if the validated QA release/run is missing or fails
+  commit binding, so branch protection is an additional control rather than
+  the sole quality gate.
 
 ## Layer interaction
 

@@ -553,7 +553,8 @@ function ReportEditor({
           <span>Tipo de reporte</span>
           <select value={type} onChange={(event) => setType(event.target.value as ReportType)} disabled={!!report}>
             <option value="LOST">Mascota perdida</option>
-            <option value="FOUND">Encontrado o avistado</option>
+            <option value="SIGHTED">Mascota avistada</option>
+            <option value="FOUND">Mascota encontrada</option>
             <option value="ADOPTION">En adopción</option>
           </select>
         </label>

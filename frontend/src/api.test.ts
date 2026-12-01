@@ -21,10 +21,11 @@ beforeEach(() => {
 
 describe('backend report contract', () => {
   it('uses only report type enum values supported by Reports Service', () => {
-    const supported: ReportPayload['type'][] = ['LOST', 'FOUND', 'ADOPTION']
+    const supported: ReportPayload['type'][] = ['LOST', 'SIGHTED', 'FOUND', 'ADOPTION']
     expect(supported.map((type) => reportTypeLabel(type!))).toEqual([
       'Perdido',
-      'Encontrado o avistado',
+      'Avistado',
+      'Encontrado',
       'En adopción',
     ])
   })

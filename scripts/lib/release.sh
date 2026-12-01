@@ -135,6 +135,28 @@ else:
         if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             errors.append(f"invalid image digest for service {name!r}")
 
+validated = manifest.get("validated")
+if not isinstance(validated, bool):
+    errors.append("validated must be a boolean")
+elif validated:
+    validated_at = manifest.get("validated_at")
+    if not isinstance(validated_at, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", validated_at):
+        errors.append("validated_at must be an ISO-8601 UTC timestamp for a validated release")
+    gates = manifest.get("quality_gates")
+    if not isinstance(gates, dict):
+        errors.append("validated releases require immutable quality_gates evidence")
+    else:
+        for gate in ("unit", "functional", "load", "e2e"):
+            if gates.get(gate) != "passed":
+                errors.append(f"quality_gates.{gate} must be 'passed'")
+        if gates.get("source_commit") != source_commit:
+            errors.append("quality_gates.source_commit must match source_commit")
+        if gates.get("release_id") != release_id:
+            errors.append("quality_gates.release_id must match release_id")
+        run_id = gates.get("workflow_run_id")
+        if not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
+            errors.append("quality_gates.workflow_run_id must be a positive Actions run id")
+
 frontend = manifest.get("frontend")
 if frontend is not None:
     if not isinstance(frontend, dict):
