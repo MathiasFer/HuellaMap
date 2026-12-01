@@ -81,6 +81,7 @@ jobs:
           PUBLIC_URL: ${{ inputs.public_url }}
         run: |
           set -euo pipefail
+          source scripts/lib/ssm-connectivity.sh
 
           payload_lib="$(gzip -c scripts/lib/release.sh | base64 -w0)"
           payload_deploy="$(gzip -c scripts/deploy-services.sh | base64 -w0)"
@@ -94,21 +95,7 @@ jobs:
           mapfile -t instances < <(jq -r '.[]' <<<"$INSTANCE_IDS")
 
           for instance_id in "${instances[@]}"; do
-            echo "Waiting for SSM connectivity on $instance_id..."
-            online=false
-            for _ in $(seq 1 40); do
-              ping_status="$(aws ssm describe-instance-information --instance-ids "$instance_id" \
-                --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || echo Unknown)"
-              if [[ "$ping_status" == "Online" ]]; then
-                online=true
-                break
-              fi
-              sleep 15
-            done
-            if [[ "$online" != true ]]; then
-              echo "::error::Instance $instance_id never became SSM Online within 10 minutes."
-              exit 1
-            fi
+            wait_for_ssm_online "$instance_id"
 
             command="set -e
           mkdir -p /opt/huellamap/app/lib
