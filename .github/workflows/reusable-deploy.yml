@@ -85,7 +85,7 @@ jobs:
 
           payload_lib="$(gzip -c scripts/lib/release.sh | base64 -w0)"
           payload_deploy="$(gzip -c scripts/deploy-services.sh | base64 -w0)"
-          payload_manifest="$(gzip -c dist/release.json | base64 -w0)"
+          payload_manifest="$(base64 -w0 dist/release.json)"
 
           public_url_flag=""
           if [[ -n "$PUBLIC_URL" ]]; then
@@ -147,7 +147,7 @@ jobs:
 
           payload_lib="$(gzip -c scripts/lib/release.sh | base64 -w0)"
           payload_verify="$(gzip -c scripts/verify-deployment.sh | base64 -w0)"
-          payload_manifest="$(gzip -c dist/release.json | base64 -w0)"
+          payload_manifest="$(base64 -w0 dist/release.json)"
 
           mapfile -t instances < <(jq -r '.[]' <<<"$INSTANCE_IDS")
 
