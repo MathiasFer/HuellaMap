@@ -22,7 +22,9 @@ app_egress_cidr_blocks  = ["0.0.0.0/0"]
 # HM-20 Stage A: compute exists and registers with the target group, but the
 # listener keeps answering the fixed HTTP 200 until Stage B verifies healthy
 # targets and switches lb_default_action to "forward".
-lb_default_action = "forward"
+lb_default_action  = "forward"
+lb_https_enabled   = true
+lb_certificate_arn = "arn:aws:acm:us-east-1:485209667102:certificate/8f1639a8-7caa-4541-a536-dc5191a263f3"
 
 compute_instance_type          = "t3.small"
 compute_min_size               = 1

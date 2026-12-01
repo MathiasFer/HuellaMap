@@ -287,15 +287,15 @@
       "authorizationServicesEnabled": false,
       "redirectUris": [
         "http://localhost:5173/oidc/callback",
-        "https://matiasfernandezqa1.distribuidauce.org/oidc/callback"
+        "https://qa.huellamap.dynv6.net/oidc/callback"
       ],
       "webOrigins": [
         "http://localhost:5173",
-        "https://matiasfernandezqa1.distribuidauce.org"
+        "https://qa.huellamap.dynv6.net"
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:5173/##https://matiasfernandezqa1.distribuidauce.org/"
+        "post.logout.redirect.uris": "http://localhost:5173/##https://qa.huellamap.dynv6.net/"
       },
       "defaultClientScopes": [
         "basic",

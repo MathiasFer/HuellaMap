@@ -36,9 +36,7 @@ CI/CD must satisfy the following hard constraints:
    `workflow_dispatch` cannot bypass, and must promote the exact QA revision
    that was reviewed - not an ancestry heuristic.
 7. The QA host must expose the canonical host
-   `https://matiasfernandezqa1.distribuidauce.org` (served through the
-   Cloudflare edge; origin TLS unverified - no DNS or ACM changes in this
-   ticket) with routing `/` (frontend), `/auth/` (Keycloak), `/api/reports/`
+   `https://qa.huellamap.dynv6.net` (TLS terminates at the QA ALB) with routing `/` (frontend), `/auth/` (Keycloak), `/api/reports/`
    (Reports) and `/health` (entry healthcheck), without hardcoding URLs in
    application source.
 8. Production promotion requires four mandatory quality gates to succeed in
@@ -227,10 +225,7 @@ CI/CD must satisfy the following hard constraints:
     syncs it into `/opt/huellamap/www` (checksum-verified, atomic swap, `.release`
     marker). Production never rebuilds: it copies the QA artifact to the
     Production bucket and re-verifies the checksum. The canonical QA URL is
-    `https://matiasfernandezqa1.distribuidauce.org` (HTTPS through the
-    Cloudflare edge; origin TLS unverified). ALB TLS/ACM termination remains
-    deferred - this ticket modifies no DNS records and provisions no ACM
-    certificate.
+    `https://qa.huellamap.dynv6.net` (HTTPS terminates at the QA ALB).
 
 12. **Mandatory quality gates before production promotion.**
     Four quality gates must succeed in CI/CD before any production promotion:

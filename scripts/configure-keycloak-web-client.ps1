@@ -18,7 +18,7 @@ $ErrorActionPreference = "Stop"
 $realm = "huellamap"
 $clientId = "huellamap-web"
 $developmentOrigin = "http://localhost:5173"
-$qaOrigin = "https://matiasfernandezqa1.distribuidauce.org"
+$qaOrigin = "https://qa.huellamap.dynv6.net"
 $audienceScopeName = "reports-service-audience"
 $base = $BaseUrl.TrimEnd("/")
 

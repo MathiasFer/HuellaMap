@@ -39,13 +39,13 @@ class RealmConfigurationTests(unittest.TestCase):
             "huellamap-web": {
                 "redirects": [
                     "http://localhost:5173/oidc/callback",
-                    "https://matiasfernandezqa1.distribuidauce.org/oidc/callback",
+                    "https://qa.huellamap.dynv6.net/oidc/callback",
                 ],
                 "origins": [
                     "http://localhost:5173",
-                    "https://matiasfernandezqa1.distribuidauce.org",
+                    "https://qa.huellamap.dynv6.net",
                 ],
-                "logout": "http://localhost:5173/##https://matiasfernandezqa1.distribuidauce.org/",
+                "logout": "http://localhost:5173/##https://qa.huellamap.dynv6.net/",
             },
         }
         self.assertEqual(set(self.clients), set(expected))

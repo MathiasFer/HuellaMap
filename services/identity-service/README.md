@@ -54,11 +54,11 @@ nonce in the ID token, and store refresh tokens using platform-protected storage
 
 For QA, the issuer is:
 
-`https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap`
+`https://qa.huellamap.dynv6.net/auth/realms/huellamap`
 
 The discovery document is:
 
-`https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap/.well-known/openid-configuration`
+`https://qa.huellamap.dynv6.net/auth/realms/huellamap/.well-known/openid-configuration`
 
 The client uses the discovery document's `authorization_endpoint`, `token_endpoint`,
 `end_session_endpoint`, and `jwks_uri`; it must not construct endpoint paths independently.
@@ -70,7 +70,7 @@ matching registered `post_logout_redirect_uri`.
 Spring Security must validate the JWT access token using the realm's discovered JWKS and require:
 
 - Signature: a trusted algorithm/key from the discovered JWKS; reject unsigned or unexpected algorithms.
-- Issuer: exactly `https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap`.
+- Issuer: exactly `https://qa.huellamap.dynv6.net/auth/realms/huellamap`.
 - Expiration (`exp`) and not-before (`nbf`) claims.
 - Audience: `reports-service`.
 - Authorization: realm roles from `realm_access.roles`, such as `USER` or `ADMIN`.
