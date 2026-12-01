@@ -352,7 +352,7 @@ jobs:
     with:
       environment: qa
       expected_account_id: "485209667102"
-      public_url: "https://matiasfernandezqa1.distribuidauce.org"
+      public_url: "https://qa.huellamap.dynv6.net"
     secrets: inherit
 
   load-test:
@@ -368,7 +368,7 @@ jobs:
       - name: Load test the public read-only Reports API
         shell: bash
         env:
-          QA_BASE_URL: https://matiasfernandezqa1.distribuidauce.org
+          QA_BASE_URL: https://qa.huellamap.dynv6.net
         run: |
           set -euo pipefail
           docker run --rm \
@@ -398,8 +398,8 @@ jobs:
       - name: Verify QA account and origin TLS before using test credentials
         shell: bash
         env:
-          QA_HOST: matiasfernandezqa1.distribuidauce.org
-          QA_ISSUER: https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap
+          QA_HOST: qa.huellamap.dynv6.net
+          QA_ISSUER: https://qa.huellamap.dynv6.net/auth/realms/huellamap
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
@@ -443,8 +443,8 @@ jobs:
       - name: Run authenticated PKCE, ownership, CRUD, and private image E2E
         shell: bash
         env:
-          E2E_API_BASE_URL: https://matiasfernandezqa1.distribuidauce.org
-          IDENTITY_ISSUER: https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap
+          E2E_API_BASE_URL: https://qa.huellamap.dynv6.net
+          IDENTITY_ISSUER: https://qa.huellamap.dynv6.net/auth/realms/huellamap
           IDENTITY_CLIENT_ID: huellamap-web
           IDENTITY_REDIRECT_URI: http://localhost:5173/oidc/callback
           IDENTITY_FORWARD_HEADERS: "false"

@@ -10,7 +10,7 @@
 .EXAMPLE
     .\scripts\provision-reports-service.ps1 -Environment qa -AwsProfile huellamap-qa `
         -DataHost 10.10.10.10 `
-        -IssuerUri https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap
+        -IssuerUri https://qa.huellamap.dynv6.net/auth/realms/huellamap
 #>
 [CmdletBinding()]
 param(

@@ -7,17 +7,24 @@
     password without displaying it, prompts for a new bootstrap administrator
     password, and creates the identity-service application secret bundle only
     when that parameter does not already exist.
+
+    -MigrateQaHostname updates the hostname and issuer in the existing QA
+    application bundles, preserving all other settings and credentials.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("huellamap-qa")]
-    [string]$AwsProfile
+    [string]$AwsProfile,
+
+    [switch]$MigrateQaHostname
 )
 
 $ErrorActionPreference = "Stop"
 $region = "us-east-1"
 $expectedAccount = "485209667102"
+$qaOrigin = "https://qa.huellamap.dynv6.net"
+$legacyQaOrigin = "https://matiasfernandezqa1.distribuidauce.org"
 $parameterName = "/huellamap/qa/app/secrets/identity-service"
 $databasePasswordName = "/huellamap/qa/data/postgres/keycloak-password"
 $requestPath = Join-Path ([System.IO.Path]::GetTempPath()) ("huellamap-identity-" + [guid]::NewGuid().ToString("N") + ".json")
@@ -80,6 +87,75 @@ try {
         throw "AWS account guard failed: profile '$AwsProfile' must resolve to account $expectedAccount."
     }
 
+    if ($MigrateQaHostname) {
+        $hostnameUpdates = @(
+            @{ Name = $parameterName; Key = "KC_HOSTNAME"; Suffix = "/auth" }
+            @{ Name = "/huellamap/qa/app/secrets/reports-service"; Key = "OIDC_ISSUER_URI"; Suffix = "/auth/realms/huellamap" }
+        )
+        $updates = foreach ($setting in $hostnameUpdates) {
+            $result = Invoke-AwsText -Arguments @(
+                "ssm", "get-parameter", "--name", $setting.Name, "--with-decryption",
+                "--profile", $AwsProfile, "--region", $region, "--output", "json"
+            )
+            if ($result.ExitCode -ne 0) {
+                throw "Could not read $($setting.Name). No parameters were changed."
+            }
+
+            $parameter = (ConvertFrom-Json -InputObject $result.Output).Parameter
+            $value = $qaOrigin + $setting.Suffix
+            $pattern = '(?m)^' + $setting.Key + '=[^\r\n]*'
+            $allowed = @($legacyQaOrigin + $setting.Suffix; $value)
+            $entries = [regex]::Matches($parameter.Value, $pattern)
+            if ($parameter.Type -ne "SecureString" -or $entries.Count -ne 1 -or
+                ($entries[0].Value.Substring($setting.Key.Length + 1) -cnotin $allowed)) {
+                throw "Unexpected $($setting.Key) in $($setting.Name). No parameters were changed."
+            }
+
+            $updated = $parameter.Value -creplace $pattern, "$($setting.Key)=$value"
+            if ($updated -cne $parameter.Value) {
+                @{
+                    Name = $setting.Name
+                    Version = $parameter.Version
+                    Value = $updated
+                }
+            }
+        }
+
+        if ($updates) {
+            [System.IO.File]::WriteAllText($requestPath, "", (New-Object System.Text.UTF8Encoding($false)))
+            Set-PrivateTempFilePermissions -Path $requestPath
+        }
+        foreach ($update in $updates) {
+            $profileArgs = @("--profile", $AwsProfile, "--region", $region)
+            $current = Invoke-AwsText -Arguments (@(
+                "ssm", "get-parameter", "--name", $update.Name, "--query", "Parameter.Version", "--output", "text"
+            ) + $profileArgs)
+            if ($current.ExitCode -ne 0 -or $current.Output.Trim() -ne [string]$update.Version) {
+                throw "$($update.Name) changed since it was read. Review its version, then rerun the migration."
+            }
+
+            $request = @{
+                Name = $update.Name
+                Type = "SecureString"
+                Value = $update.Value
+                Overwrite = $true
+            }
+            $json = ConvertTo-Json -InputObject $request -Compress
+            [System.IO.File]::WriteAllText($requestPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+            $put = Invoke-AwsText -Arguments (@(
+                "ssm", "put-parameter", "--cli-input-json", "file://$requestPath", "--query", "Version", "--output", "text"
+            ) + $profileArgs)
+            if ($put.ExitCode -ne 0) {
+                throw "Could not update $($update.Name). Successful writes are reported above and the migration can be rerun."
+            }
+            Write-Host "Updated $($update.Name) from version $($update.Version) to $($put.Output.Trim())."
+        }
+
+        Write-Host "QA runtime hostnames are configured. Deploy QA to load the new values."
+        return
+    }
+
+
     $existingArgs = @(
         "ssm", "get-parameter", "--name", $parameterName,
         "--profile", $AwsProfile, "--region", $region,
@@ -138,7 +214,7 @@ try {
         "KC_DB_URL=jdbc:postgresql://10.10.10.10:5432/keycloak"
         "KC_DB_USERNAME=keycloak"
         "KC_DB_PASSWORD=$databasePassword"
-        "KC_HOSTNAME=https://matiasfernandezqa1.distribuidauce.org/auth"
+        "KC_HOSTNAME=$qaOrigin/auth"
         "KC_HOSTNAME_STRICT=true"
         "JAVA_OPTS_APPEND=-Xms256m -Xmx512m"
     ) -join "`n"

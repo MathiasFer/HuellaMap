@@ -37,14 +37,14 @@ Client ID: `huellamap-web` (public, Authorization Code, PKCE S256, no password g
 Issuer:
 
 - Local: `http://localhost:8180/auth/realms/huellamap`
-- QA: `https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap`
+- QA: `https://qa.huellamap.dynv6.net/auth/realms/huellamap`
 
 Exact redirect URIs:
 
 - Development: `http://localhost:5173/oidc/callback`
-- QA: `https://matiasfernandezqa1.distribuidauce.org/oidc/callback`
+- QA: `https://qa.huellamap.dynv6.net/oidc/callback`
 
-Post-logout redirects are the matching origins with `/` (`http://localhost:5173/` and `https://matiasfernandezqa1.distribuidauce.org/`). The SPA validates OIDC state and nonce through `oidc-client-ts`, uses PKCE S256, and renews access tokens with the returned refresh token.
+Post-logout redirects are the matching origins with `/` (`http://localhost:5173/` and `https://qa.huellamap.dynv6.net/`). The SPA validates OIDC state and nonce through `oidc-client-ts`, uses PKCE S256, and renews access tokens with the returned refresh token.
 
 The version-controlled realm JSON defines the client for new realm imports. QA already has an initialized realm, and realm import is not an update mechanism: an authorized Keycloak administrator must create/update this client in the existing QA realm with the exact settings above, the two matching web origins, and the `reports-service-audience` client scope before using the deployed SPA. Do not edit the Android or desktop clients.
 

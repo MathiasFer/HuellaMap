@@ -5,7 +5,7 @@
 
 ## Canonical host
 
-`https://matiasfernandezqa1.distribuidauce.org`
+`https://qa.huellamap.dynv6.net`
 
 The QA domain is served over HTTPS through the Cloudflare edge (HTTP 200 and
 HTTPS 200 verified). Origin TLS at the load balancer remains unverified: DNS
@@ -38,10 +38,10 @@ the target group.
 | Match | Behaviour | Backend |
 | --- | --- | --- |
 | `GET /health` | static `200` (entry healthcheck for deploy/verify scripts) | - |
-| `/auth` (exact, no slash) | `301` -> `/auth/` | - |
-| `/auth/` | proxy, URI preserved | `http://127.0.0.1:8081` (Keycloak, `KC_HTTP_RELATIVE_PATH=/auth`) |
-| `/api/reports` (exact) | `301` -> `/api/reports/` | - |
-| `/api/reports/` | proxy, URI stripped of the prefix by the upstream context path | `http://127.0.0.1:8082` (reports service) |
+| `/auth` (exact, no slash) | `403` unless the ALB's `X-Forwarded-Proto` is `https`; otherwise `301` -> relative `/auth/` | - |
+| `/auth/` | `403` unless the ALB's `X-Forwarded-Proto` is `https`; otherwise proxy, URI preserved | `http://127.0.0.1:8081` (Keycloak, `KC_HTTP_RELATIVE_PATH=/auth`) |
+| `/api/reports` (exact) | `403` unless the ALB's `X-Forwarded-Proto` is `https`; otherwise proxy | `http://127.0.0.1:8082` (Reports Service) |
+| `/api/reports/` | `403` unless the ALB's `X-Forwarded-Proto` is `https`; otherwise proxy, URI stripped of the prefix by the upstream context path | `http://127.0.0.1:8082` (reports service) |
 | everything else (`/`) | static SPA from `/opt/huellamap/www`, `try_files $uri $uri/ /index.html` | - |
 
 Loopback ports come from the deployment catalog
@@ -57,17 +57,21 @@ infrastructure remain, but it is not routed and not in the catalog.
 
 ## Public URL in application code
 
-Application sources never hardcode `matiasfernandezqa1.distribuidauce.org`.
+Application sources never hardcode `qa.huellamap.dynv6.net`.
 The deploy passes it explicitly:
 
 ```text
-deploy-services.sh --public-url https://matiasfernandezqa1.distribuidauce.org
+deploy-services.sh --public-url https://qa.huellamap.dynv6.net
 ```
 
 which writes `/opt/huellamap/www/.public-url` and, for releases that declare
 it, exports `HUELLAMAP_PUBLIC_URL` into the service environment (forwarded
 from `reusable-deploy.yml`'s optional `public_url` input). Build-time
 short-link/redirect generation (if any) must read this value.
+
+The Nginx entry point only proxies authentication and Reports API requests
+when the ALB reports an HTTPS client connection. The QA ALB HTTPS listener terminates TLS using the QA ACM certificate. A loopback-only SSM personal-testing path is documented in
+`qa-personal-testing.md`; it does not change or satisfy the public TLS gate.
 
 ### Keycloak readiness and `KC_HTTP_RELATIVE_PATH=/auth`
 
@@ -77,7 +81,7 @@ including the readiness probe - lives under the `/auth` prefix:
 - direct (loopback, used by deploy/verify scripts):
   `http://127.0.0.1:8081/auth/realms/master/.well-known/openid-configuration`
 - through the reverse proxy (external):
-  `https://matiasfernandezqa1.distribuidauce.org/auth/realms/master/.well-known/openid-configuration`
+  `https://qa.huellamap.dynv6.net/auth/realms/master/.well-known/openid-configuration`
 
 The proxy `location /auth/` uses `proxy_pass http://127.0.0.1:8081;` without
 a URI part, so the full original URI is preserved and both paths resolve to
@@ -96,20 +100,31 @@ includes the `/auth` prefix.
 - `verify-deployment.sh` fails fast when a manifest binds a frontend but the
   `.release` marker is missing or does not match.
 
-## Verification (read-only, from any host that can reach QA)
+## Verification
 
 ```bash
-curl -fsS https://matiasfernandezqa1.distribuidauce.org/health          # 200 static
-curl -sI  https://matiasfernandezqa1.distribuidauce.org/auth           # 301 -> /auth/
-curl -fsS https://matiasfernandezqa1.distribuidauce.org/auth/          # Keycloak (200/302)
-curl -fsS https://matiasfernandezqa1.distribuidauce.org/auth/realms/master/.well-known/openid-configuration
-curl -sI  https://matiasfernandezqa1.distribuidauce.org/api/reports    # 301 -> /api/reports/
-curl -fsS https://matiasfernandezqa1.distribuidauce.org/               # SPA / placeholder
+curl -fsS https://qa.huellamap.dynv6.net/health
+curl -sI  https://qa.huellamap.dynv6.net/auth
+curl -sI  https://qa.huellamap.dynv6.net/api/reports
 ```
 
-On the instance itself the same entry checks apply against
-`http://127.0.0.1:8080/...` (local loopback check only; the ALB reaches
-Nginx on the private interface, not via loopback).
+Until the ALB has an HTTPS listener and verified origin TLS, `/auth` and
+`/api/reports` are expected to return `403` from the public origin. Do not send
+login credentials or bearer tokens to the public QA hostname while that guard
+is active. The `/health` entry check remains `200`; this alone does not mean
+the application services are available.
+
+On the instance, verify the relative redirect and HTTP-origin guards without
+credentials:
+
+```bash
+curl -sI -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/auth
+curl -sI -H 'X-Forwarded-Proto: http' http://127.0.0.1:8080/auth
+curl -sI -H 'X-Forwarded-Proto: http' http://127.0.0.1:8080/api/reports
+```
+
+The first request returns a relative `Location: /auth/`; the latter two return
+`403`. The personal SSM access procedure is in `qa-personal-testing.md`.
 
 ## Changing the routing
 
