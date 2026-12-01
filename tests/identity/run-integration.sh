@@ -7,7 +7,10 @@ COMPOSE_FILE="$SERVICE_DIR/compose.yaml"
 ENV_FILE="${IDENTITY_ENV_FILE:-$SERVICE_DIR/.env}"
 PROJECT_NAME="huellamap-identity-test-$(date +%s)-$$"
 COMPOSE=(docker compose --project-name "$PROJECT_NAME" --env-file "$ENV_FILE" --file "$COMPOSE_FILE")
-STATE_FILE="$(mktemp)"
+STATE_DIR="$(mktemp -d)"
+STATE_FILE="$STATE_DIR/identity-state.json"
+FRESH_STATE_FILE="$STATE_DIR/existing-user/identity-state.json"
+mkdir "$STATE_DIR/existing-user"
 IDENTITY_TEST_USERNAME="identity-test-$(date +%s)-$$"
 
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -25,7 +28,8 @@ export IDENTITY_ISSUER="${IDENTITY_ISSUER:-http://127.0.0.1:${IDENTITY_HOST_PORT
 
 cleanup() {
     "${COMPOSE[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
-    rm -f "$STATE_FILE"
+    rm -f "$STATE_FILE" "$FRESH_STATE_FILE"
+    rmdir "$STATE_DIR/existing-user" "$STATE_DIR"
 }
 trap cleanup EXIT
 
@@ -102,3 +106,8 @@ python3 "$ROOT_DIR/tests/identity/test_oidc_integration.py" \
 wait_for_realm "$IDENTITY_ISSUER/.well-known/openid-configuration"
 python3 "$ROOT_DIR/tests/identity/test_oidc_integration.py" \
     --mode persisted --state-file "$STATE_FILE"
+
+# QA signs in with an existing account and has no registration state in its workspace.
+python3 "$ROOT_DIR/tests/identity/test_oidc_integration.py" \
+    --mode login --state-file "$FRESH_STATE_FILE"
+test ! -e "$FRESH_STATE_FILE"
