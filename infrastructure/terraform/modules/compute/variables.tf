@@ -159,6 +159,12 @@ variable "instance_warmup" {
   }
 }
 
+variable "instance_refresh_enabled" {
+  description = "Start a rolling instance refresh when the launch template version changes. Disabled by default because the AWS Academy SCP denies autoscaling:StartInstanceRefresh; replace instances manually as described in docs/manual-instance-replacement.md."
+  type        = bool
+  default     = false
+}
+
 variable "root_volume_size" {
   description = "Size of the encrypted gp3 root volume in GiB"
   type        = number

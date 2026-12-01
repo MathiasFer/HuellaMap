@@ -1,0 +1,260 @@
+name: Reusable Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Target environment (qa or prod)
+        required: true
+        type: string
+      expected_account_id:
+        description: AWS account id the environment credentials must resolve to
+        required: true
+        type: string
+      public_url:
+        description: Public base URL of the environment entry point, injected as HUELLAMAP_PUBLIC_URL. Empty until the environment domain exists.
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Verify AWS account
+        shell: bash
+        env:
+          EXPECTED_ACCOUNT_ID: ${{ inputs.expected_account_id }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "$TARGET_ENVIRONMENT"
+
+      - name: Download release manifest
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
+        with:
+          name: release-manifest
+          path: dist
+
+      - name: Discover healthy ASG instances
+        id: targets
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          asg="huellamap-${TARGET_ENVIRONMENT}-asg"
+          ids="$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$asg" \
+            --query 'AutoScalingGroups[0].Instances[?LifecycleState==`InService` && HealthStatus==`Healthy`].InstanceId' \
+            --output text)"
+          ids="$(printf '%s' "$ids" | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')"
+          if [[ -z "$ids" || "$ids" == "None" ]]; then
+            echo "::error::No InService/Healthy instances found in $asg. Apply the Terraform stack first; deployment fails closed without targets."
+            exit 1
+          fi
+          ids_json="$(tr ' ' '\n' <<<"$ids" | jq -R . | jq -cs .)"
+          echo "Discovered $(jq 'length' <<<"$ids_json") instance(s): $ids"
+          echo "instance_ids=$ids_json" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy release to instances over SSM
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          INSTANCE_IDS: ${{ steps.targets.outputs.instance_ids }}
+          PUBLIC_URL: ${{ inputs.public_url }}
+        run: |
+          set -euo pipefail
+
+          payload_lib="$(gzip -c scripts/lib/release.sh | base64 -w0)"
+          payload_deploy="$(gzip -c scripts/deploy-services.sh | base64 -w0)"
+          payload_manifest="$(gzip -c dist/release.json | base64 -w0)"
+
+          public_url_flag=""
+          if [[ -n "$PUBLIC_URL" ]]; then
+            public_url_flag="--public-url '$PUBLIC_URL'"
+          fi
+
+          mapfile -t instances < <(jq -r '.[]' <<<"$INSTANCE_IDS")
+
+          for instance_id in "${instances[@]}"; do
+            echo "Waiting for SSM connectivity on $instance_id..."
+            online=false
+            for _ in $(seq 1 40); do
+              ping_status="$(aws ssm describe-instance-information --instance-ids "$instance_id" \
+                --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || echo Unknown)"
+              if [[ "$ping_status" == "Online" ]]; then
+                online=true
+                break
+              fi
+              sleep 15
+            done
+            if [[ "$online" != true ]]; then
+              echo "::error::Instance $instance_id never became SSM Online within 10 minutes."
+              exit 1
+            fi
+
+            command="set -e
+          mkdir -p /opt/huellamap/app/lib
+          printf '%s' '$payload_lib' | base64 -d | gzip -d > /opt/huellamap/app/lib/release.sh
+          printf '%s' '$payload_deploy' | base64 -d | gzip -d > /opt/huellamap/app/deploy-services.sh
+          chmod 755 /opt/huellamap/app/lib/release.sh
+          chmod 700 /opt/huellamap/app/deploy-services.sh
+          /opt/huellamap/app/deploy-services.sh --environment $TARGET_ENVIRONMENT --manifest-b64 '$payload_manifest' $public_url_flag"
+            params="$(jq -n --arg c "$command" '{commands: [$c]}')"
+
+            command_id="$(aws ssm send-command --document-name AWS-RunShellScript \
+              --instance-ids "$instance_id" \
+              --timeout 900 \
+              --parameters "$params" \
+              --query 'Command.CommandId' --output text)"
+
+            status="Pending"
+            for _ in $(seq 1 60); do
+              invocation="$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance_id" \
+                --query '[Status,StandardOutputContent,StandardErrorContent]' --output json 2>/dev/null \
+                || echo '["Pending","",""]')"
+              status="$(jq -r '.[0]' <<<"$invocation")"
+              case "$status" in
+                Success)
+                  echo "Deploy command succeeded on $instance_id."
+                  break
+                  ;;
+                Failed | Cancelled | TimedOut)
+                  echo "::error::Deploy command ended with status $status on $instance_id."
+                  jq -r '.[1], .[2]' <<<"$invocation"
+                  exit 1
+                  ;;
+              esac
+              sleep 15
+            done
+            if [[ "$status" != "Success" ]]; then
+              echo "::error::Deploy command did not finish on $instance_id (last status: $status)."
+              exit 1
+            fi
+          done
+
+      - name: Verify deployment on instances over SSM
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          INSTANCE_IDS: ${{ steps.targets.outputs.instance_ids }}
+        run: |
+          set -euo pipefail
+
+          payload_lib="$(gzip -c scripts/lib/release.sh | base64 -w0)"
+          payload_verify="$(gzip -c scripts/verify-deployment.sh | base64 -w0)"
+          payload_manifest="$(gzip -c dist/release.json | base64 -w0)"
+
+          mapfile -t instances < <(jq -r '.[]' <<<"$INSTANCE_IDS")
+
+          for instance_id in "${instances[@]}"; do
+            command="set -e
+          mkdir -p /opt/huellamap/app/lib
+          printf '%s' '$payload_lib' | base64 -d | gzip -d > /opt/huellamap/app/lib/release.sh
+          printf '%s' '$payload_verify' | base64 -d | gzip -d > /opt/huellamap/app/verify-deployment.sh
+          chmod 755 /opt/huellamap/app/lib/release.sh /opt/huellamap/app/verify-deployment.sh
+          /opt/huellamap/app/verify-deployment.sh --environment $TARGET_ENVIRONMENT --manifest-b64 '$payload_manifest' --timeout 300"
+            params="$(jq -n --arg c "$command" '{commands: [$c]}')"
+
+            command_id="$(aws ssm send-command --document-name AWS-RunShellScript \
+              --instance-ids "$instance_id" \
+              --timeout 600 \
+              --parameters "$params" \
+              --query 'Command.CommandId' --output text)"
+
+            status="Pending"
+            for _ in $(seq 1 40); do
+              invocation="$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance_id" \
+                --query '[Status,StandardOutputContent,StandardErrorContent]' --output json 2>/dev/null \
+                || echo '["Pending","",""]')"
+              status="$(jq -r '.[0]' <<<"$invocation")"
+              case "$status" in
+                Success)
+                  echo "Verification succeeded on $instance_id."
+                  jq -r '.[1]' <<<"$invocation"
+                  break
+                  ;;
+                Failed | Cancelled | TimedOut)
+                  echo "::error::Verification ended with status $status on $instance_id."
+                  jq -r '.[1], .[2]' <<<"$invocation"
+                  exit 1
+                  ;;
+              esac
+              sleep 10
+            done
+            if [[ "$status" != "Success" ]]; then
+              echo "::error::Verification did not finish on $instance_id (last status: $status)."
+              exit 1
+            fi
+          done
+
+      - name: Verify ALB target health
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          INSTANCE_IDS: ${{ steps.targets.outputs.instance_ids }}
+        run: |
+          set -euo pipefail
+          tg_name="huellamap-${TARGET_ENVIRONMENT}-app-tg"
+          tg_arn="$(aws elbv2 describe-target-groups --names "$tg_name" \
+            --query 'TargetGroups[0].TargetGroupArn' --output text)"
+          mapfile -t instances < <(jq -r '.[]' <<<"$INSTANCE_IDS")
+
+          deadline=$(($(date +%s) + 360))
+          while :; do
+            healthy_ids="$(aws elbv2 describe-target-health --target-group-arn "$tg_arn" \
+              --query 'TargetHealthDescriptions[?TargetHealth.State==`healthy`].Target.Id' --output text)"
+            all_healthy=true
+            for instance_id in "${instances[@]}"; do
+              if ! grep -qw "$instance_id" <<<"$healthy_ids"; then
+                all_healthy=false
+                break
+              fi
+            done
+            if [[ "$all_healthy" == true ]]; then
+              echo "All ALB targets are healthy in $tg_name."
+              break
+            fi
+            if (($(date +%s) >= deadline)); then
+              echo "::error::ALB targets did not become healthy within 6 minutes for $tg_name."
+              aws elbv2 describe-target-health --target-group-arn "$tg_arn" \
+                --query 'TargetHealthDescriptions[].{id:Target.Id,state:TargetHealth.State,reason:TargetHealth.Reason}' \
+                --output table
+              exit 1
+            fi
+            echo "Waiting for ALB targets in $tg_name to become healthy..."
+            sleep 10
+          done
+
+      - name: Deployment summary
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          INSTANCE_IDS: ${{ steps.targets.outputs.instance_ids }}
+        run: |
+          set -euo pipefail
+          release_id="$(jq -r .release_id dist/release.json)"
+          {
+            echo "## Deployment of $release_id to $TARGET_ENVIRONMENT"
+            echo ""
+            echo "- Instances: $INSTANCE_IDS"
+            echo "- Containers verified on every instance."
+            echo "- ALB target health verified."
+          } >> "$GITHUB_STEP_SUMMARY"

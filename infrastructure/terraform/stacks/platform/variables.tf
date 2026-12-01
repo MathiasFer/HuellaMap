@@ -456,3 +456,25 @@ variable "data_elasticsearch_memory_limit" {
   type        = string
   default     = "3g"
 }
+
+variable "frontend_deploy_principal_arn" {
+  description = "ARN of the IAM principal that publishes frontend artifacts from CI (the AWS Academy CI user, e.g. arn:aws:iam::<account>:user/<ci-user>). Null disables the deploy grant; set it before the first frontend publish."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.frontend_deploy_principal_arn == null || can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(user|role)/.+$", var.frontend_deploy_principal_arn))
+    error_message = "frontend_deploy_principal_arn must be null or a full IAM user/role ARN."
+  }
+}
+
+variable "frontend_read_principal_arns" {
+  description = "ARNs of IAM principals granted read-only access to the frontend bucket. The application instances sync the active frontend release through their instance role (AWS Academy LabRole)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for arn in var.frontend_read_principal_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(user|role)/.+$", arn))])
+    error_message = "Every frontend_read_principal_arns entry must be a full IAM user/role ARN."
+  }
+}

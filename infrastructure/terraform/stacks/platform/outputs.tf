@@ -302,3 +302,13 @@ output "data_secret_parameter_prefix" {
   description = "SSM Parameter Store prefix where data service credentials are stored"
   value       = module.data.secret_parameter_prefix
 }
+
+output "frontend_bucket_id" {
+  description = "Name of the S3 bucket that stores frontend release artifacts"
+  value       = module.frontend_s3.bucket_id
+}
+
+output "frontend_bucket_arn" {
+  description = "ARN of the S3 bucket that stores frontend release artifacts"
+  value       = module.frontend_s3.bucket_arn
+}

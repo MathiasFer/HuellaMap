@@ -24,6 +24,14 @@ resource "aws_launch_template" "this" {
   user_data = base64encode(templatefile("${path.module}/templates/user-data.sh.tftpl", {
     environment = var.environment
     aws_region  = var.aws_region
+
+    # HM-22: the instance bootstraps from the active release manifest in SSM
+    # Parameter Store. The deploy script, its library and the static Nginx
+    # entry configuration are gzip-compressed and Base64-encoded to stay
+    # inside the 16 KiB user-data limit.
+    release_lib_gzip_b64   = base64gzip(file("${path.module}/../../../../scripts/lib/release.sh"))
+    deploy_script_gzip_b64 = base64gzip(file("${path.module}/../../../../scripts/deploy-services.sh"))
+    nginx_conf_gzip_b64    = base64gzip(file("${path.module}/templates/huellamap-nginx.conf"))
   }))
 
   update_default_version = true
@@ -112,13 +120,21 @@ resource "aws_autoscaling_group" "this" {
     version = aws_launch_template.this.latest_version
   }
 
-  instance_refresh {
-    strategy = "Rolling"
+  # Disabled by default: the AWS Academy SCP denies
+  # autoscaling:StartInstanceRefresh, so an enabled refresh would fail every
+  # apply that changes the launch template version. Instances are replaced
+  # manually instead (docs/manual-instance-replacement.md).
+  dynamic "instance_refresh" {
+    for_each = var.instance_refresh_enabled ? [1] : []
 
-    preferences {
-      min_healthy_percentage = 50
-      instance_warmup        = var.instance_warmup
-      auto_rollback          = true
+    content {
+      strategy = "Rolling"
+
+      preferences {
+        min_healthy_percentage = 50
+        instance_warmup        = var.instance_warmup
+        auto_rollback          = true
+      }
     }
   }
 
