@@ -1,0 +1,20 @@
+{
+	auto_https disable_redirects
+}
+
+https://matiasfernandezqa1.distribuidauce.org {
+	bind 127.0.0.1
+	tls internal
+
+	@keycloak path /auth /auth/*
+	handle @keycloak {
+		reverse_proxy 127.0.0.1:8180 {
+			header_up Host {http.request.host}
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	handle {
+		respond "Only the private Keycloak tunnel is available on this hostname." 404
+	}
+}

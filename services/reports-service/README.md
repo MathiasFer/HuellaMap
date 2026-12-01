@@ -138,7 +138,7 @@ prepare the QA S3 bucket and Reports Service SecureString with:
   -Environment qa `
   -AwsProfile huellamap-qa `
   -DataHost 10.10.10.10 `
-  -IssuerUri https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap
+  -IssuerUri https://qa.huellamap.dynv6.net/auth/realms/huellamap
 ```
 
 If `GROQ_API_KEY` is present in the local PowerShell process environment, the provisioning script

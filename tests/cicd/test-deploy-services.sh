@@ -334,9 +334,9 @@ render_public="$tmp/render-public"
 expect_success "deploy --render-only accepts an https public URL" \
   "$DEPLOY" --environment qa --manifest-file "$tmp/valid-qa.json" \
   --project-dir "$render_public" --render-only --registry test.invalid \
-  --public-url "https://matiasfernandezqa1.distribuidauce.org"
+  --public-url "https://qa.huellamap.dynv6.net"
 
-if grep -q 'HUELLAMAP_PUBLIC_URL=https://matiasfernandezqa1.distribuidauce.org' "$render_public/compose.yaml" 2>/dev/null; then
+if grep -q 'HUELLAMAP_PUBLIC_URL=https://qa.huellamap.dynv6.net' "$render_public/compose.yaml" 2>/dev/null; then
   pass "rendered Compose carries HUELLAMAP_PUBLIC_URL"
 else
   fail "rendered Compose carries HUELLAMAP_PUBLIC_URL"
@@ -379,7 +379,7 @@ identity_bundle=$'KC_BOOTSTRAP_ADMIN_USERNAME=synthetic-admin\n'
 identity_bundle+=$'KC_BOOTSTRAP_ADMIN_PASSWORD='"$identity_admin_password"$'\n'
 identity_bundle+=$'KC_DB=postgres\nKC_DB_URL=jdbc:postgresql://10.10.10.10:5432/keycloak\n'
 identity_bundle+=$'KC_DB_USERNAME=keycloak\nKC_DB_PASSWORD=synthetic-keycloak-db-password\n'
-identity_bundle+=$'KC_HOSTNAME=https://matiasfernandezqa1.distribuidauce.org/auth\n'
+identity_bundle+=$'KC_HOSTNAME=https://qa.huellamap.dynv6.net/auth\n'
 identity_bundle+=$'KC_HOSTNAME_STRICT=true\nJAVA_OPTS_APPEND=-Xms256m -Xmx512m'
 printf '%s' "$identity_bundle" >"$identity_secret_file"
 
@@ -388,7 +388,7 @@ reports_bundle+=$'REPORTS_DB_USER=reports\nREPORTS_DB_PASSWORD=synthetic-reports
 reports_bundle+=$'KAFKA_BOOTSTRAP_SERVERS=10.10.10.10:9092\nREPORTS_KAFKA_TOPIC=reports.events\n'
 reports_bundle+=$'REPORTS_KAFKA_RETENTION_MS=604800000\nREPORTS_KAFKA_RETENTION_BYTES=1073741824\n'
 reports_bundle+=$'REPORTS_S3_BUCKET=huellamap-reports-qa-485209667102\nAWS_REGION=us-east-1\n'
-reports_bundle+=$'OIDC_ISSUER_URI=https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap\n'
+reports_bundle+=$'OIDC_ISSUER_URI=https://qa.huellamap.dynv6.net/auth/realms/huellamap\n'
 reports_bundle+=$'OIDC_JWKS_URI=http://identity-service:8080/auth/realms/huellamap/protocol/openid-connect/certs\n'
 reports_bundle+=$'OIDC_AUDIENCE=reports-service\nN8N_ENABLED=false\nGROQ_ENABLED=true\n'
 reports_bundle+="GROQ_API_KEY=$reports_groq_key"$'\n'
