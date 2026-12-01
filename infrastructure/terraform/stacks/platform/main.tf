@@ -122,3 +122,16 @@ module "load_balancer" {
   idle_timeout               = var.lb_idle_timeout
   tags                       = var.extra_tags
 }
+
+module "frontend_s3" {
+  source = "../../modules/frontend-s3"
+
+  project_name = var.project_name
+  environment  = var.environment
+  tags         = var.extra_tags
+
+  # CI publishes frontend release objects with this principal; application
+  # instances sync them read-only through their instance role (LabRole).
+  deploy_principal_arn = var.frontend_deploy_principal_arn
+  read_principal_arns  = var.frontend_read_principal_arns
+}
