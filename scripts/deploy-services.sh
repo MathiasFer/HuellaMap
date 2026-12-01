@@ -351,7 +351,8 @@ secrets_file="$project_dir/.app-secrets.env"
 chmod 600 "$secrets_file"
 for service in "${services[@]}"; do
   secret_path="/huellamap/${environment}/app/secrets/${service}"
-  if secret_value="$(aws ssm get-parameter --name "$secret_path" --query Parameter.Value --output text 2>/dev/null)"; then
+  if secret_value="$(aws ssm get-parameter --name "$secret_path" --with-decryption \
+    --query Parameter.Value --output text 2>/dev/null)"; then
     while IFS= read -r line; do
       [[ -z "$line" ]] && continue
       if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
