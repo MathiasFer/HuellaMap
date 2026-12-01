@@ -247,7 +247,7 @@ cat >"$stub_bin/aws" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   *"sts get-caller-identity"*)
-    echo "123456789012"
+    echo "485209667102"
     ;;
   *"releases/active"*)
     exit 1
@@ -398,6 +398,47 @@ printf '%s' "$reports_bundle" >"$reports_secret_file"
 cat >"$secret_stub_bin/aws" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+
+record_event() {
+  if [[ -n "${DEPLOY_EVENT_LOG:-}" ]]; then
+    printf '%s\n' "$1" >>"$DEPLOY_EVENT_LOG"
+  fi
+}
+
+if [[ "${1:-}" == "sts" && "${2:-}" == "get-caller-identity" ]]; then
+  account="${AWS_STUB_ACCOUNT_ID:-485209667102}"
+  region=""
+  while (($#)); do
+    if [[ "$1" == "--region" ]]; then
+      region="${2:-}"
+      shift 2
+    else
+      shift
+    fi
+  done
+  record_event "sts|$account|$region"
+  printf '%s\n' "$account"
+  exit 0
+fi
+
+if [[ "${1:-}" == "ecr" && "${2:-}" == "get-login-password" ]]; then
+  region=""
+  while (($#)); do
+    if [[ "$1" == "--region" ]]; then
+      region="${2:-}"
+      shift 2
+    else
+      shift
+    fi
+  done
+  record_event "ecr-token|$region"
+  if [[ "${AWS_STUB_ECR_FAIL:-0}" == "1" ]]; then
+    exit 1
+  fi
+  printf '%s\n' "synthetic-ecr-password"
+  exit 0
+fi
+
 parameter_name=""
 with_decryption=false
 while (($#)); do
@@ -415,18 +456,28 @@ while (($#)); do
       ;;
   esac
 done
-if [[ -n "${AWS_STUB_CALL_LOG:-}" ]]; then
+if [[ -n "$parameter_name" && -n "${AWS_STUB_CALL_LOG:-}" ]]; then
   printf '%s|%s\n' "$parameter_name" "$with_decryption" >>"$AWS_STUB_CALL_LOG"
 fi
-if [[ "${AWS_STUB_FORCE_CIPHERTEXT:-0}" == "1" || "$with_decryption" != true ]]; then
-  printf '%s\n' "AQICAHsynthetic-ciphertext"
-  exit 0
-fi
 case "$parameter_name" in
+  /huellamap/qa/app/releases/active)
+    printf '%s\n' "${AWS_STUB_ACTIVE_RELEASE_ID:-qa-test-multi}"
+    ;;
+  /huellamap/qa/app/releases/qa-test-multi)
+    cat "$ACTIVE_RELEASE_FILE"
+    ;;
   /huellamap/qa/app/secrets/identity-service)
+    if [[ "${AWS_STUB_FORCE_CIPHERTEXT:-0}" == "1" || "$with_decryption" != true ]]; then
+      printf '%s\n' "AQICAHsynthetic-ciphertext"
+      exit 0
+    fi
     cat "$IDENTITY_SECRET_FILE"
     ;;
   /huellamap/qa/app/secrets/reports-service)
+    if [[ "${AWS_STUB_FORCE_CIPHERTEXT:-0}" == "1" || "$with_decryption" != true ]]; then
+      printf '%s\n' "AQICAHsynthetic-ciphertext"
+      exit 0
+    fi
     cat "$REPORTS_SECRET_FILE"
     ;;
   *)
@@ -440,15 +491,48 @@ exit 0
 STUB
 cat >"$secret_stub_bin/docker" <<'STUB'
 #!/usr/bin/env bash
+record_event() {
+  if [[ -n "${DEPLOY_EVENT_LOG:-}" ]]; then
+    printf '%s\n' "$1" >>"$DEPLOY_EVENT_LOG"
+  fi
+}
+
 if [[ "$1" == "inspect" ]]; then
   printf '%s\n' "running"
+  exit 0
+fi
+if [[ "$1" == "login" ]]; then
+  registry="${@: -1}"
+  record_event "docker-login|$(id -u)|$DOCKER_CONFIG|$registry"
+  if [[ "$*" != *"--username AWS --password-stdin"* ||
+    "$registry" != "${EXPECTED_ECR_REGISTRY:-}" ]]; then
+    exit 1
+  fi
+  IFS= read -r password || true
+  if [[ "$password" != "synthetic-ecr-password" ]]; then
+    exit 1
+  fi
+  if [[ "${DOCKER_STUB_LOGIN_FAIL:-0}" == "1" ]]; then
+    exit 1
+  fi
+  mkdir -p "$DOCKER_CONFIG"
+  printf '%s\n' '{"auths":{}}' >"$DOCKER_CONFIG/config.json"
   exit 0
 fi
 if [[ "$1" == "compose" ]]; then
   shift
   case " $* " in
     *" version "*) exit 0 ;;
-    *" up "*) exit 0 ;;
+    *" pull "*)
+      record_event "compose-pull|$(id -u)|$DOCKER_CONFIG"
+      [[ -f "$DOCKER_CONFIG/config.json" ]]
+      exit $?
+      ;;
+    *" up "*)
+      record_event "compose-up|$(id -u)|$DOCKER_CONFIG"
+      [[ " $* " == *" --pull never "* ]]
+      exit $?
+      ;;
     *" ps -q "*) printf '%s\n' "synthetic-container-id"; exit 0 ;;
   esac
 fi
@@ -467,7 +551,7 @@ expect_failure "deployment rejects synthetic encrypted SecureString ciphertext" 
   PATH="$secret_stub_bin:$PATH" \
   HUELLAMAP_WWW_DIR="$tmp/runtime-ciphertext-www" \
   "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
-  --project-dir "$ciphertext_project" --registry test.invalid --wait-timeout 1
+  --project-dir "$ciphertext_project" --wait-timeout 1
 if grep -Fq "contains a malformed line" "$tmp/last-output.log"; then
   pass "synthetic ciphertext reproduces the SecureString parser failure"
 else
@@ -475,16 +559,67 @@ else
   cat "$tmp/last-output.log"
 fi
 
+assert_ecr_event_order() {
+  local event_log="$1"
+  local expected_config="$2"
+  local expected_registry="$3"
+  local token_line login_line pull_line up_line login_event pull_event
+  token_line="$(grep -n '^ecr-token|us-east-1$' "$event_log" | head -n1 | cut -d: -f1 || true)"
+  login_line="$(grep -n '^docker-login|' "$event_log" | head -n1 | cut -d: -f1 || true)"
+  pull_line="$(grep -n '^compose-pull|' "$event_log" | head -n1 | cut -d: -f1 || true)"
+  up_line="$(grep -n '^compose-up|' "$event_log" | head -n1 | cut -d: -f1 || true)"
+  login_event="$(grep '^docker-login|' "$event_log" | head -n1 || true)"
+  pull_event="$(grep '^compose-pull|' "$event_log" | head -n1 || true)"
+
+  if [[ -z "$token_line" || -z "$login_line" || -z "$pull_line" || -z "$up_line" ]] ||
+    ((token_line >= login_line || login_line >= pull_line || pull_line >= up_line)); then
+    fail "ECR token, Docker login, Compose pull, and Compose up run in order"
+    return
+  fi
+
+  local event uid config registry
+  IFS='|' read -r event uid config registry <<<"$login_event"
+  if [[ "$uid" != "$(id -u)" || "$config" != "$expected_config" ||
+    "$registry" != "$expected_registry" ]]; then
+    fail "Docker ECR login uses the expected registry, user, and private config"
+    return
+  fi
+  IFS='|' read -r event uid config <<<"$pull_event"
+  if [[ "$uid" != "$(id -u)" || "$config" != "$expected_config" ]]; then
+    fail "Docker Compose pull uses the same user and config as ECR login"
+    return
+  fi
+
+  pass "ECR token, Docker login, Compose pull, and Compose up run in order"
+  pass "Docker login and Compose pull share the expected user and config"
+}
+
 runtime_project="$tmp/runtime-secrets"
 runtime_aws_log="$tmp/runtime-aws-calls.log"
+runtime_events="$tmp/runtime-events.log"
+runtime_docker_config="$tmp/docker-config-runtime"
+runtime_registry="485209667102.dkr.ecr.us-east-1.amazonaws.com"
 expect_success "deployment decrypts both synthetic Identity and Reports SecureStrings" \
   env AWS_STUB_CALL_LOG="$runtime_aws_log" \
+  DEPLOY_EVENT_LOG="$runtime_events" \
+  AWS_REGION=us-east-1 \
+  AWS_STUB_ACCOUNT_ID=485209667102 \
+  DOCKER_CONFIG="$runtime_docker_config" \
+  EXPECTED_DOCKER_CONFIG="$runtime_docker_config" \
+  EXPECTED_ECR_REGISTRY="$runtime_registry" \
   IDENTITY_SECRET_FILE="$identity_secret_file" \
   REPORTS_SECRET_FILE="$reports_secret_file" \
   PATH="$secret_stub_bin:$PATH" \
   HUELLAMAP_WWW_DIR="$tmp/runtime-secrets-www" \
   "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
-  --project-dir "$runtime_project" --registry test.invalid --wait-timeout 1
+  --project-dir "$runtime_project" --wait-timeout 1
+
+assert_ecr_event_order "$runtime_events" "$runtime_docker_config" "$runtime_registry"
+if [[ "$(stat -c '%a' "$runtime_docker_config/config.json")" == "600" ]]; then
+  pass "Docker ECR credentials are stored with owner-only permissions"
+else
+  fail "Docker ECR credentials are stored with owner-only permissions"
+fi
 
 for parameter in identity-service reports-service; do
   if grep -F "/huellamap/qa/app/secrets/$parameter|true" "$runtime_aws_log" >/dev/null; then
@@ -522,6 +657,148 @@ fi
 
 validate_compose "$runtime_project/compose.yaml" \
   "docker compose config accepts the synthetic Identity and Reports env file"
+
+if grep -Fq "$runtime_registry/huellamap/identity-service@sha256:$digest" \
+  "$runtime_project/compose.yaml" &&
+  grep -Fq "$runtime_registry/huellamap/reports-service@sha256:$digest2" \
+    "$runtime_project/compose.yaml"; then
+  pass "runtime Compose images use the validated account registry and immutable digests"
+else
+  fail "runtime Compose images use the validated account registry and immutable digests"
+fi
+
+expect_failure "deployment rejects a QA AWS account mismatch before ECR access" \
+  env AWS_REGION=us-east-1 AWS_STUB_ACCOUNT_ID=911352156609 \
+  PATH="$secret_stub_bin:$PATH" \
+  "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
+  --project-dir "$tmp/runtime-wrong-account" --wait-timeout 1
+if grep -Fq "AWS account mismatch for qa ECR access" "$tmp/last-output.log"; then
+  pass "AWS account mismatch is reported explicitly"
+else
+  fail "AWS account mismatch is reported explicitly"
+fi
+
+wrong_account_ssm_log="$tmp/wrong-account-ssm.log"
+expect_failure "active-release deployment validates its AWS account before reading SSM" \
+  env AWS_STUB_CALL_LOG="$wrong_account_ssm_log" \
+  AWS_REGION=us-east-1 AWS_STUB_ACCOUNT_ID=911352156609 \
+  PATH="$secret_stub_bin:$PATH" \
+  "$DEPLOY" --environment qa --from-active \
+  --project-dir "$tmp/runtime-wrong-active-account" --wait-timeout 1
+if grep -Fq "AWS account mismatch for qa ECR access" "$tmp/last-output.log" &&
+  [[ ! -s "$wrong_account_ssm_log" ]]; then
+  pass "active-release account mismatch fails before SSM Parameter Store access"
+else
+  fail "active-release account mismatch fails before SSM Parameter Store access"
+fi
+
+expect_failure "deployment rejects a region mismatch before AWS access" \
+  env AWS_REGION=us-west-2 PATH="$secret_stub_bin:$PATH" \
+  "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
+  --project-dir "$tmp/runtime-wrong-region" --wait-timeout 1
+if grep -Fq "does not match the validated qa region" "$tmp/last-output.log"; then
+  pass "AWS region mismatch is reported explicitly"
+else
+  fail "AWS region mismatch is reported explicitly"
+fi
+
+failed_ecr_events="$tmp/failed-ecr-events.log"
+expect_failure "deployment fails closed when synthetic ECR authentication fails" \
+  env DEPLOY_EVENT_LOG="$failed_ecr_events" \
+  AWS_REGION=us-east-1 AWS_STUB_ACCOUNT_ID=485209667102 AWS_STUB_ECR_FAIL=1 \
+  DOCKER_CONFIG="$tmp/docker-config-failed-ecr" \
+  EXPECTED_ECR_REGISTRY="$runtime_registry" \
+  IDENTITY_SECRET_FILE="$identity_secret_file" \
+  REPORTS_SECRET_FILE="$reports_secret_file" \
+  PATH="$secret_stub_bin:$PATH" \
+  HUELLAMAP_WWW_DIR="$tmp/runtime-failed-ecr-www" \
+  "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
+  --project-dir "$tmp/runtime-failed-ecr" --wait-timeout 1
+if grep -Fq "ECR authentication failed for $runtime_registry in us-east-1" "$tmp/last-output.log" &&
+  ! grep -q '^compose-pull|' "$failed_ecr_events"; then
+  pass "ECR authentication errors are explicit and stop before Compose pull"
+else
+  fail "ECR authentication errors are explicit and stop before Compose pull"
+  cat "$tmp/last-output.log"
+  cat "$failed_ecr_events" 2>/dev/null || true
+fi
+if grep -Fq "synthetic-ecr-password" "$tmp/last-output.log"; then
+  fail "ECR credentials are not logged on authentication failure"
+else
+  pass "ECR credentials are not logged on authentication failure"
+fi
+
+docker_login_failure_events="$tmp/docker-login-failure-events.log"
+expect_failure "deployment fails closed when Docker rejects the synthetic ECR token" \
+  env DEPLOY_EVENT_LOG="$docker_login_failure_events" \
+  AWS_REGION=us-east-1 AWS_STUB_ACCOUNT_ID=485209667102 \
+  DOCKER_STUB_LOGIN_FAIL=1 \
+  DOCKER_CONFIG="$tmp/docker-config-login-failure" \
+  EXPECTED_ECR_REGISTRY="$runtime_registry" \
+  IDENTITY_SECRET_FILE="$identity_secret_file" \
+  REPORTS_SECRET_FILE="$reports_secret_file" \
+  PATH="$secret_stub_bin:$PATH" \
+  HUELLAMAP_WWW_DIR="$tmp/runtime-login-failure-www" \
+  "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
+  --project-dir "$tmp/runtime-login-failure" --wait-timeout 1
+if grep -Fq "ECR authentication failed for $runtime_registry in us-east-1" "$tmp/last-output.log" &&
+  ! grep -q '^compose-pull|' "$docker_login_failure_events"; then
+  pass "Docker login rejection stops before Compose pull with a useful error"
+else
+  fail "Docker login rejection stops before Compose pull with a useful error"
+fi
+if grep -Fq "synthetic-ecr-password" "$tmp/last-output.log"; then
+  fail "Docker login rejection does not disclose the ECR token"
+else
+  pass "Docker login rejection does not disclose the ECR token"
+fi
+
+active_events="$tmp/active-events.log"
+active_docker_config="$tmp/docker-config-active"
+expect_success "active-release deployment authenticates to ECR before pull" \
+  env ACTIVE_RELEASE_FILE="$tmp/multi-qa.json" \
+  AWS_STUB_ACTIVE_RELEASE_ID=qa-test-multi \
+  DEPLOY_EVENT_LOG="$active_events" \
+  AWS_REGION=us-east-1 AWS_STUB_ACCOUNT_ID=485209667102 \
+  DOCKER_CONFIG="$active_docker_config" \
+  EXPECTED_DOCKER_CONFIG="$active_docker_config" \
+  EXPECTED_ECR_REGISTRY="$runtime_registry" \
+  IDENTITY_SECRET_FILE="$identity_secret_file" \
+  REPORTS_SECRET_FILE="$reports_secret_file" \
+  PATH="$secret_stub_bin:$PATH" \
+  HUELLAMAP_WWW_DIR="$tmp/runtime-active-www" \
+  "$DEPLOY" --environment qa --from-active \
+  --project-dir "$tmp/runtime-active" --wait-timeout 1
+assert_ecr_event_order "$active_events" "$active_docker_config" "$runtime_registry"
+
+if grep -Fq 'payload_deploy="$(gzip -c scripts/deploy-services.sh | base64 -w0)"' \
+  "$REPO_ROOT/.github/workflows/reusable-deploy.yml" &&
+  grep -Fq "printf '%s' '\$payload_deploy' | base64 -d | gzip -d > /opt/huellamap/app/deploy-services.sh" \
+    "$REPO_ROOT/.github/workflows/reusable-deploy.yml" &&
+  grep -Fq 'uses: ./.github/workflows/reusable-deploy.yml' \
+    "$REPO_ROOT/.github/workflows/rollback.yml"; then
+  pass "normal deployment and manual rollback deliver the current script over SSM"
+else
+  fail "normal deployment and manual rollback deliver the current script over SSM"
+fi
+
+if grep -Fq 'payload_deploy="$(gzip -c scripts/deploy-services.sh | base64 -w0)"' \
+  "$REPO_ROOT/.github/workflows/deploy-qa.yml" &&
+  grep -Fq '/opt/huellamap/app/deploy-services.sh --environment qa --from-active' \
+    "$REPO_ROOT/.github/workflows/deploy-qa.yml"; then
+  pass "QA gate rollback dynamically delivers the current script over SSM"
+else
+  fail "QA gate rollback dynamically delivers the current script over SSM"
+fi
+
+if grep -Fq 'deploy_script_gzip_b64 = base64gzip(file("${path.module}/../../../../scripts/deploy-services.sh"))' \
+  "$REPO_ROOT/infrastructure/terraform/modules/compute/main.tf" &&
+  grep -Fq '/opt/huellamap/app/deploy-services.sh --environment ${environment} --from-active' \
+    "$REPO_ROOT/infrastructure/terraform/modules/compute/templates/user-data.sh.tftpl"; then
+  pass "ASG boot embeds the current script in the Launch Template"
+else
+  fail "ASG boot embeds the current script in the Launch Template"
+fi
 
 b64_manifest="$(base64 -w0 "$tmp/valid-qa.json" 2>/dev/null || base64 "$tmp/valid-qa.json" | tr -d '\n')"
 render_b64="$tmp/render-b64"
