@@ -152,7 +152,7 @@ def run():
     try:
         accounts = get_test_accounts(local_mode)
         with tempfile.TemporaryDirectory(prefix="huellamap-e2e-") as directory:
-            state_file = Path(directory) / "identity-state.json"
+            state_file = Path(directory) / "identity-state.json" if local_mode else None
             owner_tokens, owner_claims = authenticate(
                 discovery, issuer, *accounts[0], state_file
             )
