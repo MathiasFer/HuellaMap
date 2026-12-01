@@ -36,6 +36,17 @@ class RealmConfigurationTests(unittest.TestCase):
                 "callback": "http://127.0.0.1:49152/oauth/callback",
                 "logout": "http://127.0.0.1:49152/oauth/logout",
             },
+            "huellamap-web": {
+                "redirects": [
+                    "http://localhost:5173/oidc/callback",
+                    "https://matiasfernandezqa1.distribuidauce.org/oidc/callback",
+                ],
+                "origins": [
+                    "http://localhost:5173",
+                    "https://matiasfernandezqa1.distribuidauce.org",
+                ],
+                "logout": "http://localhost:5173/##https://matiasfernandezqa1.distribuidauce.org/",
+            },
         }
         self.assertEqual(set(self.clients), set(expected))
         for client_id, uris in expected.items():
@@ -46,7 +57,6 @@ class RealmConfigurationTests(unittest.TestCase):
                 self.assertFalse(client["implicitFlowEnabled"])
                 self.assertFalse(client["directAccessGrantsEnabled"])
                 self.assertFalse(client["serviceAccountsEnabled"])
-                self.assertEqual(client["redirectUris"], [uris["callback"]])
                 self.assertEqual(client["attributes"]["pkce.code.challenge.method"], "S256")
                 self.assertEqual(
                     client["attributes"]["post.logout.redirect.uris"],
@@ -56,6 +66,12 @@ class RealmConfigurationTests(unittest.TestCase):
                 self.assertNotIn("clientSecret", client)
                 self.assertIn("reports-service-audience", client["defaultClientScopes"])
                 self.assertFalse(any("*" in uri for uri in client["redirectUris"]))
+                if client_id == "huellamap-web":
+                    self.assertEqual(client["redirectUris"], uris["redirects"])
+                    self.assertEqual(client["webOrigins"], uris["origins"])
+                else:
+                    self.assertEqual(client["redirectUris"], [uris["callback"]])
+                    self.assertFalse(client["webOrigins"])
 
     def test_reports_audience_is_added_only_to_access_tokens(self):
         scope = self.scopes["reports-service-audience"]

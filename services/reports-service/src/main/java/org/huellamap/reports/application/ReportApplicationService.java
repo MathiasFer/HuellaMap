@@ -12,6 +12,7 @@ import org.huellamap.reports.domain.Species;
 import org.huellamap.reports.infrastructure.ObjectStorage;
 import org.huellamap.reports.infrastructure.ReportRepository;
 import org.huellamap.reports.infrastructure.StoredImage;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
@@ -52,6 +53,16 @@ public class ReportApplicationService {
     }
 
     public ReportResponse create(Authentication authentication, CreateReportRequest request, MultipartFile upload) {
+        boolean hasLocation = request.latitude() != null
+                && request.longitude() != null
+                && request.locationAccuracyMeters() != null;
+        boolean hasPartialLocation = request.latitude() != null
+                || request.longitude() != null
+                || request.locationAccuracyMeters() != null;
+        if (hasPartialLocation && !hasLocation) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Provide latitude, longitude, and location accuracy together, or omit all three.");
+        }
         UUID publisherId = subject(authentication);
         List<String> uploadedKeys = new ArrayList<>();
         List<StoredImage> images = new ArrayList<>();

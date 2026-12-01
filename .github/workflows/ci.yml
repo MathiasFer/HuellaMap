@@ -262,6 +262,8 @@ jobs:
           case "$FRONTEND_MANAGER" in
             npm)
               npm ci
+              npm run typecheck
+              npm test
               npm run build
               ;;
             yarn)

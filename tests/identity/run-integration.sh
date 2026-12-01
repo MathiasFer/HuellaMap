@@ -66,8 +66,8 @@ issuer = sys.argv[1].rstrip("/")
 verifier = "A" * 43
 challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
 url = issuer + "/protocol/openid-connect/auth?" + urllib.parse.urlencode({
-    "client_id": "huellamap-desktop",
-    "redirect_uri": "http://127.0.0.1:49152/oauth/callback",
+    "client_id": "huellamap-web",
+    "redirect_uri": "http://localhost:5173/oidc/callback",
     "response_type": "code",
     "scope": "openid",
     "code_challenge": challenge,
