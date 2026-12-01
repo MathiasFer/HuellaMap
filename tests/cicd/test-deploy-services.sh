@@ -367,6 +367,162 @@ fi
 
 validate_compose "$render_multi/compose.yaml" "docker compose config validates the multi-service file"
 
+# --- Runtime SecureString retrieval (synthetic credentials only) --------------
+secret_stub_bin="$tmp/secret-stubs"
+mkdir -p "$secret_stub_bin"
+identity_secret_file="$tmp/identity-secret.env"
+reports_secret_file="$tmp/reports-secret.env"
+identity_admin_password='synthetic!#%^&*()+,.:@_-1234567890'
+reports_groq_key='synthetic_groq_key=abc-123'
+
+identity_bundle=$'KC_BOOTSTRAP_ADMIN_USERNAME=synthetic-admin\n'
+identity_bundle+=$'KC_BOOTSTRAP_ADMIN_PASSWORD='"$identity_admin_password"$'\n'
+identity_bundle+=$'KC_DB=postgres\nKC_DB_URL=jdbc:postgresql://10.10.10.10:5432/keycloak\n'
+identity_bundle+=$'KC_DB_USERNAME=keycloak\nKC_DB_PASSWORD=synthetic-keycloak-db-password\n'
+identity_bundle+=$'KC_HOSTNAME=https://matiasfernandezqa1.distribuidauce.org/auth\n'
+identity_bundle+=$'KC_HOSTNAME_STRICT=true\nJAVA_OPTS_APPEND=-Xms256m -Xmx512m'
+printf '%s' "$identity_bundle" >"$identity_secret_file"
+
+reports_bundle=$'REPORTS_DB_URL=jdbc:postgresql://10.10.10.10:5432/reports\n'
+reports_bundle+=$'REPORTS_DB_USER=reports\nREPORTS_DB_PASSWORD=synthetic-reports-db-password\n'
+reports_bundle+=$'KAFKA_BOOTSTRAP_SERVERS=10.10.10.10:9092\nREPORTS_KAFKA_TOPIC=reports.events\n'
+reports_bundle+=$'REPORTS_KAFKA_RETENTION_MS=604800000\nREPORTS_KAFKA_RETENTION_BYTES=1073741824\n'
+reports_bundle+=$'REPORTS_S3_BUCKET=huellamap-reports-qa-485209667102\nAWS_REGION=us-east-1\n'
+reports_bundle+=$'OIDC_ISSUER_URI=https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap\n'
+reports_bundle+=$'OIDC_JWKS_URI=http://identity-service:8080/auth/realms/huellamap/protocol/openid-connect/certs\n'
+reports_bundle+=$'OIDC_AUDIENCE=reports-service\nN8N_ENABLED=false\nGROQ_ENABLED=true\n'
+reports_bundle+="GROQ_API_KEY=$reports_groq_key"$'\n'
+reports_bundle+=$'GROQ_MODEL=qwen/qwen3.8-27b\nGROQ_MAX_REQUESTS_PER_HOUR=10'
+printf '%s' "$reports_bundle" >"$reports_secret_file"
+
+cat >"$secret_stub_bin/aws" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+parameter_name=""
+with_decryption=false
+while (($#)); do
+  case "$1" in
+    --name)
+      parameter_name="${2:-}"
+      shift 2
+      ;;
+    --with-decryption)
+      with_decryption=true
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [[ -n "${AWS_STUB_CALL_LOG:-}" ]]; then
+  printf '%s|%s\n' "$parameter_name" "$with_decryption" >>"$AWS_STUB_CALL_LOG"
+fi
+if [[ "${AWS_STUB_FORCE_CIPHERTEXT:-0}" == "1" || "$with_decryption" != true ]]; then
+  printf '%s\n' "AQICAHsynthetic-ciphertext"
+  exit 0
+fi
+case "$parameter_name" in
+  /huellamap/qa/app/secrets/identity-service)
+    cat "$IDENTITY_SECRET_FILE"
+    ;;
+  /huellamap/qa/app/secrets/reports-service)
+    cat "$REPORTS_SECRET_FILE"
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+STUB
+cat >"$secret_stub_bin/systemctl" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+cat >"$secret_stub_bin/docker" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == "inspect" ]]; then
+  printf '%s\n' "running"
+  exit 0
+fi
+if [[ "$1" == "compose" ]]; then
+  shift
+  case " $* " in
+    *" version "*) exit 0 ;;
+    *" up "*) exit 0 ;;
+    *" ps -q "*) printf '%s\n' "synthetic-container-id"; exit 0 ;;
+  esac
+fi
+exit 1
+STUB
+cat >"$secret_stub_bin/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s' "200"
+STUB
+chmod +x "$secret_stub_bin/aws" "$secret_stub_bin/systemctl" \
+  "$secret_stub_bin/docker" "$secret_stub_bin/curl"
+
+ciphertext_project="$tmp/runtime-ciphertext"
+expect_failure "deployment rejects synthetic encrypted SecureString ciphertext" \
+  env AWS_STUB_FORCE_CIPHERTEXT=1 \
+  PATH="$secret_stub_bin:$PATH" \
+  HUELLAMAP_WWW_DIR="$tmp/runtime-ciphertext-www" \
+  "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
+  --project-dir "$ciphertext_project" --registry test.invalid --wait-timeout 1
+if grep -Fq "contains a malformed line" "$tmp/last-output.log"; then
+  pass "synthetic ciphertext reproduces the SecureString parser failure"
+else
+  fail "synthetic ciphertext reproduces the SecureString parser failure"
+  cat "$tmp/last-output.log"
+fi
+
+runtime_project="$tmp/runtime-secrets"
+runtime_aws_log="$tmp/runtime-aws-calls.log"
+expect_success "deployment decrypts both synthetic Identity and Reports SecureStrings" \
+  env AWS_STUB_CALL_LOG="$runtime_aws_log" \
+  IDENTITY_SECRET_FILE="$identity_secret_file" \
+  REPORTS_SECRET_FILE="$reports_secret_file" \
+  PATH="$secret_stub_bin:$PATH" \
+  HUELLAMAP_WWW_DIR="$tmp/runtime-secrets-www" \
+  "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
+  --project-dir "$runtime_project" --registry test.invalid --wait-timeout 1
+
+for parameter in identity-service reports-service; do
+  if grep -F "/huellamap/qa/app/secrets/$parameter|true" "$runtime_aws_log" >/dev/null; then
+    pass "runtime requests $parameter SecureString with decryption"
+  else
+    fail "runtime requests $parameter SecureString with decryption"
+  fi
+done
+
+if grep -Fqx "KC_BOOTSTRAP_ADMIN_PASSWORD=$identity_admin_password" "$runtime_project/.app-secrets.env" &&
+  grep -Fqx "GROQ_API_KEY=$reports_groq_key" "$runtime_project/.app-secrets.env"; then
+  pass "runtime preserves synthetic special characters and equals in secret values"
+else
+  fail "runtime preserves synthetic special characters and equals in secret values"
+fi
+
+if grep -Fq "$identity_admin_password" "$tmp/last-output.log" ||
+  grep -Fq "$reports_groq_key" "$tmp/last-output.log"; then
+  fail "runtime does not log secret values"
+else
+  pass "runtime does not log secret values"
+fi
+
+if LC_ALL=C grep -q $'\r' "$runtime_project/.app-secrets.env"; then
+  fail "runtime env file uses LF line endings"
+else
+  pass "runtime env file uses LF line endings"
+fi
+runtime_env_last_byte="$(tail -c 1 "$runtime_project/.app-secrets.env" | od -An -tu1 | tr -d '[:space:]')"
+if [[ "$runtime_env_last_byte" == "10" ]]; then
+  pass "runtime env file ends with a newline"
+else
+  fail "runtime env file ends with a newline"
+fi
+
+validate_compose "$runtime_project/compose.yaml" \
+  "docker compose config accepts the synthetic Identity and Reports env file"
+
 b64_manifest="$(base64 -w0 "$tmp/valid-qa.json" 2>/dev/null || base64 "$tmp/valid-qa.json" | tr -d '\n')"
 render_b64="$tmp/render-b64"
 expect_success "deploy --render-only accepts a Base64 manifest" \
