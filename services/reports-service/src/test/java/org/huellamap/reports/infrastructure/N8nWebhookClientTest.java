@@ -47,6 +47,7 @@ class N8nWebhookClientTest {
                 new ObjectMapper().createObjectNode().put("type", "LOST"));
         N8nWebhookClient client = new N8nWebhookClient(
                 new ObjectMapper().registerModule(new JavaTimeModule()),
+                true,
                 "http://127.0.0.1:" + server.getAddress().getPort() + "/webhook/huellamap-report",
                 "test-secret");
 
@@ -55,5 +56,21 @@ class N8nWebhookClientTest {
         assertEquals("test-secret", receivedSecret.get());
         assertEquals(eventId.toString(), receivedIdempotencyKey.get());
         org.junit.jupiter.api.Assertions.assertTrue(receivedBody.get().contains(eventId.toString()));
+    }
+
+    @Test
+    void rejectsNonTlsWebhookOutsideLoopbackWhenEnabled() {
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () ->
+                new N8nWebhookClient(new ObjectMapper(), true, "http://n8n.example.test/webhook", "test-secret"));
+    }
+
+    @Test
+    void disabledWebhookDoesNotRequireEndpointOrSecret() {
+        N8nWebhookClient client = new N8nWebhookClient(new ObjectMapper(), false, "", "");
+        ReportEventEnvelope event = new ReportEventEnvelope(
+                UUID.randomUUID(), UUID.randomUUID(), "ReportCreated", Instant.now(),
+                new ObjectMapper().createObjectNode());
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> client.forward(event));
     }
 }

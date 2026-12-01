@@ -1,6 +1,6 @@
 import { getAccessToken } from './auth'
 
-export type ReportType = 'LOST' | 'FOUND' | 'ADOPTION'
+export type ReportType = 'LOST' | 'SIGHTED' | 'FOUND' | 'ADOPTION'
 export type Species = 'DOG' | 'CAT' | 'OTHER'
 export type Sex = 'MALE' | 'FEMALE' | 'UNKNOWN'
 export type ClosureReason = 'REUNITED' | 'ADOPTED' | 'EXPIRED'
@@ -132,8 +132,10 @@ export function closeReport(id: string, reason: ClosureReason, note: string): Pr
 
 export function reportTypeLabel(type: ReportType): string {
   if (type === 'LOST') return 'Perdido'
+  if (type === 'SIGHTED') return 'Avistado'
+  if (type === 'FOUND') return 'Encontrado'
   if (type === 'ADOPTION') return 'En adopción'
-  return 'Encontrado o avistado'
+  return type
 }
 
 export function speciesLabel(species: Species | 'UNKNOWN'): string {

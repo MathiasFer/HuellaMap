@@ -1,6 +1,6 @@
-# ADR 0008: n8n Automation Integration (Preparation Only)
+# ADR 0008: n8n Automation Integration
 
-- Status: Accepted (documentation only - no infrastructure is created)
+- Status: Accepted (integration implemented; QA/Production deployment deferred)
 - Date: 2026-11-30
 - Ticket: HM-22
 - Related: ADR 0005 (compute tier), ADR 0006 (persistent data),
@@ -68,14 +68,13 @@ Placement constraints:
    data instance itself (localhost), which is sufficient for configuration via
    SSH tunnel and for testing.
 
-7. **Integration style: fire-and-forget webhooks with bounded retries.**
-   Application services call n8n webhooks as fire-and-forget operations:
-   - callers do not block on workflow completion;
-   - retries are bounded (small fixed count with backoff) and every execution
-     carries an idempotency key so a duplicate delivery does not duplicate the
-     effect;
-   - failures are logged and surfaced as metrics/alerts, not as user-facing
-     request failures.
+7. **Integration style: durable outbox and Kafka delivery.** Report mutations
+   write events to PostgreSQL's outbox in the same transaction. With
+   `N8N_ENABLED=false` (the default), the publisher and consumer are both
+   stopped, leaving new events durable in the outbox. When explicitly enabled,
+   the publisher drains the outbox to Kafka and the consumer retries the
+   internal HTTPS webhook until success. Each delivery carries an idempotency
+   key; `processed_event` is updated only after the webhook succeeds.
 
 8. **Never inside the deploy critical path.** CI/CD workflows (HM-22) do not
    call n8n; automation is an asynchronous consumer of events, so an n8n outage
@@ -83,12 +82,14 @@ Placement constraints:
 
 ## Consequences
 
-- HM-22 delivers this document only: no container, no port, no database, no
-  security-group change, no new secret is created.
-- Follow-up implementation must: pin the n8n digest, create the SecureString,
-  add the `5678` SG rule for the operator CIDR (or restrict to a bastion/SSH
-  tunnel), decide SQLite-vs-PostgreSQL, and document the webhook contract
-  (paths, idempotency key header, retry policy).
+- The local Compose configuration exposes n8n only through the explicit
+  `automation` profile on loopback and requires a configured encryption key.
+  The QA provisioning script does not create n8n secrets or enable the event
+  consumer; QA/Production deployment and network access remain deferred.
+- Before enabling n8n outside local development, pin the production image by
+  digest, provision the SecureString, establish a private HTTPS endpoint,
+  verify the instance-role permissions and memory headroom, and define the
+  encrypted credential backup/rotation procedure.
 - Sizing headroom (~1.8 GiB after n8n) remains available, but adding more
   stateful services to the data instance requires re-checking this budget.
 - Because n8n holds workflow credentials, its encryption key rotation and

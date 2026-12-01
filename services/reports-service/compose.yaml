@@ -75,7 +75,6 @@ services:
       REPORTS_S3_BUCKET: ${REPORTS_S3_BUCKET:-huellamap-reports-local}
     command:
       - |
-      - |
         set -eu
         ready=false
         for attempt in $$(seq 1 30); do
@@ -88,9 +87,19 @@ services:
         fi
 
   n8n:
+    profiles: ["automation"]
     image: n8nio/n8n:1.88.0
+    command:
+      - sh
+      - -c
+      - |
+        if [ -z "$$N8N_ENCRYPTION_KEY" ]; then
+          echo "N8N_ENCRYPTION_KEY must be configured before starting the automation profile." >&2
+          exit 1
+        fi
+        exec n8n start
     environment:
-      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-local-n8n-encryption-key-change-me}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-}
       N8N_HOST: localhost
       N8N_PORT: 5678
       N8N_PROTOCOL: http
@@ -104,6 +113,7 @@ services:
       - "127.0.0.1:5679:5678"
     volumes:
       - n8n-data:/home/node/.n8n
+    mem_limit: 768m
     restart: unless-stopped
 
   reports-service:
@@ -127,11 +137,12 @@ services:
       OIDC_ISSUER_URI: http://localhost:8180/auth/realms/huellamap
       OIDC_JWKS_URI: http://keycloak:8080/auth/realms/huellamap/protocol/openid-connect/certs
       OIDC_AUDIENCE: reports-service
+      N8N_ENABLED: ${N8N_ENABLED:-false}
+      N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-}
+      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
       GROQ_ENABLED: ${GROQ_ENABLED:-false}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
-      N8N_WEBHOOK_URL: http://n8n:5678/webhook/huellamap-report
-      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-local-webhook-secret-only}
       JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60 -XX:InitialRAMPercentage=25
     ports:
       - "127.0.0.1:8082:8080"

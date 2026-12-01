@@ -50,6 +50,6 @@ The version-controlled realm JSON defines the client for new realm imports. QA a
 
 The same import limitation applies to an existing local Keycloak data volume. If local Keycloak shows “Client not found” after changing the realm JSON, update `huellamap-web` in that local realm or use a clean disposable realm; restarting the existing volume does not re-import client changes.
 
-The backend currently defines `LOST`, `FOUND`, and `ADOPTION`, but no distinct `SIGHTED` enum. The UI presents `FOUND` as “Encontrado o avistado”; descriptions can distinguish a sighting. A separately stored sighting type requires a backend contract change.
+Reports Service supports `LOST`, `SIGHTED`, `FOUND`, and `ADOPTION` as distinct API values. The UI presents them as “Perdido”, “Avistado”, “Encontrado”, and “En adopción”.
 
 The frontend is emitted as static `dist/` content. Existing CI packages it and the existing QA release flow promotes it; the Nginx SPA fallback and `/api` proxy are reused.

@@ -2,6 +2,7 @@ package org.huellamap.reports;
 
 import org.huellamap.reports.infrastructure.ObjectStorage;
 import org.huellamap.reports.application.AnalysisRateLimiter;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +24,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -37,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Testcontainers
 @SpringBootTest(properties = {
         "huellamap.events.enabled=false",
-        "huellamap.events.outbox-enabled=false",
+        "N8N_ENABLED=false",
         "spring.kafka.listener.auto-startup=false",
         "spring.kafka.admin.auto-create=false"
 })
@@ -66,6 +68,9 @@ class ReportsServiceIntegrationTest {
 
     @Autowired
     AnalysisRateLimiter rateLimiter;
+
+    @Autowired
+    JdbcTemplate jdbc;
 
     @MockitoBean
     ObjectStorage storage;
@@ -159,6 +164,34 @@ class ReportsServiceIntegrationTest {
                 .andExpect(jsonPath("$.longitude").doesNotExist())
                 .andExpect(jsonPath("$.locationAccuracyMeters").doesNotExist())
                 .andExpect(jsonPath("$.locality").value("Quito"));
+    }
+
+    @Test
+    void createsSightedReportWithThePersistedSightedType() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String report = "{\"type\":\"SIGHTED\",\"species\":\"DOG\",\"sex\":\"UNKNOWN\","
+                + "\"size\":\"Medium\",\"ageRange\":\"Adult\",\"colors\":[\"brown\"],"
+                + "\"description\":\"A dog was seen near the park\","
+                + "\"validUntil\":\"" + Instant.now().plusSeconds(86_400) + "\"}";
+
+        mockMvc.perform(multipart("/api/reports")
+                        .file(jsonPart(report))
+                        .with(jwt().jwt(token -> token.subject(owner.toString()))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.type").value("SIGHTED"));
+    }
+
+    @Test
+    void retainsEventsInTheDatabaseOutboxWhileN8nIsDisabled() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String reportId = createReport(owner, false);
+
+        Integer pendingEvents = jdbc.queryForObject(
+                "SELECT count(*) FROM outbox_event WHERE aggregate_id = ? AND published_at IS NULL",
+                Integer.class,
+                UUID.fromString(reportId));
+
+        assertTrue(pendingEvents != null && pendingEvents > 0);
     }
 
     @Test

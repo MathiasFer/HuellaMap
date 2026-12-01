@@ -53,6 +53,26 @@ make_manifest() {
   ]
 }
 JSON
+  if [[ "$validated" == "true" ]]; then
+    python3 - "$path" "$source_commit" "$release_id" <<'PY'
+import json
+import sys
+
+path, source_commit, release_id = sys.argv[1:]
+manifest = json.load(open(path, encoding="utf-8"))
+manifest["validated_at"] = manifest["created_at"]
+manifest["quality_gates"] = {
+    "unit": "passed",
+    "functional": "passed",
+    "load": "passed",
+    "e2e": "passed",
+    "source_commit": source_commit,
+    "release_id": release_id,
+    "workflow_run_id": "123456",
+}
+json.dump(manifest, open(path, "w", encoding="utf-8"))
+PY
+  fi
 }
 
 # --- manifest_validate --------------------------------------------------------
@@ -125,11 +145,34 @@ elif expr == "bad-bucket":
     manifest["frontend"]["bucket"] = "Bad_Bucket"
 elif expr == "not-object":
     manifest["frontend"] = "not-an-object"
+elif expr == "remove-quality-gates":
+    manifest.pop("quality_gates", None)
+elif expr == "failed-unit":
+    manifest["quality_gates"]["unit"] = "failed"
+elif expr == "wrong-gate-commit":
+    manifest["quality_gates"]["source_commit"] = "f" * 40
+elif expr == "wrong-gate-release":
+    manifest["quality_gates"]["release_id"] = "another-release"
+elif expr == "bad-run-id":
+    manifest["quality_gates"]["workflow_run_id"] = "not-a-run-id"
 else:
     raise SystemExit(f"unknown mutation: {expr}")
 json.dump(manifest, open(dst, "w", encoding="utf-8"))
 PY
 }
+
+mutate_manifest "$tmp/ok.json" "$tmp/gates-missing.json" "remove-quality-gates"
+mutate_manifest "$tmp/ok.json" "$tmp/gates-failed-unit.json" "failed-unit"
+mutate_manifest "$tmp/ok.json" "$tmp/gates-wrong-commit.json" "wrong-gate-commit"
+mutate_manifest "$tmp/ok.json" "$tmp/gates-wrong-release.json" "wrong-gate-release"
+mutate_manifest "$tmp/ok.json" "$tmp/gates-bad-run-id.json" "bad-run-id"
+for invalid_gates in "$tmp"/gates-*.json; do
+  if manifest_validate "$invalid_gates" qa >/dev/null 2>&1; then
+    fail "invalid or incomplete quality evidence must fail validation ($invalid_gates)"
+  else
+    pass "invalid or incomplete quality evidence fails validation ($(basename "$invalid_gates"))"
+  fi
+done
 
 mutate_manifest "$tmp/ok.json" "$tmp/frontend-ok.json" "add-frontend"
 mutate_manifest "$tmp/frontend-ok.json" "$tmp/frontend-bad-sha.json" "bad-sha"

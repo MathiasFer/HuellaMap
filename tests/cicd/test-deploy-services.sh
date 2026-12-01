@@ -65,6 +65,15 @@ write_manifest() {
   "created_at": "2026-11-30T10:00:00Z",
   "validated": true,
   "validated_at": "2026-11-30T10:05:00Z",
+  "quality_gates": {
+    "unit": "passed",
+    "functional": "passed",
+    "load": "passed",
+    "e2e": "passed",
+    "source_commit": "$commit",
+    "release_id": "qa-test-1",
+    "workflow_run_id": "123456"
+  },
   "services": [
     {
       "name": "$service_name",
@@ -90,6 +99,15 @@ write_multi_manifest() {
   "created_at": "2026-11-30T10:00:00Z",
   "validated": true,
   "validated_at": "2026-11-30T10:05:00Z",
+  "quality_gates": {
+    "unit": "passed",
+    "functional": "passed",
+    "load": "passed",
+    "e2e": "passed",
+    "source_commit": "$commit",
+    "release_id": "qa-test-multi",
+    "workflow_run_id": "123456"
+  },
   "services": [
     {
       "name": "identity-service",
@@ -121,6 +139,15 @@ write_frontend_manifest() {
   "created_at": "2026-11-30T10:00:00Z",
   "validated": true,
   "validated_at": "2026-11-30T10:05:00Z",
+  "quality_gates": {
+    "unit": "passed",
+    "functional": "passed",
+    "load": "passed",
+    "e2e": "passed",
+    "source_commit": "$commit",
+    "release_id": "qa-test-frontend",
+    "workflow_run_id": "123456"
+  },
   "services": [
     {
       "name": "identity-service",

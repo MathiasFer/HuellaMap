@@ -1,7 +1,7 @@
 # HuellaMap Reports Service
 
-Reports Service is a Java 21 / Spring Boot 3.5 service that stores user-owned lost, found, and
-adoption reports in the existing PostgreSQL/PostGIS data service. It reuses the HuellaMap Keycloak
+Reports Service is a Java 21 / Spring Boot 3.5 service that stores user-owned lost, sighted, found,
+and adoption reports in the existing PostgreSQL/PostGIS data service. It reuses the HuellaMap Keycloak
 realm and the `reports-service` JWT audience; it does not create an Identity API or database server.
 
 ## Runtime and persistence
@@ -37,11 +37,11 @@ Keycloak realm role claim, never from request data.
 | `GET /api/reports/{id}/images/{imageId}` | Owner or `ADMIN` | Streams the private image with `nosniff` and `no-store` headers. |
 | `POST /api/reports/analyze-image` | Authenticated | Returns non-binding image suggestions; user confirmation is required to publish them. |
 
-Supported controlled values are `type`: `LOST`, `FOUND`, `ADOPTION`; `species`: `DOG`, `CAT`,
-`OTHER`; `sex`: `MALE`, `FEMALE`, `UNKNOWN`; and close reason: `REUNITED`, `ADOPTED`, `EXPIRED`,
-`REMOVED`. Reports require size, age range, colors, factual description, coordinates, accuracy,
-and future expiration. Contact information, ownership, status, organization, image object keys,
-and privileged roles cannot be assigned by clients.
+Supported controlled values are `type`: `LOST`, `SIGHTED`, `FOUND`, `ADOPTION`; `species`: `DOG`,
+`CAT`, `OTHER`; `sex`: `MALE`, `FEMALE`, `UNKNOWN`; and close reason: `REUNITED`, `ADOPTED`,
+`EXPIRED`, `REMOVED`. Reports require size, age range, colors, factual description, coordinates,
+accuracy, and future expiration. Contact information, ownership, status, organization, image
+object keys, and privileged roles cannot be assigned by clients.
 
 ## Authentication
 
@@ -72,19 +72,22 @@ Manual report creation never depends on Groq.
 
 `ReportCreated`, `ReportUpdated`, and `ReportClosed` events are written to `outbox_event` in the
 same transaction as the report mutation. The publisher claims events with a database lease and
-retries failures without blocking the user request. Kafka consumer retries the same event until the
-internal HTTPS webhook succeeds, then records its event ID in `processed_event`. It sends the
-event ID in `Idempotency-Key` and the shared secret in `X-HuellaMap-Webhook-Secret`; neither is
-logged. The n8n installation must store/deduplicate that idempotency key before adding any
-non-idempotent downstream effects.
+retries failures without blocking the user request. The event publisher and n8n consumer are disabled by default (`N8N_ENABLED=false`), so new events
+remain durable and unpublished in PostgreSQL's outbox instead of accumulating against Kafka's
+finite retention. When deliberately enabled, the publisher drains the outbox and the consumer
+retries delivery until the internal HTTPS webhook succeeds, then records the event ID. Existing
+Kafka records are not marked in `processed_event` until n8n handles them. The webhook receives the
+event ID in `Idempotency-Key` and the shared secret in
+`X-HuellaMap-Webhook-Secret`; neither is logged. The n8n installation must store/deduplicate that
+idempotency key before adding any non-idempotent downstream effects.
 
 [`n8n/huellamap-report-webhook.json`](./n8n/huellamap-report-webhook.json) is a versioned,
 inactive workflow with a Header Auth webhook and a 202 acknowledgement. Before activation, import
 it in the private n8n instance, create an n8n Header Auth credential with the exact header name,
 bind it to the webhook node, and provide the matching secret from
-`/huellamap/<environment>/app/secrets/n8n`. The n8n editor and webhook must be private; production
-`N8N_WEBHOOK_URL` must use HTTPS. The initial workflow only acknowledges events; downstream
-notifications and business actions remain for the integration ticket.
+The n8n editor and webhook must be private; any non-loopback `N8N_WEBHOOK_URL` must use HTTPS.
+QA and Production deployment remain deferred; no n8n SSM secret bundle or security-group rule is
+created by the Reports provisioning script.
 
 ## Local environment
 
@@ -100,10 +103,10 @@ docker compose --env-file services/reports-service/.env -f services/reports-serv
 Invoke-RestMethod http://127.0.0.1:8082/actuator/health
 ```
 
-The local stack provides PostGIS, Keycloak with the checked-in HuellaMap realm, single-node Kafka,
-a local-only S3-compatible Moto service, and n8n bound to `127.0.0.1:5679`. The Moto service is
-for development/testing only; QA and PROD use private AWS S3 buckets. Configure the local n8n
-Header Auth credential from `.env` before activating the imported workflow. To stop the stack without
+The default local stack provides PostGIS, Keycloak with the checked-in HuellaMap realm, single-node
+Kafka, and a local-only S3-compatible Moto service. n8n is not started unless the `automation`
+profile is explicitly selected; a non-empty local `N8N_ENCRYPTION_KEY` is required. The Moto service
+is for development/testing only; QA and PROD use private AWS S3 buckets. To stop the stack without
 deleting data, use the same Compose command with `down`; add `--volumes` only when intentionally
 removing disposable local state.
 
@@ -118,38 +121,38 @@ docker compose --env-file services/reports-service/.env.example -f services/repo
 ```
 
 The integration test requires Docker and uses an isolated PostGIS Testcontainer with disposable
-data. The GitHub Actions Java job runs `mvn verify`; the service image job validates its Dockerfile.
-Full Load and full-system E2E tests remain mandatory before production promotion and are deferred
-to the integration ticket. This service implementation alone is not production-readiness evidence.
+data. The GitHub Actions Java job runs `mvn verify`; the QA deployment workflow additionally requires
+Unit/Functional tests before deployment, then runs the 20-VU/60-second Load gate and authenticated
+PKCE/API E2E gate after deployment. The E2E gate first verifies direct ALB origin TLS and fails
+before loading test-user credentials if origin TLS is missing or invalid. Production promotion
+requires the exact QA release manifest and a successful matching QA workflow run.
 
 ## QA preparation and required permissions
 
 The existing database secret is `/huellamap/qa/data/postgres/reports-password`. The provisioning
-script reads and reuses it; it never creates or overwrites that database credential. When the
-private n8n endpoint and the correct QA data-host address are approved, the owner can prepare the
-S3 bucket and new SecureStrings with:
+script reads and reuses it; it never creates or overwrites that database credential. The owner can
+prepare the QA S3 bucket and Reports Service SecureString with:
 
 ```powershell
 .\scripts\provision-reports-service.ps1 `
   -Environment qa `
   -AwsProfile huellamap-qa `
   -DataHost 10.10.10.10 `
-  -IssuerUri https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap `
-  -N8nWebhookUrl https://n8n-qa.internal.example/webhook/huellamap-report
+  -IssuerUri https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap
 ```
 
-Replace the example private hostname with the actual approved QA n8n endpoint before running.
 If `GROQ_API_KEY` is present in the local PowerShell process environment, the provisioning script
-uses it without printing it; otherwise it prompts securely. Leave it unset to keep analysis disabled.
-The script enforces AWS account `485209667102`, creates a private SSE-S3 bucket with public access
-blocked and TLS-only bucket policy, and refuses to overwrite either new parameter:
+uses it without printing it; otherwise it reuses the existing bundle key or prompts securely. With
+a key, it confirms that the selected model is available to that account before writing the bundle.
+Groq documents `qwen/qwen3.8-27b` as accepting text+image inputs and JSON mode. The script enforces
+AWS account `485209667102`, creates a private SSE-S3 bucket with public access blocked and TLS-only
+bucket policy, and safely refreshes the app bundle only if its Reports DB password matches the
+existing data SecureString:
 
-- `/huellamap/qa/app/secrets/reports-service` — app DB/Kafka/OIDC/S3/Groq/webhook runtime settings.
-- `/huellamap/qa/app/secrets/n8n` — n8n encryption key and webhook authentication secret.
+- `/huellamap/qa/app/secrets/reports-service` — app DB/Kafka/OIDC/S3/Groq runtime settings.
 
-It does not run Terraform, attach IAM policies, deploy n8n, or deploy this service. Before deployment,
-the Reports EC2 role must be granted S3 `GetObject`, `PutObject`, and `DeleteObject` on only the
-environment bucket, and `ssm:GetParameter`/KMS decrypt for the two exact environment parameter
-paths. The n8n runtime role must be allowed to read only its own secret path. The current HM-21
-Terraform role policy and network path to a private HTTPS n8n endpoint have not been verified or
-changed. QA provisioning/deployment requires owner authorization; this task performs no AWS calls.
+It does not run Terraform, attach IAM policies, deploy n8n, or deploy this service. The Reports EC2
+role must have `ssm:GetParameter` and required SecureString decrypt access for the app bundle, and
+bucket-scoped `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` for report images. Terraform only
+reuses the existing `LabInstanceProfile`; it does not define those IAM policies. QA
+provisioning/deployment requires owner authorization; this task performs no AWS mutations.
