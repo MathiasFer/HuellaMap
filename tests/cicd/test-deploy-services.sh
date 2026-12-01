@@ -373,6 +373,25 @@ expect_success "deploy --render-only accepts a Base64 manifest" \
   "$DEPLOY" --environment qa --manifest-b64 "$b64_manifest" \
   --project-dir "$render_b64" --render-only --registry test.invalid
 
+gzip_b64_manifest="$(gzip -c "$tmp/valid-qa.json" | base64 -w0)"
+expect_failure "deploy rejects a gzip-compressed Base64 manifest" \
+  "$DEPLOY" --environment qa --manifest-b64 "$gzip_b64_manifest" \
+  --project-dir "$tmp/render-gzip" --render-only --registry test.invalid
+if grep -q 'UnicodeDecodeError' "$tmp/last-output.log"; then
+  pass "gzip-compressed manifest reproduces the UTF-8 decode failure"
+else
+  fail "gzip-compressed manifest reproduces the UTF-8 decode failure"
+  cat "$tmp/last-output.log"
+fi
+
+workflow_manifest_payloads="$(grep -Fc 'payload_manifest="$(base64 -w0 dist/release.json)"' \
+  "$REPO_ROOT/.github/workflows/reusable-deploy.yml" || true)"
+if [[ "$workflow_manifest_payloads" -eq 2 ]]; then
+  pass "deploy and verification workflows send plain Base64 manifests over SSM"
+else
+  fail "deploy and verification workflows send plain Base64 manifests over SSM"
+fi
+
 expect_failure "deploy --render-only rejects services outside the catalog" \
   "$DEPLOY" --environment qa --manifest-file "$tmp/ghost.json" \
   --project-dir "$tmp/render-ghost" --render-only --registry test.invalid
