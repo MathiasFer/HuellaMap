@@ -190,15 +190,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
+          cache: maven
 
       - name: Build and test
         if: needs.detect-changes.outputs.has_java == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          # Monorepo builds run from the repository root once services exist.
-          if [[ -x ./gradlew ]]; then
+          if [[ -f services/reports-service/pom.xml ]]; then
+            mvn -B -f services/reports-service/pom.xml verify
+          elif [[ -x ./gradlew ]]; then
             ./gradlew build --no-daemon
           elif [[ -f ./gradlew ]]; then
             bash ./gradlew build --no-daemon
@@ -306,7 +307,7 @@ jobs:
       - name: Report
         shell: bash
         run: |
-          echo "::notice::No frontend package.json with a lockfile found; frontend build is not applicable yet. This is NOT a pass: mandatory quality gates (Unit, Functional, Load, E2E) are unmet; production readiness is NOT achieved." >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::No frontend package.json with a lockfile found; frontend build is not applicable. Full-system Load and E2E quality gates remain incomplete; production readiness is NOT achieved." >> "$GITHUB_STEP_SUMMARY"
 
   quality-gates-status:
     name: Mandatory quality gates status
@@ -316,20 +317,20 @@ jobs:
         shell: bash
         run: |
           {
-            echo "## Mandatory quality gates (HM-22)"
+            echo "## Mandatory quality gates"
             echo ""
             echo "Production promotion requires ALL FOUR gates to succeed in CI/CD:"
             echo ""
-            echo "1. Unit tests"
-            echo "2. Functional tests"
-            echo "3. Load tests"
-            echo "4. E2E tests"
+            echo "1. Unit tests - Reports Service unit coverage is executed by the Java build."
+            echo "2. Functional tests - Reports Service API/PostGIS and Identity Keycloak tests run in CI."
+            echo "3. Load tests - deferred to the integration ticket."
+            echo "4. E2E tests - deferred to the integration ticket."
             echo ""
-            echo "**Current status: NOT IMPLEMENTED** - the tests arrive with the"
-            echo "subsequent microservice and integration tickets."
+            echo "**Current status: PARTIAL** - unit and service functional tests exist, but"
+            echo "Load and full-system E2E gates remain mandatory and are not implemented."
             echo ""
             echo "Missing mandatory tests must NEVER be treated as successful production"
             echo "readiness: \"not applicable\" notices are not passes. Until every gate"
             echo "exists and passes, production readiness is NOT achieved."
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice::Mandatory quality gates (Unit, Functional, Load, E2E) are not implemented yet; production readiness is NOT achieved. Missing tests never count as passing."
+          echo "::notice::Load and full-system E2E gates are not implemented yet; production readiness is NOT achieved. Missing tests never count as passing."

@@ -1,0 +1,62 @@
+{
+  "name": "HuellaMap report event webhook",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "huellamap-report",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "1508f151-702d-4c87-8c8f-a91164e1c59a",
+      "name": "Authenticated report event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        260,
+        300
+      ],
+      "webhookId": "huellamap-report"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { accepted: true, eventId: $json.body.eventId } }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "276d52f3-900b-4d70-8239-7946712f6041",
+      "name": "Acknowledge idempotent event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        520,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Authenticated report event": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge idempotent event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "aa9dc93e-0929-445e-9f75-282209ece19c",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

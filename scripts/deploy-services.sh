@@ -224,6 +224,8 @@ render_compose_file() {
       echo "      - \"127.0.0.1:${svc_loop[$i]}:${svc_container[$i]}\""
       if [[ "$service" == "identity-service" ]]; then
         echo "    mem_limit: 1024m"
+      elif [[ "$service" == "reports-service" ]]; then
+        echo "    mem_limit: 768m"
       fi
       echo "    logging:"
       echo "      driver: json-file"

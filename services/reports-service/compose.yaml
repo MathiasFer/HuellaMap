@@ -1,0 +1,160 @@
+name: huellamap-reports-local
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: reports
+      POSTGRES_USER: reports
+      POSTGRES_PASSWORD: ${REPORTS_DB_PASSWORD:-reports-local-only}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - reports-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reports -d reports"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: http://localhost:8180/auth
+      KC_HOSTNAME_STRICT: "false"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-local-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:-local-admin-only}
+    ports:
+      - "127.0.0.1:8180:8080"
+    volumes:
+      - ../identity-service/realm/huellamap-realm.json:/opt/keycloak/data/import/huellamap-realm.json:ro
+      - keycloak-data:/opt/keycloak/data
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_RETENTION_BYTES: 1073741824
+      KAFKA_LOG_RETENTION_HOURS: 168
+    ports:
+      - "127.0.0.1:9094:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    restart: unless-stopped
+
+  s3mock:
+    image: motoserver/moto:5.0.28
+    command: ["-H", "0.0.0.0", "-p", "5000"]
+    ports:
+      - "127.0.0.1:5000:5000"
+    restart: unless-stopped
+
+  s3-init:
+    image: amazon/aws-cli:2.27.49
+    entrypoint: ["/bin/sh", "-c"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-reports-local}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-reports-local-secret}
+      AWS_DEFAULT_REGION: us-east-1
+      REPORTS_S3_BUCKET: ${REPORTS_S3_BUCKET:-huellamap-reports-local}
+    command:
+      - |
+      - |
+        set -eu
+        ready=false
+        for attempt in $$(seq 1 30); do
+          if aws --endpoint-url http://s3mock:5000 s3api list-buckets >/dev/null 2>&1; then ready=true; break; fi
+          sleep 2
+        done
+        if [ "$$ready" != true ]; then echo "S3 mock did not become ready." >&2; exit 1; fi
+        if ! aws --endpoint-url http://s3mock:5000 s3api head-bucket --bucket "$$REPORTS_S3_BUCKET" >/dev/null 2>&1; then
+          aws --endpoint-url http://s3mock:5000 s3api create-bucket --bucket "$$REPORTS_S3_BUCKET"
+        fi
+
+  n8n:
+    image: n8nio/n8n:1.88.0
+    environment:
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-local-n8n-encryption-key-change-me}
+      N8N_HOST: localhost
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      N8N_EDITOR_BASE_URL: http://127.0.0.1:5679/
+      WEBHOOK_URL: http://127.0.0.1:5679/
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+    ports:
+      - "127.0.0.1:5679:5678"
+    volumes:
+      - n8n-data:/home/node/.n8n
+    restart: unless-stopped
+
+  reports-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      PORT: 8080
+      REPORTS_DB_URL: jdbc:postgresql://postgres:5432/reports
+      REPORTS_DB_USER: reports
+      REPORTS_DB_PASSWORD: ${REPORTS_DB_PASSWORD:-reports-local-only}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REPORTS_KAFKA_TOPIC: reports.events
+      REPORTS_KAFKA_RETENTION_MS: 604800000
+      REPORTS_KAFKA_RETENTION_BYTES: 1073741824
+      REPORTS_S3_BUCKET: ${REPORTS_S3_BUCKET:-huellamap-reports-local}
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-reports-local}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-reports-local-secret}
+      AWS_REGION: us-east-1
+      S3_ENDPOINT: http://s3mock:5000
+      OIDC_ISSUER_URI: http://localhost:8180/auth/realms/huellamap
+      OIDC_JWKS_URI: http://keycloak:8080/auth/realms/huellamap/protocol/openid-connect/certs
+      OIDC_AUDIENCE: reports-service
+      GROQ_ENABLED: ${GROQ_ENABLED:-false}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
+      N8N_WEBHOOK_URL: http://n8n:5678/webhook/huellamap-report
+      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-local-webhook-secret-only}
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60 -XX:InitialRAMPercentage=25
+    ports:
+      - "127.0.0.1:8082:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_started
+      keycloak:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 90s
+    mem_limit: 768m
+    restart: unless-stopped
+
+volumes:
+  reports-db-data:
+  keycloak-data:
+  kafka-data:
+  n8n-data:
