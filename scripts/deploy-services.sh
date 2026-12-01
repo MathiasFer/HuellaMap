@@ -222,6 +222,9 @@ render_compose_file() {
       fi
       echo "    ports:"
       echo "      - \"127.0.0.1:${svc_loop[$i]}:${svc_container[$i]}\""
+      if [[ "$service" == "identity-service" ]]; then
+        echo "    mem_limit: 1024m"
+      fi
       echo "    logging:"
       echo "      driver: json-file"
       echo "      options:"

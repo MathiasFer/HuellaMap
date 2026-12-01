@@ -133,6 +133,21 @@ jobs:
         shell: pwsh
         run: ./tests/cicd/test-credentials.ps1
 
+  identity-tests:
+    name: Identity configuration and Keycloak integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Run realm configuration tests
+        shell: bash
+        run: python3 tests/identity/test_realm_config.py
+
+      - name: Build and test Keycloak with PostgreSQL
+        shell: bash
+        run: bash tests/identity/run-integration.sh
+
   compose-validation:
     name: Compose validation
     runs-on: ubuntu-latest
