@@ -127,8 +127,8 @@ try {
     #    receives each secret on stdin and never in argv (stubbed aws/gh).
     $stubDir = Join-Path $tmp 'bin'
     New-Item -ItemType Directory -Path $stubDir -Force | Out-Null
-    $isWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
-    if ($isWindows) {
+    $runningOnWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+    if ($runningOnWindows) {
         $awsStub = Join-Path $stubDir 'aws.cmd'
         [System.IO.File]::WriteAllText(
             $awsStub,
@@ -206,7 +206,7 @@ exit 0
 
         $resolvedAws = Get-Command aws -ErrorAction SilentlyContinue
         $resolvedGh = Get-Command gh -ErrorAction SilentlyContinue
-        $pathComparison = if ($isWindows) {
+        $pathComparison = if ($runningOnWindows) {
             [System.StringComparison]::OrdinalIgnoreCase
         }
         else {
