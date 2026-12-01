@@ -260,6 +260,12 @@ else
   fail "identity-service binds the loopback-only host port 8081"
 fi
 
+if grep -qE '^    mem_limit: 1024m$' "$compose_file" 2>/dev/null; then
+  pass "identity-service Compose limit is 1 GiB"
+else
+  fail "identity-service Compose limit is 1 GiB"
+fi
+
 if grep -qE '^\s*-\s*"?8080:"?' "$compose_file" 2>/dev/null; then
   fail "no service binds a bare (non-loopback) host port"
 else

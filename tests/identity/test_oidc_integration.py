@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+"""Real Keycloak Authorization Code + PKCE integration test; uses Python stdlib only."""
+
+import argparse
+import base64
+import http.cookiejar
+import json
+import os
+import queue
+import secrets
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+
+CLIENT_ID = "huellamap-desktop"
+REDIRECT_URI = "http://127.0.0.1:49152/oauth/callback"
+CALLBACK_RESULT = queue.Queue()
+
+
+class FormParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.forms = []
+        self.links = []
+        self.text = []
+        self._form = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "form":
+            self._form = {"action": attrs.get("action", ""), "inputs": {}}
+            self.forms.append(self._form)
+        elif tag == "input" and self._form is not None:
+            name = attrs.get("name")
+            if name:
+                self._form["inputs"][name] = attrs.get("value", "")
+        elif tag == "a" and attrs.get("href"):
+            self.links.append(attrs["href"])
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self._form = None
+
+    def handle_data(self, data):
+        self.text.append(data)
+
+
+class CallbackHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        CALLBACK_RESULT.put(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"Authentication callback received. You may close this window.")
+
+    def log_message(self, _format, *_args):
+        return
+
+
+class LoopbackCookieJar(http.cookiejar.CookieJar):
+    def set_cookie(self, cookie):
+        if cookie.secure and cookie.domain.lstrip(".") in {"127.0.0.1", "localhost"}:
+            # Local HTTP integration uses loopback only; production cookies remain untouched.
+            cookie.secure = False
+        super().set_cookie(cookie)
+
+
+class ForwardedHeaderHandler(urllib.request.BaseHandler):
+    def http_request(self, request):
+        request.add_header("X-Forwarded-Proto", "http")
+        request.add_header("X-Forwarded-Host", "127.0.0.1:8080")
+        request.add_header("X-Forwarded-Port", "8080")
+        return request
+
+    https_request = http_request
+
+
+def decode_part(value):
+    value += "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(value.encode("ascii"))
+
+
+def der_length(length):
+    if length < 128:
+        return bytes([length])
+    encoded = length.to_bytes((length.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(encoded)]) + encoded
+
+
+def der(tag, value):
+    return bytes([tag]) + der_length(len(value)) + value
+
+
+def der_integer(value):
+    value = value.lstrip(b"\x00") or b"\x00"
+    if value[0] & 0x80:
+        value = b"\x00" + value
+    return der(0x02, value)
+
+
+def rsa_jwk_pem(jwk):
+    modulus = decode_part(jwk["n"])
+    exponent = decode_part(jwk["e"])
+    rsa_key = der(0x30, der_integer(modulus) + der_integer(exponent))
+    rsa_oid = bytes.fromhex("06092a864886f70d010101")
+    algorithm = der(0x30, rsa_oid + der(0x05, b""))
+    subject_public_key_info = der(0x30, algorithm + der(0x03, b"\x00" + rsa_key))
+    encoded = base64.b64encode(subject_public_key_info).decode("ascii")
+    lines = "\n".join(encoded[i : i + 64] for i in range(0, len(encoded), 64))
+    return f"-----BEGIN PUBLIC KEY-----\n{lines}\n-----END PUBLIC KEY-----\n"
+
+
+def assert_token(token, discovery, expected_audience, expected_nonce=None):
+    parts = token.split(".")
+    assert len(parts) == 3, "Keycloak returned a malformed JWT."
+    header = json.loads(decode_part(parts[0]))
+    claims = json.loads(decode_part(parts[1]))
+    assert header.get("alg") == "RS256", "Unexpected JWT signing algorithm."
+    assert claims.get("iss") == discovery["issuer"], "JWT issuer mismatch."
+    assert int(claims.get("exp", 0)) > int(time.time()), "JWT is expired."
+    audience = claims.get("aud", [])
+    if isinstance(audience, str):
+        audience = [audience]
+    assert expected_audience in audience, f"JWT is missing audience {expected_audience}."
+
+    jwks = json.loads(open_url(discovery["jwks_uri"]).read().decode("utf-8"))
+    key = next((candidate for candidate in jwks["keys"] if candidate.get("kid") == header.get("kid")), None)
+    assert key is not None and key.get("kty") == "RSA", "Signing key was not found in the realm JWKS."
+
+    with __import__("tempfile").TemporaryDirectory(prefix="huellamap-jwt-") as temp_dir:
+        temp = Path(temp_dir)
+        public_key = temp / "public.pem"
+        signed_data = temp / "signed-data"
+        signature = temp / "signature.bin"
+        public_key.write_text(rsa_jwk_pem(key), encoding="ascii")
+        signed_data.write_bytes(f"{parts[0]}.{parts[1]}".encode("ascii"))
+        signature.write_bytes(decode_part(parts[2]))
+        result = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-verify", str(public_key), "-signature", str(signature), str(signed_data)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, "JWT signature validation failed."
+
+    if expected_nonce is not None:
+        assert claims.get("nonce") == expected_nonce, "ID token nonce mismatch."
+    return claims
+
+
+def open_url(url, data=None, headers=None):
+    request = urllib.request.Request(url, data=data, headers=headers or {})
+    opener = urllib.request.build_opener(ForwardedHeaderHandler())
+    return opener.open(request, timeout=20)
+
+
+def make_opener():
+    return urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(LoopbackCookieJar()),
+        ForwardedHeaderHandler(),
+    )
+
+
+def fetch_page(opener, url):
+    try:
+        with opener.open(url, timeout=30) as response:
+            return response.geturl(), response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as error:
+        body = error.read().decode("utf-8", errors="replace")
+        page = FormParser()
+        page.feed(body)
+        details = " ".join(" ".join(page.text).split())
+        raise AssertionError(
+            f"Keycloak returned HTTP {error.code} at {urllib.parse.urlsplit(error.url).path}: "
+            f"{details[:300]}"
+        ) from error
+
+
+def get_form(page_url, html, required_fields):
+    parser = FormParser()
+    parser.feed(html)
+    for form in parser.forms:
+        if set(required_fields).issubset(form["inputs"]):
+            return urllib.parse.urljoin(page_url, form["action"]), form["inputs"]
+    raise AssertionError("Keycloak page did not contain the expected authentication form.")
+
+
+def authorization_url(issuer, challenge, state, nonce):
+    return issuer.rstrip("/") + "/protocol/openid-connect/auth?" + urllib.parse.urlencode(
+        {
+            "client_id": CLIENT_ID,
+            "redirect_uri": REDIRECT_URI,
+            "response_type": "code",
+            "scope": "openid profile email",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": state,
+            "nonce": nonce,
+        }
+    )
+
+
+def submit_authorization(mode, discovery, issuer, username, password, state_file):
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(
+        __import__("hashlib").sha256(verifier.encode("ascii")).digest()
+    ).rstrip(b"=").decode("ascii")
+    state = secrets.token_urlsafe(24)
+    nonce = secrets.token_urlsafe(24)
+    opener = make_opener()
+    page_url, html = fetch_page(
+        opener,
+        authorization_url(issuer, challenge, state, nonce),
+    )
+    page = FormParser()
+    page.feed(html)
+
+    if mode == "register":
+        registration_url = next(
+            (urllib.parse.urljoin(page_url, link) for link in page.links if "/login-actions/registration" in link),
+            None,
+        )
+        if not registration_url:
+            page_text = " ".join(" ".join(page.text).split())
+            callback_details = ""
+            try:
+                callback = CALLBACK_RESULT.get_nowait()
+                callback_details = (
+                    " OAuth callback error: "
+                    + callback.get("error", ["unknown"])[0]
+                    + " "
+                    + callback.get("error_description", [""])[0]
+                )
+            except queue.Empty:
+                pass
+            raise AssertionError(
+                "Self-registration link is not available in the realm login screen. "
+                f"Final path: {urllib.parse.urlsplit(page_url).path}. "
+                f"Keycloak response: {page_text[:300]}.{callback_details}"
+            )
+        page_url, html = fetch_page(opener, registration_url)
+        form_url, fields = get_form(
+            page_url,
+            html,
+            {"username", "email", "firstName", "lastName", "password", "password-confirm"},
+        )
+        fields.update(
+            {
+                "username": username,
+                "email": f"{username}@example.invalid",
+                "firstName": "HuellaMap",
+                "lastName": "Integration",
+                "password": password,
+                "password-confirm": password,
+                "register": "Register",
+            }
+        )
+    else:
+        form_url, fields = get_form(page_url, html, {"username", "password"})
+        fields.update({"username": username, "password": password})
+
+    request = urllib.request.Request(
+        form_url,
+        data=urllib.parse.urlencode(fields).encode("utf-8"),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    with opener.open(request, timeout=30) as response:
+        response.read()
+
+    try:
+        callback = CALLBACK_RESULT.get(timeout=30)
+    except queue.Empty as error:
+        raise AssertionError("Keycloak did not complete authorization and redirect to the loopback callback.") from error
+    assert callback.get("state", [None])[0] == state, "OAuth state mismatch."
+    assert callback.get("code"), "Authorization code was not returned."
+
+    token_data = urllib.parse.urlencode(
+        {
+            "grant_type": "authorization_code",
+            "client_id": CLIENT_ID,
+            "code": callback["code"][0],
+            "redirect_uri": REDIRECT_URI,
+            "code_verifier": verifier,
+        }
+    ).encode("utf-8")
+    with open_url(
+        discovery["token_endpoint"],
+        data=token_data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    ) as response:
+        tokens = json.loads(response.read().decode("utf-8"))
+    access_claims = assert_token(tokens["access_token"], discovery, "reports-service")
+    id_claims = assert_token(tokens["id_token"], discovery, CLIENT_ID, nonce)
+    assert access_claims.get("sub") == id_claims.get("sub"), (
+        "ID and access token subjects differ: "
+        f"access={access_claims.get('sub')!r}, id={id_claims.get('sub')!r}, "
+        f"access_claims={sorted(access_claims)}."
+    )
+    assert access_claims.get("sub"), "JWT subject is missing."
+    if mode == "register":
+        roles = access_claims.get("realm_access", {}).get("roles", [])
+        assert "USER" in roles, "Self-registered account did not receive USER."
+        assert "ADMIN" not in roles and "ORGANIZATION" not in roles, "Self-registration received a privileged role."
+        state_file.write_text(
+            json.dumps({"username": username, "subject": access_claims["sub"]}),
+            encoding="utf-8",
+        )
+    else:
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+        assert access_claims["sub"] == saved["subject"], "User subject changed across Keycloak restart."
+    return tokens, access_claims
+
+
+def reject_password_grant(discovery, username, password):
+    data = urllib.parse.urlencode(
+        {
+            "grant_type": "password",
+            "client_id": CLIENT_ID,
+            "username": username,
+            "password": password,
+        }
+    ).encode("utf-8")
+    try:
+        open_url(
+            discovery["token_endpoint"],
+            data=data,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+    except urllib.error.HTTPError as error:
+        assert error.code == 400, "Password grant was rejected with an unexpected error."
+        return
+    raise AssertionError("Resource Owner Password Credentials grant unexpectedly succeeded.")
+
+
+def reject_privileged_role_assignment(discovery, access_token, subject):
+    url = issuer_base(discovery) + f"/admin/realms/huellamap/users/{subject}/role-mappings/realm"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps([{"name": "ADMIN"}]).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        open_url(url, data=request.data, headers=request.headers)
+    except urllib.error.HTTPError as error:
+        assert error.code in (401, 403), "Unauthorized role assignment returned an unexpected HTTP error."
+        return
+    raise AssertionError("A public client user could assign the ADMIN role.")
+
+
+def issuer_base(discovery):
+    return discovery["issuer"].rsplit("/realms/", 1)[0]
+
+
+def refresh_tokens(discovery, refresh_token):
+    data = urllib.parse.urlencode(
+        {
+            "grant_type": "refresh_token",
+            "client_id": CLIENT_ID,
+            "refresh_token": refresh_token,
+        }
+    ).encode("utf-8")
+    with open_url(
+        discovery["token_endpoint"],
+        data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    ) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def logout_and_assert_refresh_revoked(discovery, refresh_token):
+    data = urllib.parse.urlencode(
+        {"client_id": CLIENT_ID, "refresh_token": refresh_token}
+    ).encode("utf-8")
+    with open_url(
+        discovery["end_session_endpoint"],
+        data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    ) as response:
+        assert response.status in (200, 204), "Keycloak logout failed."
+    try:
+        refresh_tokens(discovery, refresh_token)
+    except urllib.error.HTTPError as error:
+        assert error.code == 400, "Revoked refresh token returned an unexpected error."
+        return
+    raise AssertionError("Refresh token remained usable after logout.")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=("register", "persisted"), required=True)
+    parser.add_argument("--state-file", type=Path, required=True)
+    args = parser.parse_args()
+
+    issuer = os.environ.get(
+        "IDENTITY_ISSUER",
+        "http://127.0.0.1:8080/auth/realms/huellamap",
+    ).rstrip("/")
+    username = os.environ.get("IDENTITY_TEST_USERNAME", "")
+    password = os.environ.get("IDENTITY_TEST_PASSWORD", "")
+    assert username and password, "Disposable integration-test user credentials are not configured."
+
+    with open_url(issuer + "/.well-known/openid-configuration") as response:
+        discovery = json.loads(response.read().decode("utf-8"))
+    assert discovery.get("issuer") == issuer, "Realm discovery issuer mismatch."
+    assert discovery.get("authorization_endpoint", "").startswith(issuer + "/"), "Authorization endpoint missing."
+    assert discovery.get("end_session_endpoint", "").endswith("/protocol/openid-connect/logout"), "Logout endpoint missing."
+    print("PASS: realm discovery and issuer")
+
+    callback_server = HTTPServer(("127.0.0.1", 49152), CallbackHandler)
+    callback_thread = threading.Thread(target=callback_server.serve_forever, daemon=True)
+    callback_thread.start()
+    try:
+        tokens, claims = submit_authorization(
+            args.mode,
+            discovery,
+            issuer,
+            username,
+            password,
+            args.state_file,
+        )
+        print("PASS: " + ("user registration" if args.mode == "register" else "persisted user login"))
+        print("PASS: Authorization Code + PKCE S256 and state/nonce validation")
+        print("PASS: JWT signature, issuer, expiration, audience, and subject")
+
+        if args.mode == "register":
+            reject_password_grant(discovery, username, password)
+            print("PASS: Resource Owner Password Credentials grant is disabled")
+            reject_privileged_role_assignment(discovery, tokens["access_token"], claims["sub"])
+            print("PASS: public client cannot assign ADMIN")
+
+            refreshed = refresh_tokens(discovery, tokens["refresh_token"])
+            refreshed_claims = assert_token(
+                refreshed["access_token"],
+                discovery,
+                "reports-service",
+            )
+            assert refreshed_claims["sub"] == claims["sub"], "Refresh changed the authenticated subject."
+            print("PASS: refresh token flow")
+            logout_and_assert_refresh_revoked(discovery, refreshed["refresh_token"])
+            print("PASS: logout revokes the refresh token")
+    finally:
+        callback_server.shutdown()
+        callback_server.server_close()
+        callback_thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    main()
