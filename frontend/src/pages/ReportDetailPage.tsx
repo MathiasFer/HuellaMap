@@ -122,6 +122,7 @@ export default function ReportDetailPage() {
           <p className="detail-description">{report.description}</p>
           <div className="detail-grid">
             <DetailItem label="Tamaño" value={report.size} />
+            {report.breed && <DetailItem label="Raza indicada" value={report.breed} />}
             <DetailItem label="Edad aproximada" value={report.ageRange} />
             <DetailItem label="Colores" value={report.colors.join(', ')} />
             <DetailItem label="Ubicación" value={report.locality || coordinateLabel(report)} />

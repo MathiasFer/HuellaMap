@@ -79,6 +79,18 @@ huellamap:
       api-key: ${GROQ_API_KEY:}
       model: ${GROQ_MODEL:qwen/qwen3.8-27b}
       max-requests-per-hour: ${GROQ_MAX_REQUESTS_PER_HOUR:10}
+      connect-timeout: ${GROQ_CONNECT_TIMEOUT:3s}
+      resilience:
+        window-size: ${GROQ_WINDOW_SIZE:10}
+        minimum-calls: ${GROQ_MINIMUM_CALLS:5}
+        failure-threshold: ${GROQ_FAILURE_THRESHOLD:50}
+        open-duration: ${GROQ_OPEN_DURATION:30s}
+        half-open-calls: ${GROQ_HALF_OPEN_CALLS:2}
+        attempt-timeout: ${GROQ_ATTEMPT_TIMEOUT:8s}
+        total-timeout: ${GROQ_TOTAL_TIMEOUT:20s}
+        max-attempts: ${GROQ_MAX_ATTEMPTS:2}
+        retry-delay: ${GROQ_RETRY_DELAY:250ms}
+        concurrency: ${GROQ_CONCURRENCY:2}
   events:
     topic: ${REPORTS_KAFKA_TOPIC:reports.events}
     retention-ms: ${REPORTS_KAFKA_RETENTION_MS:604800000}

@@ -14,14 +14,14 @@ import static org.huellamap.reports.domain.ReportLocation.approximateCoordinate;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record PublicReportResponse(
-        UUID id, ReportType type, Species species, Sex sex, String size, String ageRange,
+        UUID id, ReportType type, Species species, Sex sex, String size, String ageRange, String breed,
         List<String> colors, String description, Double latitude, Double longitude, String locality,
         ReportStatus status, Instant validUntil, Instant createdAt, Instant updatedAt,
         List<PublicImage> images) {
 
     public static PublicReportResponse from(ReportResponse report) {
         return new PublicReportResponse(report.id(), report.type(), report.species(), report.sex(),
-                report.size(), report.ageRange(), report.colors(), report.description(),
+                report.size(), report.ageRange(), report.breed(), report.colors(), report.description(),
                 approximateCoordinate(report.latitude()), approximateCoordinate(report.longitude()), report.locality(),
                 report.status(), report.validUntil(), report.createdAt(), report.updatedAt(),
                 report.images().stream().filter(ReportImageResponse::publicDisplay)

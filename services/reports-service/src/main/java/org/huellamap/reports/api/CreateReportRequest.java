@@ -19,6 +19,7 @@ public record CreateReportRequest(
         @NotNull Sex sex,
         @NotBlank @Size(max = 80) String size,
         @NotBlank @Size(max = 80) String ageRange,
+        @Size(max = 80) String breed,
         @NotNull @Size(min = 1, max = 5) List<@NotBlank @Size(max = 32) String> colors,
         @NotBlank @Size(max = 2000) String description,
         @DecimalMin("-90.0") @DecimalMax("90.0") Double latitude,

@@ -221,7 +221,7 @@ paths:
   /api/reports/analyze-image:
     post:
       operationId: analyzeImage
-      description: Analyze a sanitized upload when image analysis is configured. Suggestions require human review.
+      description: Optionally send a sanitized upload to the configured external AI provider after explicit user action. Spanish suggestions require human review and do not publish a report or photo.
       requestBody:
         required: true
         content:
@@ -243,8 +243,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '413': {description: Upload exceeds a configured size limit.}
         '429': {description: Analysis rate limit exceeded.}
-        '500': {description: Image analysis provider failed.}
-        '503': {description: Image analysis unavailable.}
+        '503': {description: Analysis disabled, provider failed, service busy, or circuit open. Reports can still be created manually.}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -284,6 +283,7 @@ components:
         sex: {$ref: '#/components/schemas/Sex'}
         size: {type: string}
         ageRange: {type: string}
+        breed: {type: string, maxLength: 80, description: Optional breed reported by the author.}
         colors: {type: array, items: {type: string}}
         description: {type: string, description: User-authored public text. Avoid including personal data.}
         locality: {type: string, description: User-authored locality label.}
@@ -305,6 +305,7 @@ components:
         sex: {$ref: '#/components/schemas/Sex'}
         size: {type: string}
         ageRange: {type: string}
+        breed: {type: string, maxLength: 80, description: Optional breed reported by the author.}
         colors: {type: array, items: {type: string}}
         description: {type: string, description: User-authored public text. Avoid including personal data.}
         locality: {type: string, description: User-authored locality label.}
@@ -344,6 +345,7 @@ components:
         sex: {$ref: '#/components/schemas/Sex'}
         size: {type: string, maxLength: 80}
         ageRange: {type: string, maxLength: 80}
+        breed: {type: [string, 'null'], maxLength: 80, description: Omit or send null to leave unchanged. Send an empty string to clear.}
         colors: {type: array, minItems: 1, maxItems: 5, items: {type: string, maxLength: 32}}
         description: {type: string, maxLength: 2000}
         latitude: {$ref: '#/components/schemas/Latitude'}
@@ -376,6 +378,7 @@ components:
         type: {$ref: '#/components/schemas/ReportType'}
         size: {type: string, minLength: 1, maxLength: 80}
         ageRange: {type: string, minLength: 1, maxLength: 80}
+        breed: {type: [string, 'null'], maxLength: 80, description: Optional breed reported by the author.}
         colors: {type: array, minItems: 1, maxItems: 5, items: {type: string, minLength: 1, maxLength: 32}}
         description: {type: string, minLength: 1, maxLength: 2000}
         publishImage: {type: boolean, default: false, description: Explicit owner consent. True requires an image part.}
@@ -401,12 +404,16 @@ components:
         type: {type: string, description: Provider place classification when available.}
     ImageAnalysis:
       type: object
+      additionalProperties: false
+      required: [animalPresent, species, ageRange, breed, size, sex, colors, description, confidence, humanReviewRequired]
       properties:
-        species: {type: string}
-        ageRange: {type: string}
-        size: {type: string}
-        sex: {type: string}
-        colors: {type: array, items: {type: string}}
-        description: {type: string}
-        confidence: {type: number}
-        humanReviewRequired: {type: boolean}
+        animalPresent: {type: boolean, description: False indicates there are no animal suggestions to apply.}
+        species: {type: string, enum: [DOG, CAT, OTHER, UNKNOWN]}
+        ageRange: {type: 'null', description: Age is left for manual entry.}
+        breed: {type: [string, 'null'], maxLength: 80, description: Unverified breed suggestion or Mestizo when supported by visible traits. Null means unknown or inapplicable.}
+        size: {type: [string, 'null'], maxLength: 80, description: Optional Spanish size suggestion.}
+        sex: {type: string, const: UNKNOWN}
+        colors: {type: array, maxItems: 5, items: {type: string, maxLength: 32}, description: Visible colors in Spanish.}
+        description: {type: [string, 'null'], maxLength: 2000, description: Spanish description of visible animal features.}
+        confidence: {type: number, minimum: 0, maximum: 1}
+        humanReviewRequired: {type: boolean, const: true}

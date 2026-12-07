@@ -1,5 +1,6 @@
 package org.huellamap.reports.application;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -13,14 +14,16 @@ import static org.springframework.http.HttpStatus.TOO_MANY_REQUESTS;
 public class AnalysisRateLimiter {
     private final JdbcTemplate jdbc;
     private final int limit;
+    private final MeterRegistry metrics;
 
     public AnalysisRateLimiter(
-            JdbcTemplate jdbc,
+            JdbcTemplate jdbc, MeterRegistry metrics,
             @Value("${huellamap.ai.groq.max-requests-per-hour:10}") int limit) {
         if (limit < 1) {
             throw new IllegalArgumentException("The image-analysis hourly request limit must be positive.");
         }
         this.jdbc = jdbc;
+        this.metrics = metrics;
         this.limit = limit;
     }
 
@@ -40,6 +43,7 @@ public class AnalysisRateLimiter {
                 RETURNING request_count
                 """, Integer.class, subject, limit);
         if (requestCount == null || requestCount > limit) {
+            metrics.counter("reports.image.analysis.rate.rejected").increment();
             throw new ResponseStatusException(TOO_MANY_REQUESTS, "Image analysis rate limit exceeded.");
         }
     }

@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   analyzeImage,
+  ApiError,
   createReport,
   speciesLabel,
   updateReport,
   type ClosureReason,
-  type ImageAnalysis,
   type OwnerClosureReason,
   type Report,
   type ReportPayload,
@@ -26,12 +26,13 @@ import {
   validateReportForm,
 } from './reportFormState'
 
-function isSpecies(value: string): value is Species {
-  return value === 'DOG' || value === 'CAT' || value === 'OTHER'
-}
-
-function isSex(value: string): value is Sex {
-  return value === 'MALE' || value === 'FEMALE' || value === 'UNKNOWN'
+function analysisErrorMessage(cause: unknown): string {
+  if (cause instanceof ApiError) {
+    if (cause.status === 429) return 'Alcanzaste el límite temporal de análisis.'
+    if (cause.status === 400 || cause.status === 413) return 'La fotografía no tiene un formato o tamaño compatible con el análisis.'
+    if (cause.status === 401 || cause.status === 403) return 'Tu sesión no permite solicitar el análisis.'
+  }
+  return 'El análisis no está disponible en este momento.'
 }
 
 export function ReportEditor({
@@ -47,6 +48,8 @@ export function ReportEditor({
   const [species, setSpecies] = useState<Species | 'UNKNOWN'>(report?.species ?? 'DOG')
   const [sex, setSex] = useState<Sex>(report?.sex ?? 'UNKNOWN')
   const [size, setSize] = useState(report?.size ?? '')
+  const [breed, setBreed] = useState(report?.breed ?? '')
+  const [suggestedBreed, setSuggestedBreed] = useState<string | null>(null)
   const [ageRange, setAgeRange] = useState(report?.ageRange ?? '')
   const [colors, setColors] = useState(report?.colors.join(', ') ?? '')
   const [description, setDescription] = useState(report?.description ?? '')
@@ -59,6 +62,9 @@ export function ReportEditor({
   const [analysisError, setAnalysisError] = useState('')
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const analysisRequest = useRef<AbortController | null>(null)
+  const speciesEdited = useRef(false)
+  const [analysisComplete, setAnalysisComplete] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
@@ -66,42 +72,56 @@ export function ReportEditor({
     return () => releaseImagePreview(preview)
   }, [preview])
 
-  useEffect(() => {
-    if (!file) return
+  useEffect(() => () => analysisRequest.current?.abort(), [])
+
+  const requestAnalysis = async () => {
+    if (!file || analysisRequest.current || analysisComplete) return
     const controller = new AbortController()
-    void analyzeImage(file, controller.signal)
-      .then((analysis: ImageAnalysis) => {
-        if (controller.signal.aborted) return
-        setSpecies(isSpecies(analysis.species) ? analysis.species : 'UNKNOWN')
-        setSex(isSex(analysis.sex) ? analysis.sex : 'UNKNOWN')
-        setSize(analysis.size)
-        setAgeRange(analysis.ageRange)
-        setColors(analysis.colors.join(', '))
-        setDescription(analysis.description)
-        setAnalysisMessage(
-          analysis.humanReviewRequired
-            ? `Sugerencias listas (${Math.round(analysis.confidence * 100)}% de confianza). Revisa cada campo antes de publicar.`
-            : 'Sugerencias listas. Puedes editar todos los campos antes de publicar.',
-        )
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted) return
-        setAnalysisMessage('')
-        setAnalysisError(cause instanceof Error ? cause.message : 'No se pudo analizar la imagen.')
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setAnalyzing(false)
-      })
-    return () => controller.abort()
-  }, [file])
+    analysisRequest.current = controller
+    setAnalyzing(true)
+    setAnalysisError('')
+    setAnalysisMessage('')
+    try {
+      const analysis = await analyzeImage(file, controller.signal)
+      if (controller.signal.aborted) return
+      setAnalysisComplete(true)
+      if (!analysis.animalPresent) {
+        setAnalysisMessage('No se identificó un animal en la fotografía. Puedes completar el reporte manualmente.')
+        return
+      }
+      setSuggestedBreed(analysis.breed)
+      if (!speciesEdited.current && analysis.species !== 'UNKNOWN') setSpecies(analysis.species)
+      setSize((current) => current.trim() ? current : analysis.size ?? '')
+      setAgeRange((current) => current.trim() ? current : analysis.ageRange ?? '')
+      setColors((current) => current.trim() ? current : analysis.colors.join(', '))
+      setDescription((current) => current.trim() ? current : analysis.description ?? '')
+      setAnalysisMessage('Sugerencias listas. Revisa y edita los campos antes de publicar.')
+    } catch (cause) {
+      if (controller.signal.aborted) return
+      setAnalysisError(analysisErrorMessage(cause))
+    } finally {
+      if (analysisRequest.current === controller) {
+        analysisRequest.current = null
+        setAnalyzing(false)
+      }
+    }
+  }
+
+  const cancelAnalysis = () => {
+    analysisRequest.current?.abort()
+    analysisRequest.current = null
+    setAnalyzing(false)
+  }
 
   const selectImage = (nextFile: File | null) => {
+    cancelAnalysis()
+    setSuggestedBreed(null)
     setFile(nextFile)
     setPreview(nextFile ? createImagePreview(nextFile) : '')
     setPublishImage(false)
-    setAnalyzing(Boolean(nextFile))
+    setAnalysisComplete(false)
     setAnalysisError('')
-    setAnalysisMessage(nextFile ? 'Analizando fotografía…' : '')
+    setAnalysisMessage('')
     if (!nextFile && fileInputRef.current) {
       fileInputRef.current.value = ''
     }
@@ -109,9 +129,11 @@ export function ReportEditor({
 
   const handleReset = () => {
     setType(report?.type ?? 'LOST')
+    speciesEdited.current = false
     setSpecies(report?.species ?? 'DOG')
     setSex(report?.sex ?? 'UNKNOWN')
     setSize(report?.size ?? '')
+    setBreed(report?.breed ?? '')
     setAgeRange(report?.ageRange ?? '')
     setColors(report?.colors.join(', ') ?? '')
     setDescription(report?.description ?? '')
@@ -134,6 +156,7 @@ export function ReportEditor({
       sex,
       size: size.trim(),
       ageRange: ageRange.trim(),
+      ...(report || breed.trim() ? { breed: breed.trim() } : {}),
       colors: colors.split(',').map((color) => color.trim()).filter(Boolean),
       description: description.trim(),
       ...buildLocationFields(location, {
@@ -141,6 +164,7 @@ export function ReportEditor({
         hadCoordinatesInitially: report?.latitude != null && report?.longitude != null,
       }),
     }
+    cancelAnalysis()
     setSaving(true)
     try {
       if (report) {
@@ -175,7 +199,10 @@ export function ReportEditor({
         </label>
         <label className="field">
           <span>Especie</span>
-          <select value={species} onChange={(event) => setSpecies(event.target.value as Species | 'UNKNOWN')} required>
+          <select value={species} onChange={(event) => {
+            speciesEdited.current = true
+            setSpecies(event.target.value as Species | 'UNKNOWN')
+          }} required>
             {species === 'UNKNOWN' && <option value="UNKNOWN">Sin identificar — selecciona una</option>}
             <option value="DOG">Perro</option><option value="CAT">Gato</option><option value="OTHER">Otro</option>
           </select>
@@ -187,6 +214,21 @@ export function ReportEditor({
           </select>
         </label>
         <label className="field"><span>Tamaño</span><input value={size} onChange={(event) => setSize(event.target.value)} maxLength={80} required placeholder="Ej. mediano" /></label>
+        <div className="field">
+          <label><span>Raza (opcional)</span><input value={breed} onChange={(event) => setBreed(event.target.value)} maxLength={80} /></label>
+          {suggestedBreed && !breed.trim() && (
+            <div>
+              <p className="helper-text">Posible raza según la IA: {suggestedBreed}. Revisa la sugerencia.</p>
+              <button type="button" className="button button-light button-small"
+                onClick={() => {
+                  setBreed((current) => current.trim() ? current : suggestedBreed)
+                  setSuggestedBreed(null)
+                }}>
+                Usar raza sugerida
+              </button>
+            </div>
+          )}
+        </div>
         <label className="field"><span>Edad aproximada</span><input value={ageRange} onChange={(event) => setAgeRange(event.target.value)} maxLength={80} required placeholder="Ej. adulto" /></label>
         <label className="field"><span>Colores (separados por coma)</span><input value={colors} onChange={(event) => setColors(event.target.value)} maxLength={164} required placeholder="Ej. café, blanco" /></label>
         <label className="field field-wide"><span>Descripción</span><textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={2000} rows={4} required placeholder="Describe sus características y cualquier detalle útil." /></label>
@@ -220,9 +262,22 @@ export function ReportEditor({
             )}
           </div>
           {preview && <img className="image-preview" src={preview} alt="Vista previa de la fotografía seleccionada" />}
-          {analyzing && <p className="message message-info" role="status"><span className="spinner" /> Analizando imagen con HuellaMap…</p>}
-          {analysisMessage && !analyzing && <p className="message message-info" role="status">{analysisMessage}</p>}
-          {analysisError && <p className="message message-warning" role="status">No se pudo analizar la fotografía: {analysisError} Puedes completar el reporte manualmente.</p>}
+          {file && (
+            <div>
+              <p id="photo-analysis-disclosure" className="helper-text">
+                El análisis es opcional. Al solicitarlo, se enviará una copia de la fotografía a Groq,
+                un proveedor externo de IA. Esta acción no publica la foto.
+              </p>
+              <button type="button" className="button button-light button-small"
+                aria-describedby="photo-analysis-disclosure" disabled={analyzing || analysisComplete || saving}
+                onClick={() => void requestAnalysis()}>
+                Analizar fotografía con IA
+              </button>
+            </div>
+          )}
+          {analyzing && <p className="message message-info" role="status"><span className="spinner" /> Analizando fotografía… Puedes continuar completando el reporte.</p>}
+          {analysisMessage && <p className="message message-info" role="status">{analysisMessage}</p>}
+          {analysisError && <p className="message message-warning" role="status">{analysisError} Puedes completar el reporte manualmente.</p>}
           <div className="consent-box">
             <label className="consent-checkbox">
               <input
@@ -247,7 +302,7 @@ export function ReportEditor({
       )}
       <div className="form-actions">
         <button className="button button-light" type="button" onClick={onCancel}>Cancelar</button>
-        <button className="button button-primary" type="submit" disabled={saving || analyzing}>
+        <button className="button button-primary" type="submit" disabled={saving}>
           {saving ? 'Guardando…' : report ? 'Guardar cambios' : 'Publicar reporte'}
         </button>
       </div>
