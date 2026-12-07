@@ -1,0 +1,70 @@
+{
+  "name": "identity-service",
+  "projectType": "application",
+  "sourceRoot": "services/identity-service/realm",
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose build identity-service"
+      },
+      "inputs": [
+        "default",
+        "localStack"
+      ]
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node scripts/local-task.mjs identity-realm-test"
+      },
+      "inputs": [
+        "default",
+        "{workspaceRoot}/tests/identity/test_realm_config.py",
+        "{workspaceRoot}/scripts/local-task.mjs"
+      ]
+    },
+    "test-integration": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node scripts/local-task.mjs identity-integration"
+      },
+      "inputs": [
+        "default",
+        "{workspaceRoot}/tests/identity/**/*"
+      ]
+    },
+    "serve": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose up -d --build identity-service"
+      },
+      "inputs": [
+        "default",
+        "localStack"
+      ]
+    },
+    "container-rebuild": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose up -d --no-deps --build identity-service"
+      },
+      "inputs": [
+        "default",
+        "localStack"
+      ]
+    },
+    "container-logs": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose logs -f identity-service"
+      }
+    }
+  }
+}

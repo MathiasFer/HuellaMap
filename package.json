@@ -1,0 +1,13 @@
+{
+  "name": "huellamap",
+  "private": true,
+  "scripts": {
+    "nx": "nx"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "nx": "22.7.12"
+  }
+}

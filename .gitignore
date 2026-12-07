@@ -45,6 +45,7 @@ target/
 # Node.js / Frontend
 # =========================
 node_modules/
+/.nx/
 dist/
 build/
 coverage/
@@ -84,3 +85,6 @@ Thumbs.db
 *.log
 *.tmp
 *.bak
+
+# Python test cache
+__pycache__/

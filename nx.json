@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/nx/schemas/nx-schema.json",
+  "defaultBase": "origin/dev",
+  "analytics": false,
+  "namedInputs": {
+    "default": [
+      "{projectRoot}/**/*",
+      "!{projectRoot}/.env*",
+      "!{projectRoot}/node_modules/**/*",
+      "!{projectRoot}/dist/**/*",
+      "!{projectRoot}/target/**/*"
+    ],
+    "localStack": [
+      "{workspaceRoot}/compose.yaml",
+      "{workspaceRoot}/.env.example",
+      "{workspaceRoot}/scripts/local-task.mjs"
+    ]
+  }
+}
