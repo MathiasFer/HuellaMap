@@ -40,7 +40,7 @@ public class ReportApplicationService {
     private final ReportRepository repository;
     private final ObjectStorage storage;
     private final ImageSanitizer imageSanitizer;
-    private final GroqVisionClient visionClient;
+    private final ImageAnalysisService imageAnalysis;
     private final AnalysisRateLimiter rateLimiter;
     private final long defaultExpirationDays;
 
@@ -48,14 +48,14 @@ public class ReportApplicationService {
             ReportRepository repository,
             ObjectStorage storage,
             ImageSanitizer imageSanitizer,
-            GroqVisionClient visionClient,
+            ImageAnalysisService imageAnalysis,
             AnalysisRateLimiter rateLimiter,
             @org.springframework.beans.factory.annotation.Value("${huellamap.reports.default-expiration-days:30}")
             long defaultExpirationDays) {
         this.repository = repository;
         this.storage = storage;
         this.imageSanitizer = imageSanitizer;
-        this.visionClient = visionClient;
+        this.imageAnalysis = imageAnalysis;
         this.rateLimiter = rateLimiter;
         this.defaultExpirationDays = defaultExpirationDays;
     }
@@ -221,9 +221,12 @@ public class ReportApplicationService {
     }
 
     public ImageAnalysisResponse analyze(Authentication authentication, MultipartFile upload) {
-        SanitizedImage sanitized = sanitize(upload);
-        rateLimiter.check(subject(authentication));
-        return visionClient.analyze(sanitized);
+        UUID caller = subject(authentication);
+        return imageAnalysis.analyze(() -> {
+            SanitizedImage image = sanitize(upload);
+            rateLimiter.check(caller);
+            return image;
+        });
     }
 
     private SanitizedImage sanitize(MultipartFile upload) {

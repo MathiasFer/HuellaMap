@@ -83,12 +83,14 @@ describe('backend report contract', () => {
   it('uploads the actual image to the authenticated analysis endpoint', async () => {
     const image = new File(['image'], 'pet.png', { type: 'image/png' })
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      animalPresent: true,
       species: 'DOG',
-      ageRange: 'Adult',
-      size: 'Medium',
+      ageRange: null,
+      breed: null,
+      size: 'Mediano',
       sex: 'MALE',
       colors: ['brown'],
-      description: 'Brown dog',
+      description: 'Perro de pelaje café',
       confidence: 0.9,
       humanReviewRequired: false,
     }), { status: 200 }))

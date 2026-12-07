@@ -29,6 +29,7 @@ export interface PublicReport {
   sex: Sex
   size: string
   ageRange: string
+  breed?: string
   colors: string[]
   description: string
   locality?: string | null
@@ -48,6 +49,7 @@ export interface PrivateReport {
   sex: Sex
   size: string
   ageRange: string
+  breed?: string
   colors: string[]
   description: string
   locality?: string | null
@@ -76,6 +78,7 @@ export interface ReportPayload {
   sex: Sex
   size: string
   ageRange: string
+  breed?: string
   colors: string[]
   description: string
   latitude?: number | null
@@ -90,14 +93,16 @@ export interface ReportPayload {
 export const REPORTS_PAGE_SIZE = 20
 
 export interface ImageAnalysis {
-  species: string
-  ageRange: string
-  size: string
-  sex: string
+  animalPresent: boolean
+  species: Species | 'UNKNOWN'
+  ageRange: string | null
+  breed: string | null
+  size: string | null
+  sex: 'UNKNOWN'
   colors: string[]
-  description: string
+  description: string | null
   confidence: number
-  humanReviewRequired: boolean
+  humanReviewRequired: true
 }
 
 export class ApiError extends Error {

@@ -58,6 +58,7 @@ export default function ReportList({
                   )}
                 </div>
                 <h3>{speciesLabel(report.species)} {report.sex === 'UNKNOWN' ? '' : `· ${sexLabel(report.sex)}`}</h3>
+                {report.breed && <p className="muted">Raza indicada: {report.breed}</p>}
                 <p>{report.description}</p>
                 <div className="card-bottom">
                   <span>⌖ {report.locality || 'Ubicación no especificada'}</span>

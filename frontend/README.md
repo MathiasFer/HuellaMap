@@ -17,7 +17,7 @@ Pop-Location
 
 Open `http://localhost:5173`. Vite proxies `/api` to the Reports Service on port 8082. The OIDC authority uses local Keycloak on port 8180. The sample Compose credentials are for disposable local development only.
 
-Image analysis is sent to the real authenticated `/api/reports/analyze-image` endpoint. The local Compose stack disables Groq by default; without a local `GROQ_API_KEY`, analysis can fail and the form remains usable for manual entry. Never put that key in a `VITE_*` variable.
+Photo selection does not start AI analysis. The user may explicitly send a copy to Groq through the authenticated /api/reports/analyze-image endpoint and can edit the Spanish suggestions. Photo publication consent is separate. Root Compose disables Groq by default; configure LOCAL_GROQ_ENABLED and LOCAL_GROQ_API_KEY in the ignored root .env to activate it. Do not use a VITE_* variable for the key.
 
 ## Location selection
 

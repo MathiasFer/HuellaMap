@@ -38,7 +38,7 @@ import static org.springframework.http.HttpStatus.CONFLICT;
 @Repository
 public class ReportRepository {
     private static final String SELECT_REPORT = """
-            SELECT r.id, r.publisher_id, r.type, r.species, r.sex, r.size, r.age_range,
+            SELECT r.id, r.publisher_id, r.type, r.species, r.sex, r.size, r.age_range, r.breed,
                    r.colors, r.description, ST_Y(r.location::geometry) AS latitude,
                    ST_X(r.location::geometry) AS longitude, r.location_accuracy_meters,
                    l.name AS locality, r.status, r.closure_reason, r.valid_until,
@@ -65,10 +65,10 @@ public class ReportRepository {
         jdbc.update(connection -> {
             PreparedStatement statement = connection.prepareStatement("""
                     INSERT INTO reports (id, publisher_id, type, species, sex, size, age_range, colors,
-                        description, location, location_accuracy_meters, locality_id, valid_until)
+                        description, location, location_accuracy_meters, locality_id, valid_until, breed)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE
                         WHEN ?::double precision IS NULL OR ?::double precision IS NULL THEN NULL
-                        ELSE ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography END, ?, ?, ?)
+                        ELSE ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography END, ?, ?, ?, NULLIF(?, ''))
                     """, Statement.NO_GENERATED_KEYS);
             statement.setObject(1, reportId);
             statement.setObject(2, publisherId);
@@ -94,6 +94,7 @@ public class ReportRepository {
             }
             statement.setObject(15, localityId);
             statement.setTimestamp(16, Timestamp.from(validUntil));
+            statement.setString(17, request.breed() == null ? null : request.breed().strip());
             return statement;
         });
         for (StoredImage image : images) {
@@ -104,6 +105,9 @@ public class ReportRepository {
         }
         addProvenance(reportId, publisherId, List.of("type", "species", "sex", "size", "ageRange",
                 "colors", "description", "location", "locationAccuracyMeters", "validUntil", "locality"), "USER");
+        if (request.breed() != null && !request.breed().isBlank()) {
+            addProvenance(reportId, publisherId, List.of("breed"), "USER");
+        }
         jdbc.update("""
                 INSERT INTO report_status_history (report_id, new_status, actor_id)
                 VALUES (?, 'PUBLISHED', ?)
@@ -182,6 +186,7 @@ public class ReportRepository {
                     UPDATE reports SET
                         size = COALESCE(?::varchar, size),
                         age_range = COALESCE(?::varchar, age_range),
+                        breed = CASE WHEN ?::varchar IS NULL THEN breed ELSE NULLIF(?, '') END,
                         sex = COALESCE(?::varchar, sex),
                         species = COALESCE(?::varchar, species),
                         colors = CASE WHEN ?::text[] IS NULL THEN colors ELSE ?::text[] END,
@@ -202,6 +207,9 @@ public class ReportRepository {
             int index = 1;
             statement.setString(index++, request.size());
             statement.setString(index++, request.ageRange());
+            String breed = request.breed() == null ? null : request.breed().strip();
+            statement.setString(index++, breed);
+            statement.setString(index++, breed);
             statement.setString(index++, enumName(request.sex()));
             statement.setString(index++, enumName(request.species()));
             if (request.colors() == null) {
@@ -347,7 +355,7 @@ public class ReportRepository {
                 rs.getLong("size_bytes"),
                 rs.getTimestamp("created_at").toInstant(), rs.getBoolean("public_display")), report.id());
         return new ReportResponse(
-                report.id(), report.type(), report.species(), report.sex(), report.size(), report.ageRange(),
+                report.id(), report.type(), report.species(), report.sex(), report.size(), report.ageRange(), report.breed(),
                 report.colors(), report.description(), report.latitude(), report.longitude(),
                 report.locationAccuracyMeters(), report.locality(), report.status(), report.closureReason(),
                 report.validUntil(), report.createdAt(), report.updatedAt(), report.publisherId(), images);
@@ -364,6 +372,7 @@ public class ReportRepository {
                     Sex.valueOf(rs.getString("sex")),
                     rs.getString("size"),
                     rs.getString("age_range"),
+                    rs.getString("breed"),
                     List.of(colors),
                     rs.getString("description"),
                     rs.getObject("latitude", Double.class),
@@ -410,6 +419,7 @@ public class ReportRepository {
         List<String> fields = new ArrayList<>();
         if (request.size() != null) fields.add("size");
         if (request.ageRange() != null) fields.add("ageRange");
+        if (request.breed() != null) fields.add("breed");
         if (request.sex() != null) fields.add("sex");
         if (request.species() != null) fields.add("species");
         if (request.colors() != null) fields.add("colors");

@@ -1,6 +1,8 @@
 package org.huellamap.reports;
 
 import org.huellamap.reports.application.port.ObjectStorage;
+import org.huellamap.reports.application.port.ImageAnalysisProvider;
+import org.huellamap.reports.api.ImageAnalysisResponse;
 import org.huellamap.reports.application.AnalysisRateLimiter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.junit.jupiter.api.BeforeEach;
@@ -85,6 +87,9 @@ class ReportsServiceIntegrationTest {
 
     @MockitoBean
     ObjectStorage storage;
+
+    @MockitoBean
+    ImageAnalysisProvider analysisProvider;
 
     @BeforeEach
     void setUp() {
@@ -434,13 +439,89 @@ class ReportsServiceIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void imageAnalysisRequiresAuthenticationAndManualCreationWorksWithoutGroq() throws Exception {
+        UUID owner = UUID.randomUUID();
+        MockMultipartFile image = analysisImage();
+        mockMvc.perform(multipart("/api/reports/analyze-image").file(image))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(multipart("/api/reports/analyze-image").file(image)
+                        .with(jwt().jwt(token -> token.subject(owner.toString()))))
+                .andExpect(status().isServiceUnavailable());
+        assertTrue(!createReport(owner, false).isBlank());
+    }
+
+    @Test
+    void analysisReturnsSpanishSuggestionsForAnAuthenticatedCallerAndEnforcesItsOwnQuota() throws Exception {
+        UUID owner = UUID.randomUUID();
+        when(analysisProvider.available()).thenReturn(true);
+        when(analysisProvider.analyze(any(), any())).thenReturn(new ImageAnalysisResponse(
+                true, "CAT", null, "Siamés", null, "UNKNOWN", java.util.List.of("blanco"),
+                "Gato de pelaje blanco.", 0.8, true));
+        mockMvc.perform(multipart("/api/reports/analyze-image").file(analysisImage())
+                        .with(jwt().jwt(token -> token.subject(owner.toString()))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.animalPresent").value(true))
+                .andExpect(jsonPath("$.description").value("Gato de pelaje blanco."));
+        for (int count = 1; count < 10; count++) {
+            rateLimiter.check(owner);
+        }
+        mockMvc.perform(multipart("/api/reports/analyze-image").file(analysisImage())
+                        .with(jwt().jwt(token -> token.subject(owner.toString()))))
+                .andExpect(status().isTooManyRequests());
+        verify(analysisProvider).analyze(any(), any());
+    }
+
+    private static MockMultipartFile analysisImage() {
+        byte[] png = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGOoBwAAgQCA05RTSgAAAABJRU5ErkJggg==");
+        return new MockMultipartFile("image", "analysis.png", "image/png", png);
+    }
+
+    @Test
+    void ownerCanSetEditAndClearOptionalBreedWithPublicSerialization() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String withBreed = createReport(owner, false, ",\"breed\":\" Labrador retriever \"");
+        String withoutBreed = createReport(owner, false);
+
+        mockMvc.perform(get("/api/reports/{id}", withoutBreed))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.breed").doesNotExist());
+        mockMvc.perform(get("/api/reports/{id}", withBreed))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.breed").value("Labrador retriever"))
+                .andExpect(jsonPath("$.publisherId").doesNotExist());
+        assertEquals("Labrador retriever", jdbc.queryForObject(
+                "SELECT breed FROM reports WHERE id = ?", String.class, UUID.fromString(withBreed)));
+
+        mockMvc.perform(patch("/api/reports/{id}", withBreed)
+                        .with(jwt().jwt(token -> token.subject(UUID.randomUUID().toString())))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"breed\":\"Mestizo\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch("/api/reports/{id}", withBreed)
+                        .with(jwt().jwt(token -> token.subject(owner.toString())))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"breed\":\"Mestizo\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.breed").value("Mestizo"));
+        mockMvc.perform(patch("/api/reports/{id}", withBreed)
+                        .with(jwt().jwt(token -> token.subject(owner.toString())))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"description\":\"Texto actualizado\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.breed").value("Mestizo"));
+        mockMvc.perform(patch("/api/reports/{id}", withBreed)
+                        .with(jwt().jwt(token -> token.subject(owner.toString())))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"breed\":\"\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.breed").doesNotExist());
+        assertEquals(null, jdbc.queryForObject("SELECT breed FROM reports WHERE id = ?", String.class,
+                UUID.fromString(withBreed)));
+    }
+
     private String createReport(UUID owner, boolean addSpoofedOwner) throws Exception {
+        return createReport(owner, addSpoofedOwner, "");
+    }
+
+    private String createReport(UUID owner, boolean addSpoofedOwner, String extraFields) throws Exception {
         String report = "{\"type\":\"LOST\",\"species\":\"DOG\",\"sex\":\"UNKNOWN\","
                 + "\"size\":\"Small\",\"ageRange\":\"Adult\",\"colors\":[\"brown\"],"
                 + "\"description\":\"Brown dog near the park\",\"latitude\":-0.1807,"
                 + "\"longitude\":-78.4678,\"locationAccuracyMeters\":20,"
                 + "\"validUntil\":\"" + Instant.now().plusSeconds(86_400) + "\""
-                + (addSpoofedOwner ? ",\"publisherId\":\"" + UUID.randomUUID() + "\"" : "") + "}";
+                + (addSpoofedOwner ? ",\"publisherId\":\"" + UUID.randomUUID() + "\"" : "") + extraFields + "}";
         String body = mockMvc.perform(multipart("/api/reports")
                         .file(jsonPart(report))
                         .with(jwt().jwt(token -> token.subject(owner.toString()))))

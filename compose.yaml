@@ -118,6 +118,7 @@ services:
       OIDC_JWKS_URI: http://identity-service:8080/auth/realms/huellamap/protocol/openid-connect/certs
       GROQ_ENABLED: ${LOCAL_GROQ_ENABLED:-false}
       GROQ_API_KEY: ${LOCAL_GROQ_API_KEY:-}
+      GROQ_MODEL: ${LOCAL_GROQ_MODEL:-${GROQ_MODEL:-qwen/qwen3.8-27b}}
       N8N_ENABLED: "false"
     ports: !override
       - "127.0.0.1:${LOCAL_REPORTS_PORT:-8282}:8080"
