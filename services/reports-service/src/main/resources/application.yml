@@ -58,6 +58,16 @@ huellamap:
     issuer: ${OIDC_ISSUER_URI:http://localhost:8180/auth/realms/huellamap}
     jwks-uri: ${OIDC_JWKS_URI:}
     audience: ${OIDC_AUDIENCE:reports-service}
+  reports:
+    default-expiration-days: ${REPORT_DEFAULT_EXPIRATION_DAYS:30}
+  geocoding:
+    enabled: ${GEOCODING_ENABLED:true}
+    base-url: ${GEOCODING_BASE_URL:https://photon.komoot.io}
+    api-key: ${GEOCODING_API_KEY:}
+    timeout-ms: ${GEOCODING_TIMEOUT_MS:4000}
+    cache-ttl-seconds: ${GEOCODING_CACHE_TTL_SECONDS:300}
+    max-results: ${GEOCODING_MAX_RESULTS:5}
+    user-agent: ${GEOCODING_USER_AGENT:HuellaMap/1.0 (+https://huellamap.local)}
   storage:
     bucket: ${REPORTS_S3_BUCKET:huellamap-reports-local}
     region: ${AWS_REGION:us-east-1}

@@ -169,6 +169,55 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+  /api/geocoding/search:
+    get:
+      operationId: searchAddresses
+      security: []
+      description: |
+        Proxies address autocomplete through the Reports Service so provider credentials
+        never reach the browser. Results are biased towards Ecuador and require OpenStreetMap
+        attribution. Callers should debounce input and cancel obsolete requests.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: {type: string, minLength: 2, maxLength: 120}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 10, default: 5}
+      responses:
+        '200':
+          description: Ordered address suggestions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/AddressSuggestion'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '503': {description: Address provider is disabled or temporarily unavailable.}
+  /api/geocoding/reverse:
+    get:
+      operationId: reverseGeocode
+      security: []
+      description: Resolves a coordinate to a human-readable address through the Reports Service.
+      parameters:
+        - name: latitude
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/Latitude'}
+        - name: longitude
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/Longitude'}
+      responses:
+        '200':
+          description: Best matching address suggestion.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AddressSuggestion'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {description: No address was found near the coordinate.}
+        '503': {description: Address provider is disabled or temporarily unavailable.}
   /api/reports/analyze-image:
     post:
       operationId: analyzeImage
@@ -300,22 +349,29 @@ components:
         latitude: {$ref: '#/components/schemas/Latitude'}
         longitude: {$ref: '#/components/schemas/Longitude'}
         locationAccuracyMeters: {type: number, minimum: 0, maximum: 100000}
-        validUntil: {type: string, format: date-time, description: Must be in the future.}
+        validUntil: {type: string, format: date-time, description: Must be in the future. Omit to preserve the current deadline.}
         locality: {type: string, maxLength: 100}
+        clearCoordinates:
+          type: boolean
+          default: false
+          description: Clears the stored location and accuracy. Cannot be combined with new coordinates.
       dependentRequired:
         latitude: [longitude]
         longitude: [latitude]
     CreateReport:
       type: object
       additionalProperties: false
-      required: [type, species, sex, size, ageRange, colors, description, validUntil]
+      required: [type, species, sex, size, ageRange, colors, description]
       properties:
         species: {$ref: '#/components/schemas/Species'}
         sex: {$ref: '#/components/schemas/Sex'}
         latitude: {$ref: '#/components/schemas/Latitude'}
         longitude: {$ref: '#/components/schemas/Longitude'}
         locationAccuracyMeters: {type: number, minimum: 0, maximum: 100000}
-        validUntil: {type: string, format: date-time, description: Must be in the future.}
+        validUntil:
+          type: string
+          format: date-time
+          description: Optional future deadline. When omitted the service applies the configurable default expiration (30 days unless overridden).
         locality: {type: string, maxLength: 100}
         type: {$ref: '#/components/schemas/ReportType'}
         size: {type: string, minLength: 1, maxLength: 80}
@@ -334,6 +390,15 @@ components:
       properties:
         reason: {$ref: '#/components/schemas/ClosureReason'}
         note: {type: string, maxLength: 1000}
+    AddressSuggestion:
+      type: object
+      additionalProperties: false
+      required: [label, latitude, longitude]
+      properties:
+        label: {type: string, description: Human-readable address label.}
+        latitude: {$ref: '#/components/schemas/Latitude'}
+        longitude: {$ref: '#/components/schemas/Longitude'}
+        type: {type: string, description: Provider place classification when available.}
     ImageAnalysis:
       type: object
       properties:

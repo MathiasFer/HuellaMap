@@ -36,12 +36,33 @@ Keycloak realm role claim, never from request data.
 | `POST /api/reports/{id}/close` | Owner or `ADMIN` | Closes as reunited, adopted, or expired; only `ADMIN` can remove a report. |
 | `GET /api/reports/{id}/images/{imageId}` | Owner or `ADMIN` | Streams the private image with `nosniff` and `no-store` headers. |
 | `POST /api/reports/analyze-image` | Authenticated | Returns non-binding image suggestions; user confirmation is required to publish them. |
+| `GET /api/geocoding/search?q=...&limit=...` | Public | Returns address suggestions from the configured geocoding provider biased toward Ecuador. |
+| `GET /api/geocoding/reverse?latitude=...&longitude=...` | Public | Returns the nearest address for a point, or `404` when none is available. |
 
 Supported controlled values are `type`: `LOST`, `SIGHTED`, `FOUND`, `ADOPTION`; `species`: `DOG`,
 `CAT`, `OTHER`; `sex`: `MALE`, `FEMALE`, `UNKNOWN`; and close reason: `REUNITED`, `ADOPTED`,
-`EXPIRED`, `REMOVED`. Reports require size, age range, colors, factual description, coordinates,
-accuracy, and future expiration. Contact information, ownership, status, organization, image
-object keys, and privileged roles cannot be assigned by clients.
+`EXPIRED`, `REMOVED`. Reports require size, age range, colors, and a factual description.
+Coordinates and accuracy are optional. `validUntil` is optional on creation and defaults to
+`REPORT_DEFAULT_EXPIRATION_DAYS` (30 days); an explicit value must be in the future. Contact
+information, ownership, status, organization, image object keys, and privileged roles cannot be
+assigned by clients.
+
+## Location and address search
+
+Reports accept manual localities without coordinates. When coordinates are supplied, the service
+rounds them to roughly 100 m and never stores an accuracy below 50 m, protecting the public
+location. Updates can set `clearCoordinates=true` to remove a previous point when the owner edits
+the address without selecting a new location; combining it with new coordinates is rejected.
+
+Address autocomplete and map reverse geocoding are proxied through this service so provider
+credentials and CORS requirements stay server-side. The default provider is Photon
+(`https://photon.komoot.io`). The public Komoot demo endpoint is best-effort: it has no availability
+guarantee and may throttle or ban extensive use. For QA or production traffic, point
+`GEOCODING_BASE_URL` at a self-hosted or contracted Photon-compatible service and set
+`GEOCODING_API_KEY` when the provider requires it. Configure `GEOCODING_ENABLED`,
+`GEOCODING_BASE_URL`, `GEOCODING_API_KEY`, `GEOCODING_TIMEOUT_MS`,
+`GEOCODING_CACHE_TTL_SECONDS`, `GEOCODING_MAX_RESULTS`, `GEOCODING_USER_AGENT`, and
+`REPORT_DEFAULT_EXPIRATION_DAYS` as needed.
 
 ## Authentication
 

@@ -58,7 +58,8 @@ public class ReportRepository {
     }
 
     @Transactional
-    public ReportResponse create(UUID publisherId, CreateReportRequest request, List<StoredImage> images) {
+    public ReportResponse create(UUID publisherId, CreateReportRequest request, List<StoredImage> images,
+                                 Instant validUntil) {
         UUID reportId = UUID.randomUUID();
         UUID localityId = ensureLocality(request.locality());
         jdbc.update(connection -> {
@@ -92,7 +93,7 @@ public class ReportRepository {
                 statement.setDouble(14, Math.max(request.locationAccuracyMeters(), 50));
             }
             statement.setObject(15, localityId);
-            statement.setTimestamp(16, Timestamp.from(request.validUntil()));
+            statement.setTimestamp(16, Timestamp.from(validUntil));
             return statement;
         });
         for (StoredImage image : images) {
@@ -175,6 +176,7 @@ public class ReportRepository {
     @Transactional
     public ReportResponse update(UUID reportId, UUID actorId, UpdateReportRequest request) {
         UUID localityId = ensureLocality(request.locality());
+        boolean clearCoordinates = Boolean.TRUE.equals(request.clearCoordinates());
         int updated = jdbc.update(connection -> {
             PreparedStatement statement = connection.prepareStatement("""
                     UPDATE reports SET
@@ -184,9 +186,13 @@ public class ReportRepository {
                         species = COALESCE(?::varchar, species),
                         colors = CASE WHEN ?::text[] IS NULL THEN colors ELSE ?::text[] END,
                         description = COALESCE(?::varchar, description),
-                        location = CASE WHEN ?::double precision IS NULL OR ?::double precision IS NULL THEN location
+                        location = CASE
+                            WHEN ?::boolean THEN NULL
+                            WHEN ?::double precision IS NULL OR ?::double precision IS NULL THEN location
                             ELSE ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography END,
-                        location_accuracy_meters = COALESCE(?::double precision, location_accuracy_meters),
+                        location_accuracy_meters = CASE
+                            WHEN ?::boolean THEN NULL
+                            ELSE COALESCE(?::double precision, location_accuracy_meters) END,
                         valid_until = COALESCE(?::timestamptz, valid_until),
                         locality_id = COALESCE(?, locality_id),
                         updated_at = now(),
@@ -207,6 +213,7 @@ public class ReportRepository {
                 statement.setArray(index++, colors);
             }
             statement.setString(index++, request.description());
+            statement.setBoolean(index++, clearCoordinates);
             if (request.latitude() == null) statement.setNull(index++, Types.DOUBLE);
             else statement.setDouble(index++, request.latitude());
             if (request.longitude() == null) statement.setNull(index++, Types.DOUBLE);
@@ -215,6 +222,7 @@ public class ReportRepository {
             else statement.setDouble(index++, approximateCoordinate(request.longitude()));
             if (request.latitude() == null) statement.setNull(index++, Types.DOUBLE);
             else statement.setDouble(index++, approximateCoordinate(request.latitude()));
+            statement.setBoolean(index++, clearCoordinates);
             if (request.locationAccuracyMeters() == null) statement.setNull(index++, Types.DOUBLE);
             else statement.setDouble(index++, Math.max(request.locationAccuracyMeters(), 50));
             if (request.validUntil() == null) statement.setNull(index++, Types.TIMESTAMP_WITH_TIMEZONE);
@@ -408,6 +416,10 @@ public class ReportRepository {
         if (request.description() != null) fields.add("description");
         if (request.latitude() != null) fields.add("location");
         if (request.locationAccuracyMeters() != null) fields.add("locationAccuracyMeters");
+        if (Boolean.TRUE.equals(request.clearCoordinates())) {
+            fields.add("location");
+            fields.add("locationAccuracyMeters");
+        }
         if (request.validUntil() != null) fields.add("validUntil");
         if (request.locality() != null) fields.add("locality");
         return fields;

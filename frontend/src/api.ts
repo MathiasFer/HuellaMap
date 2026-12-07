@@ -81,8 +81,9 @@ export interface ReportPayload {
   latitude?: number | null
   longitude?: number | null
   locationAccuracyMeters?: number | null
-  validUntil: string
+  validUntil?: string
   locality?: string | null
+  clearCoordinates?: boolean
   publishImage?: boolean
 }
 

@@ -85,6 +85,7 @@ Thumbs.db
 *.log
 *.tmp
 *.bak
+artifacts/
 
 # Python test cache
 __pycache__/
