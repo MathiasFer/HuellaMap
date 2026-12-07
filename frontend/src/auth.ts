@@ -25,12 +25,19 @@ export const userManager = new UserManager({
   post_logout_redirect_uri: `${window.location.origin}/`,
   response_type: 'code',
   scope: 'openid profile email reports-service-audience',
-  automaticSilentRenew: true,
+  automaticSilentRenew: false,
+  accessTokenExpiringNotificationTimeInSeconds: 10,
   userStore: new WebStorageStateStore({ store: window.sessionStorage }),
   stateStore: new WebStorageStateStore({ store: window.sessionStorage }),
 })
 
+export function getAccountConsoleUrl(): string {
+  return `${authority.replace(/\/+$/, '')}/account/`
+}
+
 let signInTask: Promise<void> | null = null
+let signingOut = false
+let silentRenewTask: Promise<Awaited<ReturnType<typeof userManager.signinSilent>>> | null = null
 
 export function getPendingSignInState(): SignInRouteState {
   const stored = window.sessionStorage.getItem(PENDING_SIGN_IN_KEY)
@@ -53,21 +60,53 @@ export function clearPendingSignInState(): void {
   window.sessionStorage.removeItem(PENDING_SIGN_IN_KEY)
 }
 
+function renewSilently(): Promise<Awaited<ReturnType<typeof userManager.signinSilent>>> {
+  if (signingOut) return Promise.resolve(null)
+  if (!silentRenewTask) {
+    silentRenewTask = (async () => {
+      const stored = await userManager.getUser()
+      if (!stored) return null
+      if (stored.refresh_token) {
+        try {
+          const renewed = await userManager.signinSilent()
+          if (renewed?.access_token && !renewed.expired) return renewed
+        } catch {
+          // A failed exchange may already have consumed the rotating refresh token.
+        }
+      }
+      await userManager.removeUser()
+      return null
+    })().finally(() => {
+      silentRenewTask = null
+    })
+  }
+  return silentRenewTask
+}
+
+// Use the OIDC timers, but share refresh with requests that need a token immediately.
+const renewOnTokenEvent = () => { void renewSilently().catch(() => undefined) }
+userManager.events.addAccessTokenExpiring(renewOnTokenEvent)
+userManager.events.addAccessTokenExpired(renewOnTokenEvent)
+
+export async function restoreSession(): Promise<Awaited<ReturnType<typeof userManager.getUser>>> {
+  const stored = await userManager.getUser()
+  return stored?.expired ? renewSilently() : stored
+}
+
 export async function getAccessToken(): Promise<string> {
-  let user = await userManager.getUser()
-  if (!user || user.expired) {
-    user = await userManager.signinSilent()
+  try {
+    const user = await restoreSession()
+    if (user?.access_token && !user.expired && !signingOut) return user.access_token
+  } catch {
+    // The calling page handles an expired or temporarily unavailable session.
   }
-  if (!user?.access_token) {
-    throw new Error('Tu sesión expiró. Inicia sesión nuevamente para continuar.')
-  }
-  return user.access_token
+  throw new Error('Tu sesión expiró. Inicia sesión nuevamente para continuar.')
 }
 
 export async function getOptionalAccessToken(): Promise<string | null> {
   try {
     const user = await userManager.getUser()
-    if (!user || user.expired || !user.access_token) {
+    if (signingOut || !user || user.expired || !user.access_token) {
       return null
     }
     return user.access_token
@@ -105,6 +144,13 @@ export function signIn(returnTo?: string, routeState?: { createReport?: boolean 
   return signInTask
 }
 
-export function signOut(): Promise<void> {
-  return userManager.signoutRedirect()
+export async function signOut(): Promise<void> {
+  signingOut = true
+  try {
+    await silentRenewTask?.catch(() => undefined)
+    await userManager.signoutRedirect()
+  } catch (cause) {
+    signingOut = false
+    throw cause
+  }
 }

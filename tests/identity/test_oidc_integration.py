@@ -263,6 +263,7 @@ def submit_authorization(mode, discovery, issuer, username, password, state_file
                 "password": password,
                 "password-confirm": password,
                 "register": "Register",
+                "roles": "ADMIN,ORGANIZATION",
             }
         )
     else:
@@ -312,10 +313,11 @@ def submit_authorization(mode, discovery, issuer, username, password, state_file
         f"access_claims={sorted(access_claims)}."
     )
     assert access_claims.get("sub"), "JWT subject is missing."
-    if mode in ("register", "login"):
-        roles = access_claims.get("realm_access", {}).get("roles", [])
-        assert "USER" in roles, "Self-registered account did not receive USER."
-        assert "ADMIN" not in roles and "ORGANIZATION" not in roles, "Self-registration received a privileged role."
+    if mode == "register":
+        roles = set(access_claims.get("realm_access", {}).get("roles", []))
+        assert roles.intersection({"USER", "ADMIN", "ORGANIZATION"}) == {"USER"}, (
+            "Registration must grant only USER among the HuellaMap application roles."
+        )
 
     if mode == "register":
         state_file.write_text(
@@ -352,21 +354,16 @@ def reject_password_grant(discovery, username, password):
 
 def reject_privileged_role_assignment(discovery, access_token, subject):
     url = issuer_base(discovery) + f"/admin/realms/huellamap/users/{subject}/role-mappings/realm"
-    request = urllib.request.Request(
-        url,
-        data=json.dumps([{"name": "ADMIN"}]).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        open_url(url, data=request.data, headers=request.headers)
-    except urllib.error.HTTPError as error:
-        assert error.code in (401, 403), "Unauthorized role assignment returned an unexpected HTTP error."
-        return
-    raise AssertionError("A public client user could assign the ADMIN role.")
+    for role in ("ADMIN", "ORGANIZATION"):
+        try:
+            open_url(url, data=json.dumps([{"name": role}]).encode("utf-8"), headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            })
+        except urllib.error.HTTPError as error:
+            assert error.code in (401, 403), "Unauthorized role assignment returned an unexpected HTTP error."
+        else:
+            raise AssertionError(f"A public client user could assign {role}.")
 
 
 def issuer_base(discovery):
@@ -407,9 +404,77 @@ def logout_and_assert_refresh_revoked(discovery, refresh_token):
     raise AssertionError("Refresh token remained usable after logout.")
 
 
+def assert_invalid_refresh(discovery, refresh_token):
+    try:
+        refresh_tokens(discovery, refresh_token)
+    except urllib.error.HTTPError as error:
+        assert error.code == 400 and json.load(error).get("error") == "invalid_grant"
+    else:
+        raise AssertionError("An expired or rotated refresh token was accepted.")
+
+
+def check_public_client_protocol(discovery):
+    redirects = {
+        "huellamap-web": "http://localhost:5173/oidc/callback",
+        "huellamap-android": "com.huellamap.app://auth/callback",
+        "huellamap-desktop": "http://127.0.0.1:49152/oauth/callback",
+    }
+    challenge = base64.urlsafe_b64encode(__import__("hashlib").sha256(b"A" * 64).digest()).decode().rstrip("=")
+    for client, redirect in redirects.items():
+        query = {"client_id": client, "redirect_uri": redirect, "response_type": "code",
+                 "scope": "openid", "state": secrets.token_urlsafe(24), "nonce": secrets.token_urlsafe(24)}
+        endpoint = discovery["authorization_endpoint"]
+
+        def send(values):
+            return make_opener().open(endpoint + "?" + urllib.parse.urlencode(values), timeout=10)
+
+        with send(dict(query, code_challenge=challenge, code_challenge_method="S256")) as response:
+            assert response.status == 200 and "kc-login" in response.read().decode("utf-8")
+        for invalid in (query, dict(query, code_challenge="A" * 64, code_challenge_method="plain"),
+                        dict(query, redirect_uri="http://127.0.0.1:9/unregistered",
+                             code_challenge=challenge, code_challenge_method="S256")):
+            # A valid redirect may receive an OAuth error instead of an HTML error page.
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, request, fp, code, message, headers, newurl):
+                    return None
+
+            opener = urllib.request.build_opener(NoRedirect())
+            try:
+                opener.open(endpoint + "?" + urllib.parse.urlencode(invalid), timeout=10)
+            except urllib.error.HTTPError as error:
+                if error.code in (302, 303):
+                    reply = urllib.parse.parse_qs(urllib.parse.urlsplit(error.headers["Location"]).query)
+                    assert "error" in reply and "code" not in reply, "Expected OAuth error redirect."
+                else:
+                    assert error.code == 400, "Unexpected authorization rejection status."
+            else:
+                raise AssertionError(f"{client} accepted an invalid PKCE or redirect request.")
+
+
+def check_short_session(discovery, tokens, claims, mode):
+    if mode == "idle-session":
+        time.sleep(12)
+        assert_invalid_refresh(discovery, tokens["refresh_token"])
+        print("PASS: short SSO idle timeout rejects refresh")
+        return
+    time.sleep(max(0, claims["exp"] - time.time() + 1))
+    try:
+        open_url(discovery["userinfo_endpoint"], headers={"Authorization": f"Bearer {tokens['access_token']}"})
+    except urllib.error.HTTPError as error:
+        assert error.code == 401, "Expired access token returned an unexpected status."
+    else:
+        raise AssertionError("An expired access token was accepted.")
+    print("PASS: real expired access token rejected by Keycloak userinfo")
+    refresh = refresh_tokens(discovery, tokens["refresh_token"])
+    # This refresh updates the idle time, but it cannot extend the absolute session deadline.
+    time.sleep(max(0, claims["iat"] + 17 - time.time()))
+    assert_invalid_refresh(discovery, refresh["refresh_token"])
+    print("PASS: short absolute SSO maximum rejects refresh despite session activity")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("register", "login", "persisted"), required=True)
+    parser.add_argument("--mode", choices=("register", "login", "persisted", "short-session", "idle-session"), required=True)
     parser.add_argument("--state-file", type=Path, required=True)
     args = parser.parse_args()
 
@@ -444,15 +509,24 @@ def main():
             password,
             args.state_file,
         )
+        if args.mode in ("short-session", "idle-session"):
+            assert int(claims["exp"]) - int(claims["iat"]) == 4
+            check_short_session(discovery, tokens, claims, args.mode)
+            return
         print("PASS: " + {"register": "user registration", "login": "existing user login", "persisted": "persisted user login"}[args.mode])
         print("PASS: Authorization Code + PKCE S256 and state/nonce validation")
-        print("PASS: JWT signature, issuer, expiration, audience, and subject")
+        print("PASS: JWT signature, issuer, audience, and subject")
 
         if args.mode == "register":
+            assert int(claims["exp"]) - int(claims["iat"]) == 300
+            assert "offline_access" not in claims.get("scope", "").split()
+            print("PASS: imported realm issues a 5-minute access token without offline scope")
+            check_public_client_protocol(discovery)
+            print("PASS: web, Android, and desktop require S256 and reject unregistered redirects")
             reject_password_grant(discovery, username, password)
             print("PASS: Resource Owner Password Credentials grant is disabled")
             reject_privileged_role_assignment(discovery, tokens["access_token"], claims["sub"])
-            print("PASS: public client cannot assign ADMIN")
+            print("PASS: manipulated registration or role requests cannot assign ADMIN or ORGANIZATION")
 
             refreshed = refresh_tokens(discovery, tokens["refresh_token"])
             refreshed_claims = assert_token(
@@ -461,7 +535,8 @@ def main():
                 "reports-service",
             )
             assert refreshed_claims["sub"] == claims["sub"], "Refresh changed the authenticated subject."
-            print("PASS: refresh token flow")
+            assert_invalid_refresh(discovery, tokens["refresh_token"])
+            print("PASS: refresh rotation rejects reuse of the previous token")
             logout_and_assert_refresh_revoked(discovery, refreshed["refresh_token"])
             print("PASS: logout revokes the refresh token")
     finally:

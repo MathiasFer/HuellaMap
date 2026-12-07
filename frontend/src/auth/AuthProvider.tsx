@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { User } from 'oidc-client-ts'
-import { userManager } from '../auth'
+import { restoreSession, userManager } from '../auth'
 import { AuthContext } from './AuthContext'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -28,7 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    void userManager.getUser()
+    void restoreSession()
       .then((loaded) => {
         if (active) setUser(loaded)
       })

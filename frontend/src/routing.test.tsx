@@ -3,8 +3,10 @@ import { matchRoutes, MemoryRouter } from 'react-router-dom'
 import { renderToString } from 'react-dom/server'
 import { AuthContext, type AuthContextValue } from './auth/AuthContext'
 import RequireAuth from './auth/RequireAuth'
+import MainLayout from './components/MainLayout'
 
 vi.mock('./auth', () => ({
+  restoreSession: vi.fn().mockResolvedValue(null),
   userManager: {
     events: { addUserLoaded: vi.fn(), addUserUnloaded: vi.fn(), removeUserLoaded: vi.fn(), removeUserUnloaded: vi.fn() },
     getUser: vi.fn(),
@@ -12,6 +14,7 @@ vi.mock('./auth', () => ({
   },
   signIn: vi.fn(),
   signOut: vi.fn(),
+  getAccountConsoleUrl: () => 'https://identity.example/account/',
 }))
 
 import { appRoutes } from './appRoutes'
@@ -52,6 +55,28 @@ describe('application routes', () => {
       </AuthContext.Provider>,
     )
     expect(markup).not.toContain('Private dashboard data')
+  })
+
+  it('shows an Account Console link for an authenticated user', () => {
+    const auth: AuthContextValue = {
+      user: { profile: { name: 'Ana' } } as unknown as AuthContextValue['user'],
+      loading: false,
+      error: '',
+      signingOut: false,
+      setUser: () => undefined,
+      setLoading: () => undefined,
+      setError: () => undefined,
+      setSigningOut: () => undefined,
+    }
+    const markup = renderToString(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter>
+          <MainLayout />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    )
+    expect(markup).toContain('Mi cuenta')
+    expect(markup).toContain('https://identity.example/account/')
   })
 
   it('does not initiate a new login while the current user is signing out', () => {

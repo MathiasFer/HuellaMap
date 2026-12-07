@@ -13,9 +13,11 @@
   "editUsernameAllowed": false,
   "verifyEmail": false,
   "rememberMe": false,
-  "accessTokenLifespan": 900,
+  "accessTokenLifespan": 300,
   "ssoSessionIdleTimeout": 1800,
-  "ssoSessionMaxLifespan": 28800,
+  "ssoSessionMaxLifespan": 86400,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
   "defaultRole": {
     "name": "USER"
   },
@@ -242,6 +244,7 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "com.huellamap.app://auth/logout"
       },
+      "optionalClientScopes": [],
       "defaultClientScopes": [
         "basic",
         "profile",
@@ -269,6 +272,7 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://127.0.0.1:49152/oauth/logout"
       },
+      "optionalClientScopes": [],
       "defaultClientScopes": [
         "basic",
         "profile",
@@ -300,6 +304,7 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://localhost:5173/##https://qa.huellamap.dynv6.net/"
       },
+      "optionalClientScopes": [],
       "defaultClientScopes": [
         "basic",
         "profile",

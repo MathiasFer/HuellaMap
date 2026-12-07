@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { signOut } from '../auth'
+import { getAccountConsoleUrl, signOut } from '../auth'
 import { useAuth } from '../auth/useAuth'
 
 export default function MainLayout() {
@@ -37,6 +37,11 @@ export default function MainLayout() {
             <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/dashboard">
               Mis reportes
             </NavLink>
+          )}
+          {user && (
+            <a className="nav-link" href={getAccountConsoleUrl()}>
+              Mi cuenta
+            </a>
           )}
         </nav>
         <div className="header-actions">
