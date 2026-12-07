@@ -42,18 +42,22 @@ public class ReportApplicationService {
     private final ImageSanitizer imageSanitizer;
     private final GroqVisionClient visionClient;
     private final AnalysisRateLimiter rateLimiter;
+    private final long defaultExpirationDays;
 
     public ReportApplicationService(
             ReportRepository repository,
             ObjectStorage storage,
             ImageSanitizer imageSanitizer,
             GroqVisionClient visionClient,
-            AnalysisRateLimiter rateLimiter) {
+            AnalysisRateLimiter rateLimiter,
+            @org.springframework.beans.factory.annotation.Value("${huellamap.reports.default-expiration-days:30}")
+            long defaultExpirationDays) {
         this.repository = repository;
         this.storage = storage;
         this.imageSanitizer = imageSanitizer;
         this.visionClient = visionClient;
         this.rateLimiter = rateLimiter;
+        this.defaultExpirationDays = defaultExpirationDays;
     }
 
     public ReportResponse create(Authentication authentication, CreateReportRequest request, MultipartFile upload) {
@@ -81,7 +85,7 @@ public class ReportApplicationService {
                     request.publishImage()));
         }
         try {
-            return repository.create(publisherId, request, images);
+            return repository.create(publisherId, request, images, resolveValidUntil(request.validUntil()));
         } catch (RuntimeException exception) {
             for (String key : uploadedKeys) {
                 try {
@@ -152,6 +156,12 @@ public class ReportApplicationService {
             throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
                     "Latitude and longitude must be updated together.");
         }
+        if (Boolean.TRUE.equals(request.clearCoordinates())
+                && (request.latitude() != null || request.longitude() != null
+                || request.locationAccuracyMeters() != null)) {
+            throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "clearCoordinates cannot be combined with a new location.");
+        }
         if (request.isEmpty()) {
             throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "At least one report field must be provided.");
         }
@@ -197,6 +207,17 @@ public class ReportApplicationService {
 
     private static boolean isPublic(ReportStatus status, Instant validUntil, Instant now) {
         return status == ReportStatus.PUBLISHED && validUntil.isAfter(now);
+    }
+
+    private Instant resolveValidUntil(Instant requested) {
+        if (requested != null) {
+            return requested;
+        }
+        if (defaultExpirationDays < 1 || defaultExpirationDays > 3650) {
+            throw new IllegalStateException(
+                    "huellamap.reports.default-expiration-days must be between 1 and 3650.");
+        }
+        return Instant.now().plus(Duration.ofDays(defaultExpirationDays));
     }
 
     public ImageAnalysisResponse analyze(Authentication authentication, MultipartFile upload) {

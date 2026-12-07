@@ -39,7 +39,8 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/reports/mine").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/reports", "/api/reports/{reportId}",
-                                "/api/reports/{reportId}/images/{imageId}/public-url").permitAll()
+                                "/api/reports/{reportId}/images/{imageId}/public-url",
+                                "/api/geocoding/search", "/api/geocoding/reverse").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .build();

@@ -13,19 +13,17 @@ import {
   type Sex,
   type Species,
 } from '../../api'
-import { getCurrentCoordinates, type Coordinates } from '../../adapters/geolocation'
 import { createImagePreview, releaseImagePreview } from '../../adapters/imageSelection'
-import { buildCreateReportPayload, PHOTO_PUBLICATION_CONSENT_LABEL } from './reportFormState'
-
-function defaultDate(): string {
-  const date = new Date()
-  date.setDate(date.getDate() + 30)
-  return date.toISOString().slice(0, 10)
-}
-
-function toDateInput(value?: string): string {
-  return value ? new Date(value).toISOString().slice(0, 10) : defaultDate()
-}
+import PetLocationPicker from '../location/PetLocationPicker'
+import {
+  locationFromReport,
+  type PetLocationValue,
+} from '../location/locationState'
+import {
+  buildCreateReportPayload,
+  buildLocationFields,
+  PHOTO_PUBLICATION_CONSENT_LABEL,
+} from './reportFormState'
 
 function isSpecies(value: string): value is Species {
   return value === 'DOG' || value === 'CAT' || value === 'OTHER'
@@ -51,11 +49,7 @@ export function ReportEditor({
   const [ageRange, setAgeRange] = useState(report?.ageRange ?? '')
   const [colors, setColors] = useState(report?.colors.join(', ') ?? '')
   const [description, setDescription] = useState(report?.description ?? '')
-  const [locality, setLocality] = useState(report?.locality ?? '')
-  const [validUntil, setValidUntil] = useState(toDateInput(report?.validUntil))
-  const [coordinates, setCoordinates] = useState<Coordinates | null>(null)
-  const [locationMessage, setLocationMessage] = useState('')
-  const [locationBusy, setLocationBusy] = useState(false)
+  const [location, setLocation] = useState<PetLocationValue>(() => locationFromReport(report))
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState('')
   const [publishImage, setPublishImage] = useState(false)
@@ -120,26 +114,9 @@ export function ReportEditor({
     setAgeRange(report?.ageRange ?? '')
     setColors(report?.colors.join(', ') ?? '')
     setDescription(report?.description ?? '')
-    setLocality(report?.locality ?? '')
-    setValidUntil(toDateInput(report?.validUntil))
-    setCoordinates(null)
-    setLocationMessage('')
+    setLocation(locationFromReport(report))
     setFormError('')
     selectImage(null)
-  }
-
-  const captureLocation = async () => {
-    setLocationBusy(true)
-    setLocationMessage('')
-    try {
-      const current = await getCurrentCoordinates()
-      setCoordinates(current)
-      setLocationMessage('Ubicación agregada. Se publica con precisión reducida para proteger tu privacidad.')
-    } catch (cause) {
-      setLocationMessage(cause instanceof Error ? cause.message : 'No se pudo obtener la ubicación. Puedes continuar sin ella.')
-    } finally {
-      setLocationBusy(false)
-    }
   }
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -156,13 +133,10 @@ export function ReportEditor({
       ageRange: ageRange.trim(),
       colors: colors.split(',').map((color) => color.trim()).filter(Boolean),
       description: description.trim(),
-      validUntil: new Date(`${validUntil}T23:59:59`).toISOString(),
-      locality: locality.trim() || null,
-    }
-    if (coordinates) {
-      payload.latitude = coordinates.latitude
-      payload.longitude = coordinates.longitude
-      payload.locationAccuracyMeters = coordinates.accuracy
+      ...buildLocationFields(location, {
+        editing: Boolean(report),
+        hadCoordinatesInitially: report?.latitude != null && report?.longitude != null,
+      }),
     }
     setSaving(true)
     try {
@@ -213,8 +187,9 @@ export function ReportEditor({
         <label className="field"><span>Edad aproximada</span><input value={ageRange} onChange={(event) => setAgeRange(event.target.value)} maxLength={80} required placeholder="Ej. adulto" /></label>
         <label className="field"><span>Colores (separados por coma)</span><input value={colors} onChange={(event) => setColors(event.target.value)} maxLength={164} required placeholder="Ej. café, blanco" /></label>
         <label className="field field-wide"><span>Descripción</span><textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={2000} rows={4} required placeholder="Describe sus características y cualquier detalle útil." /></label>
-        <label className="field"><span>Sector o localidad (opcional)</span><input value={locality} onChange={(event) => setLocality(event.target.value)} maxLength={100} placeholder="Ej. La Floresta, Quito" /></label>
-        <label className="field"><span>Vigente hasta</span><input type="date" value={validUntil} onChange={(event) => setValidUntil(event.target.value)} required /></label>
+        <div className="field-wide">
+          <PetLocationPicker value={location} onChange={setLocation} disabled={saving} />
+        </div>
       </div>
       {!report && (
         <section className="form-subsection">
@@ -267,15 +242,6 @@ export function ReportEditor({
           </div>
         </section>
       )}
-      <section className="form-subsection">
-        <h2>Ubicación</h2>
-        <p>Permite que el navegador comparta tu ubicación. Si no está disponible, publica sin coordenadas.</p>
-        <button className="button button-light" type="button" disabled={locationBusy} onClick={() => void captureLocation()}>
-          {locationBusy ? 'Obteniendo ubicación…' : coordinates ? 'Actualizar ubicación' : 'Usar mi ubicación'}
-        </button>
-        {coordinates && <span className="location-value">Ubicación lista</span>}
-        {locationMessage && <p className="helper-text" role="status">{locationMessage}</p>}
-      </section>
       <div className="form-actions">
         <button className="button button-light" type="button" onClick={onCancel}>Cancelar</button>
         <button className="button button-primary" type="submit" disabled={saving || analyzing}>

@@ -178,6 +178,50 @@ class ReportsServiceIntegrationTest {
     }
 
     @Test
+    void appliesConfiguredDefaultExpirationWhenDeadlineIsOmitted() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String report = "{\"type\":\"ADOPTION\",\"species\":\"CAT\",\"sex\":\"FEMALE\","
+                + "\"size\":\"Small\",\"ageRange\":\"Young\",\"colors\":[\"white\"],"
+                + "\"description\":\"A cat looking for a home\"}";
+
+        String body = mockMvc.perform(multipart("/api/reports")
+                        .file(jsonPart(report))
+                        .with(jwt().jwt(token -> token.subject(owner.toString()))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.validUntil").exists())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        Instant validUntil = Instant.parse(com.jayway.jsonpath.JsonPath.read(body, "$.validUntil"));
+        Instant expected = Instant.now().plus(Duration.ofDays(30));
+        assertTrue(Duration.between(validUntil, expected).abs().toMinutes() < 5);
+    }
+
+    @Test
+    void ownerCanClearStoredCoordinatesWhenAddressChangesWithoutANewPoint() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String reportId = createReport(owner, false);
+
+        mockMvc.perform(patch("/api/reports/{id}", reportId)
+                        .with(jwt().jwt(token -> token.subject(owner.toString())))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"locality\":\"Centro histórico\",\"clearCoordinates\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.latitude").doesNotExist())
+                .andExpect(jsonPath("$.longitude").doesNotExist())
+                .andExpect(jsonPath("$.locationAccuracyMeters").doesNotExist())
+                .andExpect(jsonPath("$.locality").value("Centro histórico"));
+
+        mockMvc.perform(patch("/api/reports/{id}", reportId)
+                        .with(jwt().jwt(token -> token.subject(owner.toString())))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"clearCoordinates\":true,\"latitude\":-0.2,\"longitude\":-78.5,"
+                                + "\"locationAccuracyMeters\":20}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void createsSightedReportWithThePersistedSightedType() throws Exception {
         UUID owner = UUID.randomUUID();
         String report = "{\"type\":\"SIGHTED\",\"species\":\"DOG\",\"sex\":\"UNKNOWN\","

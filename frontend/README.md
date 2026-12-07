@@ -19,6 +19,22 @@ Open `http://localhost:5173`. Vite proxies `/api` to the Reports Service on port
 
 Image analysis is sent to the real authenticated `/api/reports/analyze-image` endpoint. The local Compose stack disables Groq by default; without a local `GROQ_API_KEY`, analysis can fail and the form remains usable for manual entry. Never put that key in a `VITE_*` variable.
 
+## Location selection
+
+The report create/edit form uses one location picker for manual address entry, provider-backed
+autocomplete, reverse geocoding, an interactive Leaflet/OpenStreetMap map with marker selection,
+and a crosshair current-location control. Autocomplete and reverse geocoding call the public
+`/api/geocoding/search` and `/api/geocoding/reverse` endpoints; the browser never receives provider
+credentials. The map tiles can be overridden with `VITE_MAP_TILE_URL`.
+
+Selecting a suggestion or map point stores approximate manual accuracy (100 m); browser geolocation
+uses the accuracy reported by the device. Reports Service rounds the point to about 100 m before
+storing it in PostGIS and never persists accuracy below 50 m, so the authenticated edit form restores
+the stored approximate point rather than a higher-precision original. Permission denial, unavailable
+location, and timeouts show Spanish guidance and never block publishing from an address alone. When
+an edit removes a previous point, the form sends `clearCoordinates=true` instead of retaining stale
+data.
+
 Run frontend checks and build:
 
 ```powershell
@@ -67,4 +83,3 @@ The frontend is emitted as static `dist/` content. Existing CI packages it and t
 These items belong to subsequent Jira tasks and are intentionally not implemented as part of HM-28:
 
 - **Public report access and ownership authorization:** Display animal photographs in public report cards and available photographs or a gallery on report details. Investigate image retrieval for anonymous visitors and authenticated non-owners while retaining private S3 storage, report visibility rules, and server-side ownership authorization.
-- **Geolocation and manual location selection:** Add manual address entry, provider-backed address autocomplete, reverse geocoding, an interactive map with manual marker selection, and a current-location control with a locate/crosshair icon. Handle location permission denial, timeouts, and errors without blocking report publication.

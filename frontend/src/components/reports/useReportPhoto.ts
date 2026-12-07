@@ -205,6 +205,9 @@ export function useReportPhoto({
     return cleanup
   }, [activeKey, effectiveInView, imageId, isConsentedAndPublished, mode, reportId, usePrivateEndpoint, validUntil])
 
+  // Intentional wall-clock read: never expose a signed photo URL past its expiry, even if a
+  // background-throttled timer has not fired yet. This guard is part of the HM-29 behavior.
+  // oxlint-disable-next-line react/purity
   const sourceExpired = snapshot.expiresAtMs !== undefined && snapshot.expiresAtMs <= Date.now()
   const currentSnapshot: PhotoSnapshot = !imageId || (mode === 'public' && !isConsentedAndPublished)
     ? { key: activeKey, state: 'fallback', src: null }
