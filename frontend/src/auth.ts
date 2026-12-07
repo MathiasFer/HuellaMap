@@ -64,6 +64,18 @@ export async function getAccessToken(): Promise<string> {
   return user.access_token
 }
 
+export async function getOptionalAccessToken(): Promise<string | null> {
+  try {
+    const user = await userManager.getUser()
+    if (!user || user.expired || !user.access_token) {
+      return null
+    }
+    return user.access_token
+  } catch {
+    return null
+  }
+}
+
 export function signIn(returnTo?: string, routeState?: { createReport?: boolean }): Promise<void> {
   if (signInTask) return signInTask
 

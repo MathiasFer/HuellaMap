@@ -107,6 +107,7 @@ export default function DashboardPage() {
           <ReportList
             reports={reports}
             loading={loading}
+            imageAccess="owner"
             onSelect={(report) => navigate(`/reports/${encodeURIComponent(report.id)}`, { state: { from: '/dashboard' } })}
             onEdit={openForm}
             onClose={setCloseTarget}

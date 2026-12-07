@@ -435,6 +435,8 @@ main {
 .card-illustration {
   display: grid;
   place-items: center;
+  width: 100%;
+  height: 100%;
   background: #eef0e5;
   font-size: 42px;
 }
@@ -445,6 +447,84 @@ main {
 
 .card-illustration.animal-other {
   background: #eaf0ed;
+}
+
+.report-photo {
+  position: relative;
+  overflow: hidden;
+  background: #eef0e5;
+}
+
+.report-photo-card {
+  width: 100%;
+  height: 100%;
+  min-height: 178px;
+}
+
+.report-photo-detail {
+  width: 100%;
+  height: 100%;
+  background: #f4f5ee;
+}
+
+.report-photo-thumb {
+  width: 100%;
+  height: 100%;
+}
+
+.report-photo-fallback {
+  width: 100%;
+  height: 100%;
+}
+
+.report-photo-skeleton {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #eef0e5;
+}
+
+.report-photo-skeleton.animal-cat {
+  background: #f3eadf;
+}
+
+.report-photo-skeleton.animal-other {
+  background: #eaf0ed;
+}
+
+.report-photo-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  transition: opacity 160ms ease;
+}
+
+.report-photo-detail .report-photo-img {
+  object-fit: contain;
+}
+
+.report-photo-img.is-loading {
+  opacity: 0;
+}
+
+.report-photo-img.is-loaded {
+  opacity: 1;
+}
+
+.photo-visibility-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 9px;
+  border-radius: 20px;
+  background: #f2f1ec;
+  color: #5e685f;
+  font-size: 10px;
+  font-weight: 700;
 }
 
 .card-content {
@@ -475,6 +555,11 @@ main {
 .tag-lost {
   background: #f7e9d8;
   color: #9a6033;
+}
+
+.tag-sighted {
+  background: #e9eff6;
+  color: #3f6282;
 }
 
 .tag-found {
@@ -628,6 +713,52 @@ main {
   font-weight: 500;
 }
 
+.detail-photo-section {
+  margin-bottom: 22px;
+}
+
+.detail-photo-frame {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 440px;
+  border: 1px solid #e7e9e1;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #f4f5ee;
+}
+
+.detail-photo-empty {
+  aspect-ratio: 16 / 7;
+  max-height: 240px;
+}
+
+.detail-photo-fallback {
+  font-size: 56px;
+}
+
+.detail-gallery-thumbs {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.detail-gallery-thumb {
+  width: 78px;
+  height: 78px;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid #dfe4dc;
+  border-radius: 9px;
+  background: #f4f5ee;
+  cursor: pointer;
+}
+
+.detail-gallery-thumb.is-active {
+  border-color: #4f7754;
+  box-shadow: 0 0 0 2px rgba(79, 119, 84, 0.18);
+}
+
 .detail-description {
   max-width: 680px;
   color: #687369;
@@ -760,10 +891,17 @@ main {
   font-size: 16px;
 }
 
+.file-picker-row {
+  margin-top: 15px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
 .file-picker {
   width: fit-content;
   min-height: 42px;
-  margin-top: 15px;
   padding: 0 15px;
   display: inline-flex;
   align-items: center;
@@ -774,6 +912,39 @@ main {
   cursor: pointer;
   font-size: 13px;
   font-weight: 700;
+}
+
+.consent-box {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid #e4e8de;
+  border-radius: 9px;
+  background: #f9faf6;
+  display: grid;
+  gap: 8px;
+}
+
+.consent-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: #2e3b32;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.consent-checkbox input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: #4f7754;
+}
+
+.consent-box .helper-text {
+  margin: 0;
 }
 
 .file-picker input {
@@ -999,6 +1170,25 @@ main {
 
   .report-card-main {
     grid-template-columns: 96px minmax(0, 1fr);
+    min-height: 152px;
+  }
+
+  .report-photo-card {
+    min-height: 152px;
+  }
+
+  .detail-photo-frame {
+    aspect-ratio: 4 / 3;
+    max-height: 300px;
+  }
+
+  .detail-photo-empty {
+    aspect-ratio: 4 / 2.5;
+    max-height: 200px;
+  }
+
+  .detail-card h1 {
+    font-size: 29px;
   }
 
   .card-illustration {

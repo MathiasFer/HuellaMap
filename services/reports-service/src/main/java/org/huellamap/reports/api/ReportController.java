@@ -2,11 +2,13 @@ package org.huellamap.reports.api;
 
 import jakarta.validation.Valid;
 import org.huellamap.reports.application.ReportApplicationService;
+import org.huellamap.reports.application.PublicPhotoAccess;
 import org.huellamap.reports.application.ReportApplicationService.ImageContent;
 import org.huellamap.reports.domain.ReportType;
 import org.huellamap.reports.domain.Species;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -21,8 +23,10 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -43,7 +47,7 @@ public class ReportController {
     }
 
     @GetMapping
-    public List<ReportResponse> search(
+    public List<PublicReportResponse> search(
             @RequestParam(required = false) ReportType type,
             @RequestParam(required = false) Species species,
             @RequestParam(required = false) String locality,
@@ -65,7 +69,7 @@ public class ReportController {
     }
 
     @GetMapping("/{reportId}")
-    public ReportResponse get(@PathVariable UUID reportId, Authentication authentication) {
+    public Object get(@PathVariable UUID reportId, Authentication authentication) {
         return reports.get(reportId, authentication);
     }
 
@@ -85,6 +89,17 @@ public class ReportController {
             Authentication authentication,
             @Valid @RequestBody CloseReportRequest request) {
         return reports.close(reportId, authentication, request);
+    }
+
+    @GetMapping("/{reportId}/images/{imageId}/public-url")
+    public ResponseEntity<PublicPhotoAccess> publicPhoto(
+            @PathVariable UUID reportId, @PathVariable UUID imageId,
+            @RequestParam Map<String, String> query) {
+        if (!query.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Public image access accepts no query parameters.");
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(reports.publicPhoto(reportId, imageId));
     }
 
     @GetMapping("/{reportId}/images/{imageId}")

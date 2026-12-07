@@ -4,12 +4,13 @@ import org.huellamap.reports.api.CloseReportRequest;
 import org.huellamap.reports.api.CreateReportRequest;
 import org.huellamap.reports.api.ImageAnalysisResponse;
 import org.huellamap.reports.api.ReportResponse;
+import org.huellamap.reports.api.PublicReportResponse;
 import org.huellamap.reports.api.UpdateReportRequest;
 import org.huellamap.reports.domain.ClosureReason;
 import org.huellamap.reports.domain.ReportStatus;
 import org.huellamap.reports.domain.ReportType;
 import org.huellamap.reports.domain.Species;
-import org.huellamap.reports.infrastructure.ObjectStorage;
+import org.huellamap.reports.application.port.ObjectStorage;
 import org.huellamap.reports.infrastructure.ReportRepository;
 import org.huellamap.reports.infrastructure.StoredImage;
 import org.springframework.http.HttpStatus;
@@ -22,6 +23,8 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
+import java.time.Instant;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -31,6 +34,7 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 @Service
 public class ReportApplicationService {
+    private static final long MAX_PUBLIC_IMAGE_SECONDS = 900;
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(ReportApplicationService.class);
 
     private final ReportRepository repository;
@@ -63,6 +67,9 @@ public class ReportApplicationService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Provide latitude, longitude, and location accuracy together, or omit all three.");
         }
+        if (request.publishImage() && (upload == null || upload.isEmpty())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Image publication requires an image upload.");
+        }
         UUID publisherId = subject(authentication);
         List<String> uploadedKeys = new ArrayList<>();
         List<StoredImage> images = new ArrayList<>();
@@ -70,7 +77,8 @@ public class ReportApplicationService {
             SanitizedImage sanitized = sanitize(upload);
             String key = storage.put(sanitized.content(), sanitized.contentType());
             uploadedKeys.add(key);
-            images.add(new StoredImage(UUID.randomUUID(), key, sanitized.contentType(), sanitized.content().length));
+            images.add(new StoredImage(UUID.randomUUID(), key, sanitized.contentType(), sanitized.content().length,
+                    request.publishImage()));
         }
         try {
             return repository.create(publisherId, request, images);
@@ -86,7 +94,7 @@ public class ReportApplicationService {
         }
     }
 
-    public List<ReportResponse> search(
+    public List<PublicReportResponse> search(
             ReportType type,
             Species species,
             String locality,
@@ -118,7 +126,7 @@ public class ReportApplicationService {
             }
         }
         return repository.search(type, species, locality, nearLatitude, nearLongitude, radiusMeters, page, size).stream()
-                .map(ReportApplicationService::publicView)
+                .map(PublicReportResponse::from)
                 .toList();
     }
 
@@ -127,10 +135,10 @@ public class ReportApplicationService {
         return repository.findByPublisher(subject(authentication), page, size);
     }
 
-    public ReportResponse get(UUID reportId, Authentication authentication) {
+    public Object get(UUID reportId, Authentication authentication) {
         ReportResponse report = repository.findById(reportId).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
-        if (report.status() == ReportStatus.PUBLISHED && report.validUntil().isAfter(java.time.Instant.now())) {
-            return publicView(report);
+        if (isPublic(report.status(), report.validUntil(), Instant.now())) {
+            return PublicReportResponse.from(report);
         }
         requireOwnerOrAdmin(report.publisherId(), authentication);
         return report;
@@ -165,6 +173,30 @@ public class ReportApplicationService {
                 .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
         requireOwnerOrAdmin(image.publisherId(), authentication);
         return new ImageContent(storage.get(image.key()), image.contentType());
+    }
+
+    public PublicPhotoAccess publicPhoto(UUID reportId, UUID imageId) {
+        ReportRepository.ImageObject image = repository.findImage(reportId, imageId)
+                .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        Instant now = Instant.now();
+        if (!image.publicDisplay() || !isPublic(image.status(), image.validUntil(), now)) {
+            throw new ResponseStatusException(NOT_FOUND);
+        }
+        long seconds = Math.min(MAX_PUBLIC_IMAGE_SECONDS,
+                Duration.between(now, image.validUntil()).toSeconds());
+        if (seconds < 1) {
+            throw new ResponseStatusException(NOT_FOUND);
+        }
+        PublicPhotoAccess access = storage.signGet(image.key(), Duration.ofSeconds(seconds));
+        // Credential resolution can consume time. Never return a signature beyond the deadline.
+        if (access.expiresAt().isAfter(image.validUntil()) || !access.expiresAt().isAfter(Instant.now())) {
+            throw new ResponseStatusException(NOT_FOUND);
+        }
+        return access;
+    }
+
+    private static boolean isPublic(ReportStatus status, Instant validUntil, Instant now) {
+        return status == ReportStatus.PUBLISHED && validUntil.isAfter(now);
     }
 
     public ImageAnalysisResponse analyze(Authentication authentication, MultipartFile upload) {
@@ -216,14 +248,6 @@ public class ReportApplicationService {
             throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
                     "page must be between 0 and 1000000 and size must be between 1 and 50.");
         }
-    }
-
-    private static ReportResponse publicView(ReportResponse report) {
-        return new ReportResponse(
-                report.id(), report.type(), report.species(), report.sex(), report.size(), report.ageRange(),
-                report.colors(), report.description(), report.latitude(), report.longitude(),
-                report.locationAccuracyMeters(), report.locality(), report.status(), report.closureReason(),
-                report.validUntil(), report.createdAt(), report.updatedAt(), null, report.images());
     }
 
     public record ImageContent(byte[] bytes, String contentType) {}

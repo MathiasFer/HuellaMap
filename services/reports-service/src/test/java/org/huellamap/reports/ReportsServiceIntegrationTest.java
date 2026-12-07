@@ -1,10 +1,21 @@
 package org.huellamap.reports;
 
-import org.huellamap.reports.infrastructure.ObjectStorage;
+import org.huellamap.reports.application.port.ObjectStorage;
 import org.huellamap.reports.application.AnalysisRateLimiter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.huellamap.reports.application.PublicPhotoAccess;
+import java.net.URI;
+import java.time.Duration;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -77,7 +88,7 @@ class ReportsServiceIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        when(storage.put(any(byte[].class), anyString())).thenReturn("report-images/test-object");
+        when(storage.put(any(byte[].class), anyString())).thenAnswer(call -> "report-images/" + UUID.randomUUID());
     }
 
     @Test
@@ -203,6 +214,180 @@ class ReportsServiceIntegrationTest {
 
         ResponseStatusException rejected = assertThrows(ResponseStatusException.class, () -> rateLimiter.check(subject));
         assertEquals(429, rejected.getStatusCode().value());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "ANON, LIST, PUBLIC, 200",
+            "ANON, DETAIL, PUBLIC, 200",
+            "OTHER, DETAIL, PUBLIC, 200",
+            "OWNER, DETAIL, PUBLIC, 200",
+            "ANON, CREATE, PUBLIC, 401",
+            "ANON, UPDATE, PUBLIC, 401",
+            "ANON, CLOSE, PUBLIC, 401",
+            "OTHER, UPDATE, PUBLIC, 403",
+            "OTHER, CLOSE, PUBLIC, 403",
+            "OWNER, UPDATE, PUBLIC, 200",
+            "OWNER, CLOSE, PUBLIC, 200",
+            "ADMIN, UPDATE, PUBLIC, 200",
+            "ANON, DETAIL, CLOSED, 403",
+            "OTHER, DETAIL, EXPIRED, 403",
+            "OWNER, DETAIL, CLOSED, 200",
+            "OWNER, DETAIL, EXPIRED, 200",
+            "ANON, IMAGE, PUBLIC, 401",
+            "OTHER, IMAGE, PUBLIC, 403",
+            "OWNER, IMAGE, CLOSED, 200",
+            "ADMIN, IMAGE, CLOSED, 200",
+            "ANON, SIGN, PUBLIC, 200",
+            "OTHER, SIGN, PUBLIC, 200",
+            "ANON, SIGN, PRIVATE_IMAGE, 404",
+            "ANON, SIGN, CLOSED, 404",
+            "ANON, SIGN, EXPIRED, 404",
+            "ANON, SIGN, CROSS_REPORT, 404",
+            "ANON, SIGN, UNKNOWN, 404",
+            "ANON, DETAIL, UNKNOWN, 404",
+            "OWNER, IMAGE, UNKNOWN, 404",
+            "OWNER, CLOSE, UNKNOWN, 404"
+    })
+    void reportAuthorization(String actor, String operation, String visibility, int expected) throws Exception {
+        UUID owner = UUID.randomUUID();
+        String report = createReport(owner, false);
+        UUID image = UUID.randomUUID();
+        String key = "report-images/" + UUID.randomUUID();
+        // Omitting public_display also exercises the migration default for historical rows.
+        jdbc.update("""
+                INSERT INTO report_images (id, report_id, object_key, content_type, size_bytes)
+                VALUES (?, ?::uuid, ?, 'image/png', 3)
+                """, image, report, key);
+        if (!visibility.equals("PRIVATE_IMAGE")) {
+            jdbc.update("UPDATE report_images SET public_display = true WHERE id = ?", image);
+        }
+        switch (visibility) {
+            case "CLOSED" -> jdbc.update("UPDATE reports SET status = 'CLOSED', closure_reason = 'REUNITED' WHERE id = ?::uuid", report);
+            case "EXPIRED" -> jdbc.update("UPDATE reports SET created_at = now() - interval '2 days', valid_until = now() - interval '1 minute' WHERE id = ?::uuid", report);
+            case "CROSS_REPORT" -> report = createReport(owner, false);
+            case "UNKNOWN" -> report = UUID.randomUUID().toString();
+            default -> { }
+        }
+        String detail = "/api/reports/" + report;
+        String photo = detail + "/images/" + image;
+        var call = switch (operation) {
+            case "LIST" -> get("/api/reports");
+            case "DETAIL" -> get(detail);
+            case "CREATE" -> multipart("/api/reports");
+            case "UPDATE" -> request(HttpMethod.PATCH, detail).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"description\":\"Updated\"}");
+            case "CLOSE" -> request(HttpMethod.POST, detail + "/close").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"reason\":\"REUNITED\"}");
+            case "IMAGE" -> get(photo);
+            case "SIGN" -> get(photo + "/public-url");
+            default -> throw new IllegalArgumentException(operation);
+        };
+        if (!actor.equals("ANON")) {
+            UUID subject = actor.equals("OWNER") ? owner : UUID.randomUUID();
+            call.with(jwt().jwt(token -> token.subject(subject.toString()))
+                    .authorities(new SimpleGrantedAuthority(actor.equals("ADMIN") ? "ROLE_ADMIN" : "ROLE_USER")));
+        }
+        when(storage.get(key)).thenReturn(new byte[]{1, 2, 3});
+        when(storage.signGet(eq(key), eq(Duration.ofSeconds(900)))).thenReturn(
+                new PublicPhotoAccess(URI.create("https://example.invalid/photo"), Instant.now().plusSeconds(900)));
+        var result = mockMvc.perform(call).andExpect(status().is(expected));
+        if (operation.equals("SIGN") && expected == 200) {
+            verify(storage).signGet(key, Duration.ofSeconds(900));
+            result.andExpect(jsonPath("$.expiresAt").exists())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                            .string("Cache-Control", "no-store"));
+        } else {
+            verify(storage, never()).signGet(anyString(), any());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, 0", "true, 1"})
+    void imagePublicationRequiresExplicitOwnerConsent(boolean consent, int expectedPublicImages) throws Exception {
+        UUID owner = UUID.randomUUID();
+        String report = """
+                {"type":"LOST","species":"DOG","sex":"UNKNOWN","size":"Small","ageRange":"Adult",
+                 "colors":["brown"],"description":"Photo consent test","validUntil":"%s"%s}
+                """.formatted(Instant.now().plusSeconds(3600), consent ? ",\"publishImage\":true" : "");
+        byte[] png = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGOoBwAAgQCA05RTSgAAAABJRU5ErkJggg==");
+        var call = multipart("/api/reports").file(jsonPart(report))
+                .file(new MockMultipartFile("image", "consent.png", "image/png", png))
+                .with(jwt().jwt(token -> token.subject(owner.toString())));
+        String body = mockMvc.perform(call).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.images[0].publicDisplay").value(consent))
+                .andReturn().getResponse().getContentAsString();
+        String id = com.jayway.jsonpath.JsonPath.read(body, "$.id");
+        mockMvc.perform(get("/api/reports/{id}", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.images.length()").value(expectedPublicImages));
+        if (consent) {
+            mockMvc.perform(multipart("/api/reports").file(jsonPart(report))
+                            .with(jwt().jwt(token -> token.subject(owner.toString()))))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    void publicProjectionRoundsHistoricalCoordinatesAndHidesPrivateFields() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String id = createReport(owner, false);
+        jdbc.update("""
+                UPDATE reports SET location = ST_SetSRID(ST_MakePoint(-78.467812, -0.180712), 4326)::geography
+                WHERE id = ?::uuid
+                """, id);
+        UUID image = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO report_images (id, report_id, object_key, content_type, size_bytes)
+                VALUES (?, ?::uuid, 'report-images/historical', 'image/png', 3)
+                """, image, id);
+        mockMvc.perform(get("/api/reports/{id}", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.latitude").value(-0.181))
+                .andExpect(jsonPath("$.longitude").value(-78.468))
+                .andExpect(jsonPath("$.locationAccuracyMeters").doesNotExist())
+                .andExpect(jsonPath("$.publisherId").doesNotExist())
+                .andExpect(jsonPath("$.email").doesNotExist())
+                .andExpect(jsonPath("$.subject").doesNotExist())
+                .andExpect(jsonPath("$.images").isEmpty());
+        jdbc.update("UPDATE report_images SET public_display = true WHERE id = ?", image);
+        mockMvc.perform(get("/api/reports/{id}", id))
+                .andExpect(jsonPath("$.images[0].id").value(image.toString()))
+                .andExpect(jsonPath("$.images[0].objectKey").doesNotExist())
+                .andExpect(jsonPath("$.images[0].sizeBytes").doesNotExist())
+                .andExpect(jsonPath("$.images[0].publicDisplay").doesNotExist());
+    }
+
+    @Test
+    void publicSignatureIsCappedByReportExpiryAndClientCannotSupplyAnObjectReference() throws Exception {
+        String report = createReport(UUID.randomUUID(), false);
+        Instant deadline = Instant.now().plusSeconds(80);
+        jdbc.update("UPDATE reports SET valid_until = ? WHERE id = ?::uuid",
+                java.sql.Timestamp.from(deadline), report);
+        UUID image = UUID.randomUUID();
+        String key = "report-images/" + UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO report_images (id, report_id, object_key, content_type, size_bytes, public_display)
+                VALUES (?, ?::uuid, ?, 'image/png', 3, true)
+                """, image, report, key);
+        when(storage.signGet(eq(key), any(Duration.class))).thenAnswer(call -> {
+            Duration duration = call.getArgument(1);
+            assertTrue(duration.toSeconds() > 0 && duration.toSeconds() <= 80);
+            return new PublicPhotoAccess(URI.create("https://example.invalid/photo"), deadline.minusSeconds(1));
+        });
+        mockMvc.perform(get("/api/reports/{id}/images/{image}/public-url", report, image)
+                        .param("objectKey", "report-images/other"))
+                .andExpect(status().isBadRequest());
+        verify(storage, never()).signGet(anyString(), any());
+        mockMvc.perform(get("/api/reports/{id}/images/{image}/public-url", report, image))
+                .andExpect(status().isOk());
+        verify(storage).signGet(eq(key), any(Duration.class));
+        verify(storage, never()).signGet(eq("report-images/other"), any());
+        when(storage.signGet(eq(key), any(Duration.class))).thenReturn(
+                new PublicPhotoAccess(URI.create("https://example.invalid/photo"), deadline.plusSeconds(1)));
+        mockMvc.perform(get("/api/reports/{id}/images/{image}/public-url", report, image))
+                .andExpect(status().isNotFound());
     }
 
     private String createReport(UUID owner, boolean addSpoofedOwner) throws Exception {

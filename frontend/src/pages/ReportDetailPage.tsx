@@ -1,8 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { ApiError, closeReport, getReport, reportTypeLabel, speciesLabel, type ClosureReason, type Report } from '../api'
-import { useAuth } from '../auth/useAuth'
-import { CloseDialog } from '../components/reports/ReportForms'
+import { Link, useLocation, useParams } from 'react-router-dom'
+import {
+  ApiError,
+  getPublicDisplayImages,
+  getReport,
+  reportTypeLabel,
+  speciesLabel,
+  type Report,
+} from '../api'
+import ReportPhotoGallery from '../components/reports/ReportPhotoGallery'
 
 function friendlyDate(value: string): string {
   return new Intl.DateTimeFormat('es-EC', { dateStyle: 'medium' }).format(new Date(value))
@@ -21,7 +27,7 @@ function sexLabel(sex: Report['sex']): string {
 }
 
 function coordinateLabel(report: Report): string {
-  return report.latitude === null || report.longitude === null
+  return report.latitude == null || report.longitude == null
     ? 'No especificada'
     : `${report.latitude.toFixed(3)}, ${report.longitude.toFixed(3)}`
 }
@@ -33,8 +39,6 @@ function DetailItem({ label, value }: { label: string; value: string }) {
 export default function ReportDetailPage() {
   const { id = '' } = useParams()
   const location = useLocation()
-  const navigate = useNavigate()
-  const { user } = useAuth()
   const [result, setResult] = useState<{
     id: string
     report: Report | null
@@ -46,53 +50,42 @@ export default function ReportDetailPage() {
     error: '',
     status: 'loading',
   })
-  const [closeBusy, setCloseBusy] = useState(false)
-  const [closeTarget, setCloseTarget] = useState<Report | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
-  const [actionError, setActionError] = useState('')
 
   useEffect(() => {
-    let active = true
-    void getReport(id)
+    const controller = new AbortController()
+    void getReport(id, controller.signal)
       .then((loaded) => {
-        if (active) setResult({ id, report: loaded, error: '', status: 'ready' })
+        if (!controller.signal.aborted) setResult({ id, report: loaded, error: '', status: 'ready' })
       })
       .catch((cause: unknown) => {
-        if (active) {
+        if (!controller.signal.aborted) {
+          const isUnavailable = cause instanceof ApiError && (cause.status === 404 || cause.status === 403)
           setResult({
             id,
             report: null,
             error: 'No se pudo cargar el reporte. Inténtalo nuevamente.',
-            status: cause instanceof ApiError && cause.status === 404 ? 'not-found' : 'error',
+            status: isUnavailable ? 'not-found' : 'error',
           })
         }
       })
     return () => {
-      active = false
+      controller.abort()
     }
   }, [id, reloadKey])
 
   const returnToDashboard = location.state && typeof location.state === 'object' && 'from' in location.state
     && location.state.from === '/dashboard' ? '/dashboard' : '/reports'
 
-  const handleClose = async (reason: ClosureReason, note: string) => {
-    if (!closeTarget) return
-    setCloseBusy(true)
-    setActionError('')
-    try {
-      await closeReport(closeTarget.id, reason, note)
-      setCloseTarget(null)
-      navigate('/dashboard', { state: { notice: 'El reporte se cerró correctamente.' } })
-    } catch {
-      setActionError('No se pudo cerrar el reporte. Inténtalo nuevamente.')
-    } finally {
-      setCloseBusy(false)
-    }
-  }
-
   const status = result.id === id ? result.status : 'loading'
   const report = result.id === id ? result.report : null
   const error = result.id === id ? result.error : ''
+
+  const isPrivateReport = report !== null && 'publisherId' in report
+  const galleryImages = report
+    ? (isPrivateReport ? report.images : getPublicDisplayImages(report))
+    : []
+  const galleryMode = isPrivateReport ? 'owner' : 'public'
 
   return (
     <section className="content-section page-section">
@@ -126,6 +119,16 @@ export default function ReportDetailPage() {
       )}
       {status === 'ready' && report && (
         <article className="detail-card">
+          <ReportPhotoGallery
+            reportId={report.id}
+            reportStatus={report.status}
+            validUntil={report.validUntil}
+            type={report.type}
+            species={report.species}
+            locality={report.locality}
+            images={galleryImages}
+            mode={galleryMode}
+          />
           <div className="detail-topline">
             <span className={`tag tag-${report.type.toLowerCase()}`}>{reportTypeLabel(report.type)}</span>
             <span className={`status status-${report.status.toLowerCase()}`}>{statusLabel(report.status)}</span>
@@ -140,25 +143,10 @@ export default function ReportDetailPage() {
             <DetailItem label="Publicado" value={friendlyDate(report.createdAt)} />
             <DetailItem label="Vigente hasta" value={friendlyDate(report.validUntil)} />
           </div>
-          {report.images.length > 0 && (
-            <p className="private-image-note">Este reporte incluye una fotografía. Las imágenes se mantienen privadas para proteger a sus titulares.</p>
-          )}
-          {user && report.publisherId === user.profile.sub && report.status === 'PUBLISHED' && (
-            <div className="detail-actions">
-              <button
-                className="button button-light"
-                onClick={() => navigate('/dashboard', { state: { reportToEdit: report } })}
-              >
-                Editar reporte
-              </button>
-              <button className="button button-danger" onClick={() => setCloseTarget(report)}>Cerrar reporte</button>
-            </div>
+          {isPrivateReport && report.images.length > 0 && (
+            <p className="private-image-note">Este reporte no es público; las fotografías solo están disponibles con acceso autorizado.</p>
           )}
         </article>
-      )}
-      {actionError && <p className="message message-error" role="alert">{actionError}</p>}
-      {closeTarget && (
-        <CloseDialog report={closeTarget} busy={closeBusy} onCancel={() => setCloseTarget(null)} onClose={(reason, note) => void handleClose(reason, note)} />
       )}
     </section>
   )

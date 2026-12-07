@@ -2,16 +2,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   analyzeImage,
   createReport,
+  fetchPrivateImage,
+  getPublicDisplayImages,
+  getPublicImageUrl,
   getReport,
   listReports,
   REPORTS_PAGE_SIZE,
   reportTypeLabel,
   speciesLabel,
+  type PrivateReport,
+  type PublicReport,
   type ReportPayload,
 } from './api'
-import { getAccessToken } from './auth'
+import { getAccessToken, getOptionalAccessToken } from './auth'
 
-vi.mock('./auth', () => ({ getAccessToken: vi.fn() }))
+vi.mock('./auth', () => ({
+  getAccessToken: vi.fn(),
+  getOptionalAccessToken: vi.fn(),
+}))
 
 const fetchMock = vi.fn<typeof fetch>()
 
@@ -26,6 +34,7 @@ beforeEach(() => {
   fetchMock.mockResolvedValue(new Response(JSON.stringify({ id: 'report-id' }), { status: 201 }))
   vi.stubGlobal('fetch', fetchMock)
   vi.mocked(getAccessToken).mockResolvedValue('test-access-token')
+  vi.mocked(getOptionalAccessToken).mockResolvedValue(null)
 })
 
 describe('backend report contract', () => {
@@ -112,5 +121,97 @@ describe('backend report contract', () => {
     const [url, init] = fetchCall()
     expect(url).toBe(`/api/reports?page=2&size=${REPORTS_PAGE_SIZE}`)
     expect(new Headers(init.headers).get('Authorization')).toBeNull()
+  })
+
+  it('requests a public photo signed URL without an access token or query parameters', async () => {
+    const signedUrl = 'http://127.0.0.1:8333/huellamap-reports/report-images/img-1?X-Amz-Signature=abc'
+    const expiresAt = '2030-01-01T00:15:00Z'
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ url: signedUrl, expiresAt }), { status: 200 }),
+    )
+
+    const result = await getPublicImageUrl('report-1', 'img-1')
+
+    const [url, init] = fetchCall()
+    expect(url).toBe('/api/reports/report-1/images/img-1/public-url')
+    expect(init.cache).toBe('no-store')
+    expect(new Headers(init.headers).get('Authorization')).toBeNull()
+    expect(result).toEqual({ url: signedUrl, expiresAt })
+  })
+
+  it('requests private report images with an authenticated bearer token', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('png-bytes', { status: 200, headers: { 'Content-Type': 'image/png' } }))
+
+    const blob = await fetchPrivateImage('report-1', 'img-private')
+
+    const [url, init] = fetchCall()
+    expect(url).toBe('/api/reports/report-1/images/img-private')
+    expect(init.cache).toBe('no-store')
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer test-access-token')
+    expect(await blob.text()).toBe('png-bytes')
+  })
+
+  it('requests report details anonymously when signed out and with token when signed in', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: 'r1' }), { status: 200 }))
+    await getReport('r1')
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('Authorization')).toBeNull()
+
+    vi.mocked(getOptionalAccessToken).mockResolvedValueOnce('optional-token')
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: 'r2' }), { status: 200 }))
+    await getReport('r2')
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('Authorization')).toBe('Bearer optional-token')
+  })
+
+  it('retries a rejected optional bearer once without credentials for public details', async () => {
+    vi.mocked(getOptionalAccessToken).mockResolvedValueOnce('rejected-token')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: 'public-report' })))
+
+    await expect(getReport('public-report')).resolves.toMatchObject({ id: 'public-report' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer rejected-token')
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('Authorization')).toBeNull()
+  })
+
+  it('preserves restricted report denial when the optional bearer is rejected', async () => {
+    vi.mocked(getOptionalAccessToken).mockResolvedValueOnce('rejected-token')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }))
+
+    await expect(getReport('restricted-report')).rejects.toMatchObject({ status: 403 })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('filters eligible public images according to publication consent, status, and expiration', () => {
+    const publicReport: PublicReport = {
+      id: 'pub-1',
+      type: 'LOST',
+      species: 'DOG',
+      sex: 'MALE',
+      size: 'Mediano',
+      ageRange: 'Adulto',
+      colors: ['café'],
+      description: 'Perro perdido',
+      status: 'PUBLISHED',
+      validUntil: '2035-01-01T00:00:00Z',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      images: [{ id: 'img-public', contentType: 'image/png' }],
+    }
+    expect(getPublicDisplayImages(publicReport)).toEqual([{ id: 'img-public', contentType: 'image/png' }])
+
+    const privateReport: PrivateReport = {
+      ...publicReport,
+      id: 'priv-1',
+      publisherId: 'owner-1',
+      images: [
+        { id: 'img-private', contentType: 'image/png', sizeBytes: 100, createdAt: '2026-01-01T00:00:00Z', publicDisplay: false },
+        { id: 'img-consented', contentType: 'image/png', sizeBytes: 100, createdAt: '2026-01-01T00:00:00Z', publicDisplay: true },
+      ],
+    }
+    expect(getPublicDisplayImages(privateReport).map((item) => item.id)).toEqual(['img-consented'])
+
+    expect(getPublicDisplayImages({ ...privateReport, status: 'CLOSED' })).toEqual([])
+    expect(getPublicDisplayImages({ ...publicReport, validUntil: '2020-01-01T00:00:00Z' })).toEqual([])
   })
 })
