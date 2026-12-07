@@ -29,7 +29,16 @@ class RealmConfigurationTests(unittest.TestCase):
         self.assertEqual(self.realm["defaultRole"]["name"], "USER")
         role_names = {role["name"] for role in self.realm["roles"]["realm"]}
         self.assertTrue({"USER", "ADMIN", "ORGANIZATION"}.issubset(role_names))
+        self.assertNotEqual(self.realm["defaultRole"]["name"], "ADMIN")
+        self.assertNotEqual(self.realm["defaultRole"]["name"], "ORGANIZATION")
         self.assertNotIn("users", self.realm)
+
+    def test_token_and_session_policy(self):
+        self.assertEqual(self.realm["accessTokenLifespan"], 300)
+        self.assertEqual(self.realm["ssoSessionIdleTimeout"], 1800)
+        self.assertEqual(self.realm["ssoSessionMaxLifespan"], 86400)
+        self.assertTrue(self.realm["revokeRefreshToken"])
+        self.assertEqual(self.realm["refreshTokenMaxReuse"], 0)
 
     def test_public_native_clients_require_authorization_code_and_pkce(self):
         expected = {
@@ -70,6 +79,9 @@ class RealmConfigurationTests(unittest.TestCase):
                 self.assertNotIn("secret", client)
                 self.assertNotIn("clientSecret", client)
                 self.assertIn("reports-service-audience", client["defaultClientScopes"])
+                self.assertEqual(client["optionalClientScopes"], [])
+                self.assertNotIn("offline_access", client["defaultClientScopes"])
+                self.assertNotIn("offline_access", client["optionalClientScopes"])
                 self.assertFalse(any("*" in uri for uri in client["redirectUris"]))
                 if client_id == "huellamap-web":
                     self.assertEqual(client["redirectUris"], uris["redirects"])

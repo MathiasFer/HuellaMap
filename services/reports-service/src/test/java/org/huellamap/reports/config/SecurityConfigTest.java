@@ -82,6 +82,13 @@ class SecurityConfigTest {
     }
 
     @Test
+    void rejectsAnExpiredAccessTokenWithinTheDefaultJwtClockSkew() throws Exception {
+        JwtDecoder decoder = new SecurityConfig().jwtDecoder(issuer, "", AUDIENCE);
+        assertThrows(JwtException.class, () -> decoder.decode(token(issuer, UUID.randomUUID().toString(),
+                AUDIENCE, Instant.now().minusSeconds(1))));
+    }
+
+    @Test
     void mapsOnlyHuellaMapRealmRolesToAuthorities() {
         Instant now = Instant.now();
         Jwt jwt = Jwt.withTokenValue("test")
@@ -89,13 +96,13 @@ class SecurityConfigTest {
                 .subject(UUID.randomUUID().toString())
                 .issuedAt(now)
                 .expiresAt(now.plusSeconds(60))
-                .claim("realm_access", Map.of("roles", List.of("USER", "ADMIN", "UNRECOGNIZED")))
+                .claim("realm_access", Map.of("roles", List.of("USER", "ADMIN", "ORGANIZATION", "UNRECOGNIZED")))
                 .build();
 
         var authentication = new SecurityConfig().jwtAuthenticationConverter().convert(jwt);
 
-        assertEquals(2, authentication.getAuthorities().size());
-        assertEquals(List.of("ROLE_ADMIN", "ROLE_USER"), authentication.getAuthorities().stream()
+        assertEquals(3, authentication.getAuthorities().size());
+        assertEquals(List.of("ROLE_ADMIN", "ROLE_ORGANIZATION", "ROLE_USER"), authentication.getAuthorities().stream()
                 .map(authority -> authority.getAuthority())
                 .sorted()
                 .toList());
@@ -106,7 +113,7 @@ class SecurityConfigTest {
                 .issuer(tokenIssuer)
                 .subject(subject)
                 .audience(audience)
-                .issueTime(Date.from(Instant.now().minusSeconds(1)));
+                .issueTime(Date.from(Instant.now().minusSeconds(10)));
         if (expiresAt != null) claims.expirationTime(Date.from(expiresAt));
         SignedJWT jwt = new SignedJWT(
                 new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(signingKey.getKeyID()).build(),

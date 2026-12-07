@@ -59,11 +59,23 @@ def run():
         expect(public.locator(".detail-card h1")).to_be_visible()
         capture(public, "03-report-detail")
 
-        owner = browser.new_page(viewport={"width": 1280, "height": 800})
+        owner_context = browser.new_context(viewport={"width": 1280, "height": 800})
+        owner = owner_context.new_page()
         photos.login(owner, owner_account)
         owner.goto(FRONTEND + "/dashboard")
         expect(owner.get_by_role("heading", name="Mis reportes")).to_be_visible()
         capture(owner, "04-dashboard")
+
+        account_link = owner.get_by_role("link", name="Mi cuenta")
+        expect(account_link).to_have_attribute("href", re.compile(r"/realms/huellamap/account/$"))
+        account = owner_context.new_page()
+        account.goto(account_link.get_attribute("href"))
+        expect(account.locator("html")).to_have_attribute("lang", "es")
+        account.wait_for_function("""() => {
+            const environment = document.querySelector('#environment');
+            return !!environment && JSON.parse(environment.textContent).locale === 'es';
+        }""")
+        account.close()
 
         owner.get_by_role("button", name="+ Nuevo reporte").click()
         form = owner.locator("form.editor-card")
