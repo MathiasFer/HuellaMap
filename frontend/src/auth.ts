@@ -1,4 +1,12 @@
 import { UserManager, WebStorageStateStore } from 'oidc-client-ts'
+import { getSafeReturnTo } from './auth/returnDestination'
+
+const PENDING_SIGN_IN_KEY = 'huellamap.pendingSignIn'
+
+export interface SignInRouteState {
+  returnTo?: string
+  createReport?: boolean
+}
 
 const isLocalDevelopment =
   import.meta.env.DEV &&
@@ -22,6 +30,29 @@ export const userManager = new UserManager({
   stateStore: new WebStorageStateStore({ store: window.sessionStorage }),
 })
 
+let signInTask: Promise<void> | null = null
+
+export function getPendingSignInState(): SignInRouteState {
+  const stored = window.sessionStorage.getItem(PENDING_SIGN_IN_KEY)
+  if (!stored) return {}
+  let state: unknown
+  try {
+    state = JSON.parse(stored)
+  } catch {
+    return {}
+  }
+  if (!state || typeof state !== 'object') return {}
+  const returnTo = 'returnTo' in state
+    ? getSafeReturnTo(state.returnTo, window.location.origin)
+    : undefined
+  const createReport = 'createReport' in state && state.createReport === true
+  return { returnTo, createReport }
+}
+
+export function clearPendingSignInState(): void {
+  window.sessionStorage.removeItem(PENDING_SIGN_IN_KEY)
+}
+
 export async function getAccessToken(): Promise<string> {
   let user = await userManager.getUser()
   if (!user || user.expired) {
@@ -33,11 +64,33 @@ export async function getAccessToken(): Promise<string> {
   return user.access_token
 }
 
-export function signIn(): Promise<void> {
-  const bytes = new Uint8Array(32)
-  window.crypto.getRandomValues(bytes)
-  const nonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
-  return userManager.signinRedirect({ nonce })
+export function signIn(returnTo?: string, routeState?: { createReport?: boolean }): Promise<void> {
+  if (signInTask) return signInTask
+
+  signInTask = (async () => {
+    try {
+      const safeReturnTo = getSafeReturnTo(returnTo, window.location.origin)
+      const safeRouteState = routeState?.createReport === true ? { createReport: true } : undefined
+      const state = safeReturnTo || safeRouteState
+        ? {
+          ...(safeReturnTo ? { returnTo: safeReturnTo } : {}),
+          ...(safeRouteState ? { routeState: safeRouteState } : {}),
+        }
+        : undefined
+      const bytes = new Uint8Array(32)
+      window.crypto.getRandomValues(bytes)
+      const nonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+      window.sessionStorage.setItem(PENDING_SIGN_IN_KEY, JSON.stringify({
+        returnTo: safeReturnTo,
+        createReport: safeRouteState?.createReport === true,
+      }))
+      await userManager.signinRedirect({ nonce, state })
+    } catch (cause) {
+      signInTask = null
+      throw cause
+    }
+  })()
+  return signInTask
 }
 
 export function signOut(): Promise<void> {

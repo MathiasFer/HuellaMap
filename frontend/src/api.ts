@@ -49,6 +49,8 @@ export interface ReportPayload {
   locality?: string | null
 }
 
+export const REPORTS_PAGE_SIZE = 20
+
 export interface ImageAnalysis {
   species: string
   ageRange: string
@@ -58,6 +60,16 @@ export interface ImageAnalysis {
   description: string
   confidence: number
   humanReviewRequired: boolean
+}
+
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
 }
 
 async function request<T>(path: string, init: RequestInit = {}, authenticated = false): Promise<T> {
@@ -75,14 +87,14 @@ async function request<T>(path: string, init: RequestInit = {}, authenticated = 
     } catch {
       // The service may return a plain-text error.
     }
-    throw new Error(message)
+    throw new ApiError(response.status, message)
   }
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
 }
 
 export function listReports(page = 0): Promise<Report[]> {
-  return request(`/api/reports?page=${page}&size=20`)
+  return request(`/api/reports?page=${page}&size=${REPORTS_PAGE_SIZE}`)
 }
 
 export function listMyReports(page = 0): Promise<Report[]> {
