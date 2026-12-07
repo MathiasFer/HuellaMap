@@ -32,6 +32,7 @@
   background: transparent;
   cursor: pointer;
   padding: 0;
+  text-decoration: none;
 }
 
 .brand-mark {
@@ -75,6 +76,7 @@
   padding: 10px 0;
   font-size: 14px;
   font-weight: 650;
+  text-decoration: none;
 }
 
 .nav-link.active,
@@ -94,12 +96,16 @@
 .button {
   min-height: 43px;
   padding: 0 19px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid transparent;
   border-radius: 8px;
   cursor: pointer;
   font: inherit;
   font-size: 14px;
   font-weight: 700;
+  text-decoration: none;
   transition: background 150ms ease, transform 150ms ease;
 }
 
@@ -186,6 +192,58 @@ main {
   color: #647064;
   font-size: 16px;
   line-height: 1.7;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 11px;
+}
+
+.how-it-works {
+  padding-top: 40px;
+  padding-bottom: 32px;
+}
+
+.how-it-works > h2 {
+  margin: 0 0 22px;
+  color: #2c3b31;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 30px;
+  font-weight: 500;
+}
+
+.steps-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.step-card {
+  padding: 21px;
+  border: 1px solid #e8e9e1;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.step-number {
+  color: #78935e;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+
+.step-card h3 {
+  margin: 12px 0 7px;
+  color: #2e3b32;
+  font-size: 16px;
+}
+
+.step-card p {
+  margin: 0;
+  color: #737b73;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .hero-art {
@@ -299,6 +357,20 @@ main {
   width: min(1120px, calc(100% - 48px));
   margin: 0 auto;
   padding: 58px 0 76px;
+}
+
+.landing-reports {
+  padding-top: 20px;
+}
+
+.landing-all-reports {
+  margin-top: 22px;
+}
+
+.report-feed-error {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
 }
 
 .page-section {
@@ -509,11 +581,32 @@ main {
 }
 
 .back-link {
+  display: inline-flex;
+  align-items: center;
   margin-bottom: 22px;
   padding: 0;
   color: #5c7858;
   font-size: 14px;
   font-weight: 700;
+  text-decoration: none;
+}
+
+.detail-return-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+.detail-state {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+
+.detail-state h1,
+.detail-state p {
+  margin-top: 0;
+  margin-bottom: 0;
 }
 
 .detail-card,
@@ -788,6 +881,29 @@ main {
   box-shadow: 0 4px 15px rgba(40, 50, 40, 0.08);
 }
 
+.global-message {
+  width: min(1120px, calc(100% - 48px));
+  margin: 16px auto 0;
+}
+
+.auth-page .detail-card {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+
+.auth-page .detail-card h1,
+.auth-page .detail-card p {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.auth-page .button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 @media (max-width: 800px) {
   .site-header {
     height: auto;
@@ -816,6 +932,10 @@ main {
     grid-template-columns: 1fr;
     padding: 43px 28px 25px;
     gap: 10px;
+  }
+
+  .steps-grid {
+    grid-template-columns: 1fr;
   }
 
   .hero-art {

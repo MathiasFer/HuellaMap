@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { analyzeImage, createReport, reportTypeLabel, speciesLabel, type ReportPayload } from './api'
+import {
+  analyzeImage,
+  createReport,
+  getReport,
+  listReports,
+  REPORTS_PAGE_SIZE,
+  reportTypeLabel,
+  speciesLabel,
+  type ReportPayload,
+} from './api'
 import { getAccessToken } from './auth'
 
 vi.mock('./auth', () => ({ getAccessToken: vi.fn() }))
@@ -84,5 +93,24 @@ describe('backend report contract', () => {
     const uploadedImage = (init.body as FormData).get('image') as File
     expect(uploadedImage.name).toBe(image.name)
     expect(result.species).toBe('DOG')
+  })
+
+  it('preserves HTTP 404 status for a missing public report', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Report not found' }), { status: 404 }))
+
+    await expect(getReport('missing-report')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 404,
+    })
+  })
+
+  it('requests a public reports page without an access token', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
+
+    await listReports(2)
+
+    const [url, init] = fetchCall()
+    expect(url).toBe(`/api/reports?page=2&size=${REPORTS_PAGE_SIZE}`)
+    expect(new Headers(init.headers).get('Authorization')).toBeNull()
   })
 })

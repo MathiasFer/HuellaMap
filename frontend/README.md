@@ -30,6 +30,14 @@ npm run build
 Pop-Location
 ```
 
+## Application routes
+
+The SPA uses React Router for the public landing page (`/`), public report list (`/reports`), public report details (`/reports/:id`), and the authenticated dashboard (`/dashboard`). Anonymous access to the dashboard is sent to `/login`, which starts the existing OIDC Authorization Code + PKCE flow directly; after the OIDC callback, a validated in-app destination is restored. The existing callback remains `/oidc/callback`, and unknown paths show a not-found page.
+
+The landing page previews up to three reports returned by the public reports API and links to the full listing. The public listing loads subsequent API pages when requested; details are fetched by URL ID. Report cards currently use species illustrations, and details do not render available image binaries or a gallery.
+
+Vite's development server serves the SPA fallback for direct route loads. The deployed static host must continue to use its existing SPA fallback for the same deep links.
+
 ## OIDC client
 
 Client ID: `huellamap-web` (public, Authorization Code, PKCE S256, no password grant or embedded secret).
@@ -53,3 +61,10 @@ The same import limitation applies to an existing local Keycloak data volume. If
 Reports Service supports `LOST`, `SIGHTED`, `FOUND`, and `ADOPTION` as distinct API values. The UI presents them as “Perdido”, “Avistado”, “Encontrado”, and “En adopción”.
 
 The frontend is emitted as static `dist/` content. Existing CI packages it and the existing QA release flow promotes it; the Nginx SPA fallback and `/api` proxy are reused.
+
+## Deferred follow-up findings
+
+These items belong to subsequent Jira tasks and are intentionally not implemented as part of HM-28:
+
+- **Public report access and ownership authorization:** Display animal photographs in public report cards and available photographs or a gallery on report details. Investigate image retrieval for anonymous visitors and authenticated non-owners while retaining private S3 storage, report visibility rules, and server-side ownership authorization.
+- **Geolocation and manual location selection:** Add manual address entry, provider-backed address autocomplete, reverse geocoding, an interactive map with manual marker selection, and a current-location control with a locate/crosshair icon. Handle location permission denial, timeouts, and errors without blocking report publication.
