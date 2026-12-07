@@ -15,10 +15,10 @@ export default function MainLayout() {
   const handleSignOut = () => {
     setSignOutBusy(true)
     setSigningOut(true)
-    void signOut().catch((cause: unknown) => {
+    void signOut().catch(() => {
       setSignOutBusy(false)
       setSigningOut(false)
-      setError(cause instanceof Error ? cause.message : 'No se pudo cerrar la sesión.')
+      setError('No se pudo cerrar la sesión. Inténtalo nuevamente.')
     })
   }
 
@@ -76,7 +76,9 @@ export default function MainLayout() {
         <span className="footer-brand">Huella<span className="brand-accent">Map</span></span>
         <span>Una comunidad que deja huella.</span>
       </footer>
-      {loading && <div className="auth-loading" role="status">Conectando con HuellaMap…</div>}
+      {loading && (
+        <div className="auth-loading" role="status"><span className="spinner" aria-hidden="true" />Conectando con HuellaMap…</div>
+      )}
     </div>
   )
 }

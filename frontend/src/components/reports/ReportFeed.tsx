@@ -68,7 +68,9 @@ export default function ReportFeed({ compact = false }: { compact?: boolean }) {
               <button className="button button-light" onClick={retry}>Reintentar</button>
             </div>
           )}
-          {loading && reports.length > 0 && <p className="empty-state" role="status">Cargando más reportes…</p>}
+          {loading && reports.length > 0 && (
+            <p className="empty-state" role="status"><span className="spinner" aria-hidden="true" />Cargando más reportes…</p>
+          )}
           {!compact && hasMore && !error && (
             <button
               className="button button-light landing-all-reports"

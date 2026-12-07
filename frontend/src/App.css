@@ -42,7 +42,7 @@
   height: 31px;
   border-radius: 11px 11px 11px 3px;
   background: #dce9d8;
-  color: #46734c;
+  color: #426b47;
   font-size: 17px;
 }
 
@@ -165,7 +165,7 @@ main {
 
 .eyebrow {
   margin: 0 0 14px;
-  color: #759061;
+  color: #5a7045;
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 1.65px;
@@ -227,7 +227,7 @@ main {
 }
 
 .step-number {
-  color: #78935e;
+  color: #5a7045;
   font-size: 12px;
   font-weight: 800;
   letter-spacing: 1px;
@@ -241,7 +241,7 @@ main {
 
 .step-card p {
   margin: 0;
-  color: #737b73;
+  color: #667166;
   font-size: 13px;
   line-height: 1.6;
 }
@@ -347,7 +347,7 @@ main {
   position: absolute;
   right: 0;
   bottom: 3px;
-  color: #78826d;
+  color: #5f6a60;
   font-family: Georgia, 'Times New Roman', serif;
   font-size: 14px;
   font-style: italic;
@@ -401,7 +401,7 @@ main {
 }
 
 .result-count {
-  color: #899188;
+  color: #5f6a60;
   font-size: 13px;
 }
 
@@ -554,7 +554,7 @@ main {
 
 .tag-lost {
   background: #f7e9d8;
-  color: #9a6033;
+  color: #8a5329;
 }
 
 .tag-sighted {
@@ -564,7 +564,7 @@ main {
 
 .tag-found {
   background: #e7f0e2;
-  color: #4f7652;
+  color: #436b47;
 }
 
 .tag-adoption {
@@ -580,7 +580,7 @@ main {
 .status-closed,
 .status-removed {
   background: #f0efed;
-  color: #76766f;
+  color: #5f6a60;
 }
 
 .card-content h3 {
@@ -594,7 +594,8 @@ main {
   display: -webkit-box;
   overflow: hidden;
   margin: 0;
-  color: #737b73;
+  color: #667166;
+  overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 1.5;
   -webkit-box-orient: vertical;
@@ -606,7 +607,7 @@ main {
   justify-content: space-between;
   gap: 10px;
   margin-top: 15px;
-  color: #8a9188;
+  color: #5f6a60;
   font-size: 11px;
 }
 
@@ -634,7 +635,7 @@ main {
   padding: 50px 20px;
   border: 1px dashed #d9dfd4;
   border-radius: 12px;
-  color: #788176;
+  color: #5f6a60;
   text-align: center;
 }
 
@@ -763,6 +764,7 @@ main {
   max-width: 680px;
   color: #687369;
   line-height: 1.7;
+  overflow-wrap: anywhere;
 }
 
 .detail-grid {
@@ -779,7 +781,7 @@ main {
 }
 
 .detail-item span {
-  color: #8b9488;
+  color: #666a63;
   font-size: 12px;
 }
 
@@ -787,11 +789,12 @@ main {
   color: #364439;
   font-size: 14px;
   font-weight: 650;
+  overflow-wrap: anywhere;
 }
 
 .private-image-note,
 .helper-text {
-  color: #788176;
+  color: #5f6a60;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -823,7 +826,7 @@ main {
 .editor-heading > p:last-child,
 .form-subsection > p {
   margin: 0;
-  color: #788176;
+  color: #5f6a60;
   font-size: 13px;
 }
 
@@ -1001,12 +1004,16 @@ main {
   gap: 20px;
   border-top: 1px solid #efe9df;
   background: #fffefa;
-  color: #8a9188;
+  color: #5f6a60;
   font-size: 12px;
 }
 
 .footer-brand {
   font-size: 16px;
+}
+
+.footer-brand .brand-accent {
+  color: #5a7045;
 }
 
 .modal-backdrop {
@@ -1092,6 +1099,8 @@ main {
   }
 
   .header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 8px;
   }
 
@@ -1143,6 +1152,10 @@ main {
 @media (max-width: 520px) {
   .brand {
     font-size: 18px;
+  }
+
+  .brand-accent {
+    color: #5a7045;
   }
 
   .brand-mark {
@@ -1256,7 +1269,7 @@ main {
 
 .location-picker-heading p {
   margin: 3px 0 0;
-  color: #788176;
+  color: #5f6a60;
   font-size: 12px;
   line-height: 1.45;
 }
@@ -1325,6 +1338,7 @@ main {
   color: #364439;
   font-size: 13px;
   line-height: 1.35;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 

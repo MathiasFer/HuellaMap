@@ -23,6 +23,7 @@ import {
   buildCreateReportPayload,
   buildLocationFields,
   PHOTO_PUBLICATION_CONSENT_LABEL,
+  validateReportForm,
 } from './reportFormState'
 
 function isSpecies(value: string): value is Species {
@@ -122,10 +123,12 @@ export function ReportEditor({
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setFormError('')
-    if (species === 'UNKNOWN') {
-      setFormError('El análisis no pudo identificar la especie. Selecciónala manualmente para continuar.')
+    const validationError = validateReportForm({ species, size, ageRange, colors, description })
+    if (validationError) {
+      setFormError(validationError)
       return
     }
+    if (species === 'UNKNOWN') return
     const payload: ReportPayload = {
       species,
       sex,
@@ -155,7 +158,7 @@ export function ReportEditor({
   }
 
   return (
-    <form className="editor-card" onSubmit={(event) => void submit(event)} onReset={handleReset}>
+    <form className="editor-card" noValidate onSubmit={(event) => void submit(event)} onReset={handleReset}>
       <div className="editor-heading">
         <p className="eyebrow">{report ? 'ACTUALIZA LA INFORMACIÓN' : 'AYÚDANOS A COMPARTIRLO'}</p>
         <h1>{report ? 'Editar reporte' : 'Publicar un reporte'}</h1>

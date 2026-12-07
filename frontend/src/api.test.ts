@@ -104,12 +104,39 @@ describe('backend report contract', () => {
     expect(result.species).toBe('DOG')
   })
 
-  it('preserves HTTP 404 status for a missing public report', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Report not found' }), { status: 404 }))
+  it('preserves HTTP 404 status without exposing raw backend error details', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      detail: 'Report not found',
+      code: 'REPORT_NOT_FOUND',
+    }), { status: 404 }))
 
     await expect(getReport('missing-report')).rejects.toMatchObject({
       name: 'ApiError',
       status: 404,
+      code: 'REPORT_NOT_FOUND',
+      message: 'No encontramos lo que buscabas.',
+    })
+  })
+
+  it('maps server failures to a Spanish message without technical details', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      detail: 'Internal failure in ReportService at line 42',
+    }), { status: 500 }))
+
+    await expect(getReport('server-error')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 500,
+      message: 'Ocurrió un problema en HuellaMap. Inténtalo nuevamente.',
+    })
+  })
+
+  it('maps network failures to a Spanish connection message', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    await expect(listReports()).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 0,
+      message: 'No pudimos conectar con HuellaMap. Revisa tu conexión e inténtalo nuevamente.',
     })
   })
 

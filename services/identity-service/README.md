@@ -28,7 +28,10 @@ provided at runtime from `/huellamap/<environment>/app/secrets/identity-service`
 ## Realm capabilities
 
 The `huellamap` realm enables self-registration, login, password reset and profile fields
-(username, first name, last name and email). Email verification is disabled until a trusted SMTP
+(username, first name, last name and email). The built-in login, registration and password-reset
+screens use Spanish (`es`) as the default and only supported locale. Because the realm is imported
+only at first creation, applying this localization to an existing realm requires the explicit
+Keycloak administration change described above. Email verification is disabled until a trusted SMTP
 configuration exists. Password-reset email delivery also requires environment-specific SMTP
 configuration; the reset flow is enabled but cannot deliver messages until SMTP is configured.
 New users receive `USER` as the realm default role. `ADMIN` and

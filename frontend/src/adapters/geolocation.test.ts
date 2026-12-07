@@ -59,4 +59,10 @@ describe('browser geolocation adapter', () => {
     expect((failure as GeolocationError).reason).toBe('unsupported')
     expect(geolocationErrorMessage(failure)).toContain('no ofrece geolocalización')
   })
+
+  it('never exposes an unexpected browser exception message', () => {
+    expect(geolocationErrorMessage(new Error('User denied Geolocation'))).toBe(
+      'No se pudo obtener tu ubicación. Reintenta o escribe la dirección manualmente.',
+    )
+  })
 })

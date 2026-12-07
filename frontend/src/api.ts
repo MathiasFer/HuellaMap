@@ -102,26 +102,55 @@ export interface ImageAnalysis {
 
 export class ApiError extends Error {
   readonly status: number
+  readonly code?: string
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
   }
 }
 
 type AuthMode = 'none' | 'required' | 'optional'
 
-async function readApiError(response: Response): Promise<ApiError> {
-  const body = await response.text()
-  let message = body || `Error HTTP ${response.status}`
-  try {
-    const problem = JSON.parse(body) as { detail?: string; message?: string }
-    message = problem.detail || problem.message || message
-  } catch {
-    // The service may return a plain-text error.
+const NETWORK_ERROR_MESSAGE =
+  'No pudimos conectar con HuellaMap. Revisa tu conexión e inténtalo nuevamente.'
+
+function messageForStatus(status: number): string {
+  if (status === 400) return 'Revisa los datos del reporte e inténtalo nuevamente.'
+  if (status === 401) return 'Tu sesión expiró. Inicia sesión nuevamente para continuar.'
+  if (status === 403) return 'No tienes permiso para realizar esta acción.'
+  if (status === 404) return 'No encontramos lo que buscabas.'
+  if (status === 409) return 'El reporte cambió mientras lo actualizabas. Actualiza la página e inténtalo nuevamente.'
+  if (status === 413) return 'La fotografía es demasiado grande.'
+  if (status === 415) return 'El formato de la fotografía no es compatible.'
+  if (status === 429) return 'Demasiadas solicitudes. Espera un momento e inténtalo nuevamente.'
+  if (status === 502 || status === 503 || status === 504) {
+    return 'El servicio no está disponible en este momento. Inténtalo nuevamente.'
   }
-  return new ApiError(response.status, message)
+  if (status >= 500) return 'Ocurrió un problema en HuellaMap. Inténtalo nuevamente.'
+  return 'No se pudo completar la solicitud. Revisa los datos e inténtalo nuevamente.'
+}
+
+async function readApiError(response: Response): Promise<ApiError> {
+  let code: string | undefined
+  try {
+    const problem = await response.json() as { code?: unknown }
+    if (typeof problem.code === 'string') code = problem.code
+  } catch {
+    // Error bodies are not required to be JSON, and technical details are never shown to users.
+  }
+  return new ApiError(response.status, messageForStatus(response.status), code)
+}
+
+async function fetchResponse(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init)
+  } catch (cause) {
+    if (cause instanceof Error && cause.name === 'AbortError') throw cause
+    throw new ApiError(0, NETWORK_ERROR_MESSAGE)
+  }
 }
 
 async function authorizedHeaders(initHeaders: HeadersInit | undefined, authMode: AuthMode): Promise<Headers> {
@@ -139,18 +168,22 @@ async function authorizedHeaders(initHeaders: HeadersInit | undefined, authMode:
 
 async function request<T>(path: string, init: RequestInit = {}, authMode: AuthMode = 'none'): Promise<T> {
   const headers = await authorizedHeaders(init.headers, authMode)
-  let response = await fetch(path, { ...init, headers })
+  let response = await fetchResponse(path, { ...init, headers })
   if (authMode === 'optional' && headers.has('Authorization') && response.status === 401) {
     // The token may expire after the local session check or be rejected by the server.
     const publicHeaders = new Headers(headers)
     publicHeaders.delete('Authorization')
-    response = await fetch(path, { ...init, headers: publicHeaders })
+    response = await fetchResponse(path, { ...init, headers: publicHeaders })
   }
   if (!response.ok) {
     throw await readApiError(response)
   }
   if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  try {
+    return (await response.json()) as T
+  } catch {
+    throw new ApiError(response.status, 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.')
+  }
 }
 
 export function isPrivateReportImage(image: ReportImage): image is PrivateReportImage {
@@ -194,14 +227,18 @@ export async function fetchPrivateImage(
   signal?: AbortSignal,
 ): Promise<Blob> {
   const headers = await authorizedHeaders(undefined, 'required')
-  const response = await fetch(
+  const response = await fetchResponse(
     `/api/reports/${encodeURIComponent(reportId)}/images/${encodeURIComponent(imageId)}`,
     { headers, signal, cache: 'no-store' },
   )
   if (!response.ok) {
     throw await readApiError(response)
   }
-  return response.blob()
+  try {
+    return await response.blob()
+  } catch {
+    throw new ApiError(response.status, 'No pudimos cargar la fotografía. Inténtalo nuevamente.')
+  }
 }
 
 export function analyzeImage(file: File, signal?: AbortSignal): Promise<ImageAnalysis> {

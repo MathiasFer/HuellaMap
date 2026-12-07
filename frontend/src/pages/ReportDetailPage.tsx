@@ -9,22 +9,7 @@ import {
   type Report,
 } from '../api'
 import ReportPhotoGallery from '../components/reports/ReportPhotoGallery'
-
-function friendlyDate(value: string): string {
-  return new Intl.DateTimeFormat('es-EC', { dateStyle: 'medium' }).format(new Date(value))
-}
-
-function statusLabel(status: Report['status']): string {
-  if (status === 'PUBLISHED') return 'Activo'
-  if (status === 'CLOSED') return 'Cerrado'
-  return 'Retirado'
-}
-
-function sexLabel(sex: Report['sex']): string {
-  if (sex === 'MALE') return 'Macho'
-  if (sex === 'FEMALE') return 'Hembra'
-  return 'No identificado'
-}
+import { formatReportDate, reportStatusLabel, sexLabel } from '../format'
 
 function coordinateLabel(report: Report): string {
   return report.latitude == null || report.longitude == null
@@ -95,7 +80,7 @@ export default function ReportDetailPage() {
           <Link className="back-link" to="/dashboard">Volver a mis reportes</Link>
         )}
       </div>
-      {status === 'loading' && <p className="empty-state" role="status">Cargando reporte…</p>}
+      {status === 'loading' && <p className="empty-state" role="status"><span className="spinner" aria-hidden="true" />Cargando reporte…</p>}
       {status === 'not-found' && (
         <div className="detail-card detail-state">
           <h1>No encontramos ese reporte</h1>
@@ -131,7 +116,7 @@ export default function ReportDetailPage() {
           />
           <div className="detail-topline">
             <span className={`tag tag-${report.type.toLowerCase()}`}>{reportTypeLabel(report.type)}</span>
-            <span className={`status status-${report.status.toLowerCase()}`}>{statusLabel(report.status)}</span>
+            <span className={`status status-${report.status.toLowerCase()}`}>{reportStatusLabel(report.status)}</span>
           </div>
           <h1>{speciesLabel(report.species)} {report.sex === 'UNKNOWN' ? '' : `· ${sexLabel(report.sex)}`}</h1>
           <p className="detail-description">{report.description}</p>
@@ -140,8 +125,8 @@ export default function ReportDetailPage() {
             <DetailItem label="Edad aproximada" value={report.ageRange} />
             <DetailItem label="Colores" value={report.colors.join(', ')} />
             <DetailItem label="Ubicación" value={report.locality || coordinateLabel(report)} />
-            <DetailItem label="Publicado" value={friendlyDate(report.createdAt)} />
-            <DetailItem label="Vigente hasta" value={friendlyDate(report.validUntil)} />
+            <DetailItem label="Publicado" value={formatReportDate(report.createdAt)} />
+            <DetailItem label="Vigente hasta" value={formatReportDate(report.validUntil)} />
           </div>
           {isPrivateReport && report.images.length > 0 && (
             <p className="private-image-note">Este reporte no es público; las fotografías solo están disponibles con acceso autorizado.</p>

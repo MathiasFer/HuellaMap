@@ -8,7 +8,17 @@ import {
 import {
   buildCreateReportPayload,
   buildLocationFields,
+  validateReportForm,
+  type ReportFormValues,
 } from './reportFormState'
+
+const VALID_FORM: ReportFormValues = {
+  species: 'DOG',
+  size: 'Mediano',
+  ageRange: 'Adulto',
+  colors: 'café, blanco',
+  description: 'Perro con collar rojo.',
+}
 
 describe('report location payload', () => {
   it('keeps a manual address without inventing coordinates', () => {
@@ -81,5 +91,29 @@ describe('report location payload', () => {
       longitude: -78.48,
       accuracyMeters: 35,
     })
+  })
+})
+
+describe('report form validation', () => {
+  it('accepts complete Spanish report fields', () => {
+    expect(validateReportForm(VALID_FORM)).toBe('')
+  })
+
+  it('requires a manually selected species', () => {
+    expect(validateReportForm({ ...VALID_FORM, species: 'UNKNOWN' })).toContain('Selecciónala manualmente')
+  })
+
+  it('requires size, age, at least one color and a description', () => {
+    expect(validateReportForm({ ...VALID_FORM, size: '   ' })).toBe('Ingresa el tamaño de la mascota.')
+    expect(validateReportForm({ ...VALID_FORM, ageRange: '' })).toBe('Ingresa la edad aproximada.')
+    expect(validateReportForm({ ...VALID_FORM, colors: ' , ' })).toBe('Ingresa al menos un color.')
+    expect(validateReportForm({ ...VALID_FORM, description: ' ' })).toBe('Ingresa una descripción.')
+  })
+
+  it('enforces backend color count and length limits with Spanish messages', () => {
+    expect(validateReportForm({ ...VALID_FORM, colors: 'uno, dos, tres, cuatro, cinco, seis' }))
+      .toBe('Ingresa como máximo 5 colores.')
+    expect(validateReportForm({ ...VALID_FORM, colors: 'a'.repeat(33) }))
+      .toBe('Cada color debe tener 32 caracteres o menos.')
   })
 })
