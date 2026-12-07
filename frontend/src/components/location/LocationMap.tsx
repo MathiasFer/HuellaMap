@@ -7,7 +7,7 @@ const SELECTED_ZOOM = 15
 const TILE_URL =
   import.meta.env.VITE_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 const ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> y colaboradores'
 
 type LeafletModule = typeof import('leaflet')
 
@@ -72,7 +72,9 @@ export default function LocationMap({
         center: [latitude ?? DEFAULT_CENTER[0], longitude ?? DEFAULT_CENTER[1]],
         zoom: DEFAULT_ZOOM,
         attributionControl: true,
+        zoomControl: false,
       })
+      L.control.zoom({ zoomInTitle: 'Acercar', zoomOutTitle: 'Alejar' }).addTo(map)
       L.tileLayer(TILE_URL, { attribution: ATTRIBUTION, maxZoom: 19 }).addTo(map)
       map.on('click', (event) => {
         const { lat, lng } = event.latlng

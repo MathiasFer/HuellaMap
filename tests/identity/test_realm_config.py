@@ -17,6 +17,11 @@ class RealmConfigurationTests(unittest.TestCase):
         cls.clients = {client["clientId"]: client for client in cls.realm["clients"]}
         cls.scopes = {scope["name"]: scope for scope in cls.realm["clientScopes"]}
 
+    def test_login_pages_use_spanish_by_default(self):
+        self.assertTrue(self.realm["internationalizationEnabled"])
+        self.assertEqual(self.realm["supportedLocales"], ["es"])
+        self.assertEqual(self.realm["defaultLocale"], "es")
+
     def test_self_registration_and_default_user_role(self):
         self.assertEqual(self.realm["realm"], "huellamap")
         self.assertTrue(self.realm["enabled"])

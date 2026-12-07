@@ -5,23 +5,8 @@ import {
   speciesLabel,
   type Report,
 } from '../../api'
+import { formatReportDate, reportStatusLabel, sexLabel } from '../../format'
 import ReportPhoto from './ReportPhoto'
-
-function friendlyDate(value: string): string {
-  return new Intl.DateTimeFormat('es-EC', { dateStyle: 'medium' }).format(new Date(value))
-}
-
-function statusLabel(status: Report['status']): string {
-  if (status === 'PUBLISHED') return 'Activo'
-  if (status === 'CLOSED') return 'Cerrado'
-  return 'Retirado'
-}
-
-function sexLabel(sex: Report['sex']): string {
-  if (sex === 'MALE') return 'Macho'
-  if (sex === 'FEMALE') return 'Hembra'
-  return 'No identificado'
-}
 
 export default function ReportList({
   reports,
@@ -38,7 +23,7 @@ export default function ReportList({
   onEdit?: (report: Report) => void
   onClose?: (report: Report) => void
 }) {
-  if (loading) return <p className="empty-state">Cargando reportes…</p>
+  if (loading) return <p className="empty-state" role="status"><span className="spinner" aria-hidden="true" />Cargando reportes…</p>
   if (reports.length === 0) return <p className="empty-state">Todavía no hay reportes para mostrar.</p>
   return (
     <div className="report-grid">
@@ -67,7 +52,7 @@ export default function ReportList({
               <div className="card-content">
                 <div className="card-meta">
                   <span className={`tag tag-${report.type.toLowerCase()}`}>{reportTypeLabel(report.type)}</span>
-                  <span className={`status status-${report.status.toLowerCase()}`}>{statusLabel(report.status)}</span>
+                  <span className={`status status-${report.status.toLowerCase()}`}>{reportStatusLabel(report.status)}</span>
                   {ownerImagePrivacyLabel && (
                     <span className="photo-visibility-tag">{ownerImagePrivacyLabel}</span>
                   )}
@@ -76,7 +61,7 @@ export default function ReportList({
                 <p>{report.description}</p>
                 <div className="card-bottom">
                   <span>⌖ {report.locality || 'Ubicación no especificada'}</span>
-                  <span>{friendlyDate(report.createdAt)}</span>
+                  <span>{formatReportDate(report.createdAt)}</span>
                 </div>
               </div>
             </button>

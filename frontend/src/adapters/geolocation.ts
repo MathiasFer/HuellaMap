@@ -55,7 +55,6 @@ function messageFor(reason: GeolocationErrorReason): string {
 
 export function geolocationErrorMessage(cause: unknown): string {
   if (cause instanceof GeolocationError) return cause.message
-  if (cause instanceof Error && cause.message) return cause.message
   return messageFor('unknown')
 }
 
