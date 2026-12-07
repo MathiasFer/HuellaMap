@@ -9,10 +9,26 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.S3Configuration;
 
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+
 import java.net.URI;
 
 @Configuration
 public class StorageConfig {
+    @Bean
+    S3Presigner s3Presigner(
+            @Value("${huellamap.storage.region}") String region,
+            @Value("${huellamap.storage.signing-endpoint:}") String endpoint) {
+        var builder = S3Presigner.builder()
+                .region(Region.of(region))
+                .credentialsProvider(DefaultCredentialsProvider.create());
+        if (!endpoint.isBlank()) {
+            builder.endpointOverride(URI.create(endpoint))
+                    .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build());
+        }
+        return builder.build();
+    }
+
     @Bean
     S3Client s3Client(
             @Value("${huellamap.storage.region}") String region,

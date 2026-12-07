@@ -62,6 +62,7 @@ huellamap:
     bucket: ${REPORTS_S3_BUCKET:huellamap-reports-local}
     region: ${AWS_REGION:us-east-1}
     endpoint: ${S3_ENDPOINT:}
+    signing-endpoint: ${S3_SIGNING_ENDPOINT:}
   ai:
     groq:
       enabled: ${GROQ_ENABLED:false}

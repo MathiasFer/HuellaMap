@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   analyzeImage,
   createReport,
@@ -6,6 +6,7 @@ import {
   updateReport,
   type ClosureReason,
   type ImageAnalysis,
+  type OwnerClosureReason,
   type Report,
   type ReportPayload,
   type ReportType,
@@ -14,6 +15,7 @@ import {
 } from '../../api'
 import { getCurrentCoordinates, type Coordinates } from '../../adapters/geolocation'
 import { createImagePreview, releaseImagePreview } from '../../adapters/imageSelection'
+import { buildCreateReportPayload, PHOTO_PUBLICATION_CONSENT_LABEL } from './reportFormState'
 
 function defaultDate(): string {
   const date = new Date()
@@ -56,11 +58,13 @@ export function ReportEditor({
   const [locationBusy, setLocationBusy] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState('')
+  const [publishImage, setPublishImage] = useState(false)
   const [analyzing, setAnalyzing] = useState(false)
   const [analysisMessage, setAnalysisMessage] = useState('')
   const [analysisError, setAnalysisError] = useState('')
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     if (!preview) return
@@ -99,9 +103,29 @@ export function ReportEditor({
   const selectImage = (nextFile: File | null) => {
     setFile(nextFile)
     setPreview(nextFile ? createImagePreview(nextFile) : '')
+    setPublishImage(false)
     setAnalyzing(Boolean(nextFile))
     setAnalysisError('')
     setAnalysisMessage(nextFile ? 'Analizando fotografía…' : '')
+    if (!nextFile && fileInputRef.current) {
+      fileInputRef.current.value = ''
+    }
+  }
+
+  const handleReset = () => {
+    setType(report?.type ?? 'LOST')
+    setSpecies(report?.species ?? 'DOG')
+    setSex(report?.sex ?? 'UNKNOWN')
+    setSize(report?.size ?? '')
+    setAgeRange(report?.ageRange ?? '')
+    setColors(report?.colors.join(', ') ?? '')
+    setDescription(report?.description ?? '')
+    setLocality(report?.locality ?? '')
+    setValidUntil(toDateInput(report?.validUntil))
+    setCoordinates(null)
+    setLocationMessage('')
+    setFormError('')
+    selectImage(null)
   }
 
   const captureLocation = async () => {
@@ -146,7 +170,7 @@ export function ReportEditor({
         await updateReport(report.id, payload)
         onSaved('Los cambios se guardaron correctamente.')
       } else {
-        await createReport({ ...payload, type }, file ?? undefined)
+        await createReport(buildCreateReportPayload(payload, type, file, publishImage), file ?? undefined)
         onSaved('Tu reporte se publicó correctamente.')
       }
     } catch (cause) {
@@ -157,7 +181,7 @@ export function ReportEditor({
   }
 
   return (
-    <form className="editor-card" onSubmit={(event) => void submit(event)}>
+    <form className="editor-card" onSubmit={(event) => void submit(event)} onReset={handleReset}>
       <div className="editor-heading">
         <p className="eyebrow">{report ? 'ACTUALIZA LA INFORMACIÓN' : 'AYÚDANOS A COMPARTIRLO'}</p>
         <h1>{report ? 'Editar reporte' : 'Publicar un reporte'}</h1>
@@ -196,14 +220,51 @@ export function ReportEditor({
         <section className="form-subsection">
           <h2>Fotografía</h2>
           <p>Selecciona una imagen o toma una foto. El análisis es una sugerencia editable.</p>
-          <label className="file-picker">
-            <input type="file" accept="image/*" capture="environment" onChange={(event) => selectImage(event.target.files?.[0] ?? null)} />
-            <span aria-hidden="true">＋</span> Elegir o tomar fotografía
-          </label>
+          <div className="file-picker-row">
+            <label className="file-picker">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={(event) => selectImage(event.target.files?.[0] ?? null)}
+              />
+              <span aria-hidden="true">＋</span> Elegir o tomar fotografía
+            </label>
+            {file && (
+              <button
+                type="button"
+                className="button button-light button-small"
+                onClick={() => selectImage(null)}
+              >
+                Quitar fotografía
+              </button>
+            )}
+          </div>
           {preview && <img className="image-preview" src={preview} alt="Vista previa de la fotografía seleccionada" />}
           {analyzing && <p className="message message-info" role="status"><span className="spinner" /> Analizando imagen con HuellaMap…</p>}
           {analysisMessage && !analyzing && <p className="message message-info" role="status">{analysisMessage}</p>}
           {analysisError && <p className="message message-warning" role="status">No se pudo analizar la fotografía: {analysisError} Puedes completar el reporte manualmente.</p>}
+          <div className="consent-box">
+            <label className="consent-checkbox">
+              <input
+                type="checkbox"
+                checked={publishImage}
+                disabled={!file}
+                onChange={(event) => setPublishImage(event.target.checked)}
+              />
+              <span>{PHOTO_PUBLICATION_CONSENT_LABEL}</span>
+            </label>
+            <p className="helper-text">
+              <strong>Fotografía privada (predeterminada):</strong> si dejas esta casilla sin marcar, la foto solo será visible para ti y personal autorizado en tu panel; las fotografías anteriores sin autorización también permanecen privadas.
+            </p>
+            <p className="helper-text">
+              <strong>Fotografía pública:</strong> si marcas la casilla, cualquier visitante podrá ver la imagen en los reportes públicos mientras el reporte siga activo y vigente.
+            </p>
+            {!file && (
+              <p className="helper-text">Selecciona una fotografía para habilitar esta autorización.</p>
+            )}
+          </div>
         </section>
       )}
       <section className="form-subsection">
@@ -236,7 +297,7 @@ export function CloseDialog({
   onCancel: () => void
   onClose: (reason: ClosureReason, note: string) => void
 }) {
-  const [reason, setReason] = useState<ClosureReason>('REUNITED')
+  const [reason, setReason] = useState<OwnerClosureReason>('REUNITED')
   const [note, setNote] = useState('')
   return (
     <div className="modal-backdrop" role="presentation">
@@ -244,7 +305,7 @@ export function CloseDialog({
         <p className="eyebrow">CERRAR REPORTE</p>
         <h2>{speciesLabel(report.species)}</h2>
         <label className="field"><span>Motivo</span>
-          <select value={reason} onChange={(event) => setReason(event.target.value as ClosureReason)}>
+          <select value={reason} onChange={(event) => setReason(event.target.value as OwnerClosureReason)}>
             <option value="REUNITED">Se reunió con su familia</option><option value="ADOPTED">Fue adoptado</option>
             <option value="EXPIRED">El reporte ya no está vigente</option>
           </select>

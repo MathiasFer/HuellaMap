@@ -1,6 +1,9 @@
 package org.huellamap.reports.infrastructure;
 
 import org.junit.jupiter.api.Test;
+import org.huellamap.reports.application.port.ObjectStorage;
+import static org.mockito.Mockito.mock;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -38,7 +41,7 @@ class S3ObjectStorageTest {
                         .build())
                 .build()) {
             client.createBucket(CreateBucketRequest.builder().bucket(BUCKET).build());
-            ObjectStorage storage = new S3ObjectStorage(client, BUCKET);
+            ObjectStorage storage = new S3ObjectStorage(client, mock(S3Presigner.class), BUCKET);
             byte[] content = "private-image".getBytes(StandardCharsets.UTF_8);
 
             String key = storage.put(content, "image/png");

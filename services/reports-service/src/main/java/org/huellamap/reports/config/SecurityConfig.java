@@ -37,7 +37,9 @@ public class SecurityConfig {
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/actuator/health/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/reports", "/api/reports/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/reports/mine").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/reports", "/api/reports/{reportId}",
+                                "/api/reports/{reportId}/images/{imageId}/public-url").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .build();

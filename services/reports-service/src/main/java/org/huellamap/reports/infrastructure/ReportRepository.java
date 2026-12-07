@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static org.huellamap.reports.domain.ReportLocation.approximateCoordinate;
 import static org.springframework.http.HttpStatus.CONFLICT;
 
 @Repository
@@ -86,8 +87,8 @@ public class ReportRepository {
             } else {
                 statement.setDouble(10, request.latitude());
                 statement.setDouble(11, request.longitude());
-                statement.setDouble(12, coarseCoordinate(request.longitude()));
-                statement.setDouble(13, coarseCoordinate(request.latitude()));
+                statement.setDouble(12, approximateCoordinate(request.longitude()));
+                statement.setDouble(13, approximateCoordinate(request.latitude()));
                 statement.setDouble(14, Math.max(request.locationAccuracyMeters(), 50));
             }
             statement.setObject(15, localityId);
@@ -96,9 +97,9 @@ public class ReportRepository {
         });
         for (StoredImage image : images) {
             jdbc.update("""
-                    INSERT INTO report_images (id, report_id, object_key, content_type, size_bytes)
-                    VALUES (?, ?, ?, ?, ?)
-                    """, image.id(), reportId, image.key(), image.contentType(), image.sizeBytes());
+                    INSERT INTO report_images (id, report_id, object_key, content_type, size_bytes, public_display)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """, image.id(), reportId, image.key(), image.contentType(), image.sizeBytes(), image.publicDisplay());
         }
         addProvenance(reportId, publisherId, List.of("type", "species", "sex", "size", "ageRange",
                 "colors", "description", "location", "locationAccuracyMeters", "validUntil", "locality"), "USER");
@@ -211,9 +212,9 @@ public class ReportRepository {
             if (request.longitude() == null) statement.setNull(index++, Types.DOUBLE);
             else statement.setDouble(index++, request.longitude());
             if (request.longitude() == null) statement.setNull(index++, Types.DOUBLE);
-            else statement.setDouble(index++, coarseCoordinate(request.longitude()));
+            else statement.setDouble(index++, approximateCoordinate(request.longitude()));
             if (request.latitude() == null) statement.setNull(index++, Types.DOUBLE);
-            else statement.setDouble(index++, coarseCoordinate(request.latitude()));
+            else statement.setDouble(index++, approximateCoordinate(request.latitude()));
             if (request.locationAccuracyMeters() == null) statement.setNull(index++, Types.DOUBLE);
             else statement.setDouble(index++, Math.max(request.locationAccuracyMeters(), 50));
             if (request.validUntil() == null) statement.setNull(index++, Types.TIMESTAMP_WITH_TIMEZONE);
@@ -256,14 +257,16 @@ public class ReportRepository {
 
     public Optional<ImageObject> findImage(UUID reportId, UUID imageId) {
         return jdbc.query("""
-                SELECT r.publisher_id, i.object_key, i.content_type, i.size_bytes
+                SELECT r.publisher_id, i.object_key, i.content_type, r.status, r.valid_until, i.public_display
                   FROM reports r JOIN report_images i ON i.report_id = r.id
                  WHERE r.id = ? AND i.id = ?
                 """, (rs, row) -> new ImageObject(
                 rs.getObject("publisher_id", UUID.class),
                 rs.getString("object_key"),
                 rs.getString("content_type"),
-                rs.getLong("size_bytes")), reportId, imageId).stream().findFirst();
+                ReportStatus.valueOf(rs.getString("status")),
+                rs.getTimestamp("valid_until").toInstant(),
+                rs.getBoolean("public_display")), reportId, imageId).stream().findFirst();
     }
 
     public boolean hasProcessedEvent(UUID eventId) {
@@ -326,7 +329,7 @@ public class ReportRepository {
 
     private ReportResponse withImages(ReportResponse report) {
         List<ReportImageResponse> images = jdbc.query("""
-                SELECT id, content_type, size_bytes, created_at
+                SELECT id, content_type, size_bytes, created_at, public_display
                   FROM report_images
                  WHERE report_id = ?
                  ORDER BY created_at
@@ -334,7 +337,7 @@ public class ReportRepository {
                 rs.getObject("id", UUID.class),
                 rs.getString("content_type"),
                 rs.getLong("size_bytes"),
-                rs.getTimestamp("created_at").toInstant()), report.id());
+                rs.getTimestamp("created_at").toInstant(), rs.getBoolean("public_display")), report.id());
         return new ReportResponse(
                 report.id(), report.type(), report.species(), report.sex(), report.size(), report.ageRange(),
                 report.colors(), report.description(), report.latitude(), report.longitude(),
@@ -395,10 +398,6 @@ public class ReportRepository {
         return value == null ? null : value.name();
     }
 
-    private static double coarseCoordinate(double coordinate) {
-        return Math.round(coordinate * 1000.0) / 1000.0;
-    }
-
     private static List<String> changedFields(UpdateReportRequest request) {
         List<String> fields = new ArrayList<>();
         if (request.size() != null) fields.add("size");
@@ -414,6 +413,7 @@ public class ReportRepository {
         return fields;
     }
 
-    public record ImageObject(UUID publisherId, String key, String contentType, long sizeBytes) {}
+    public record ImageObject(UUID publisherId, String key, String contentType, ReportStatus status,
+                              Instant validUntil, boolean publicDisplay) {}
     public record OutboxRecord(UUID id, UUID aggregateId, String eventType, String payload) {}
 }

@@ -1,0 +1,347 @@
+openapi: 3.1.0
+info:
+  title: HuellaMap Reports Service
+  version: 0.1.0
+  description: |
+    Public report reads require no token. Protected operations require a Keycloak OIDC
+    access token for the configured Reports audience. The service derives ownership
+    from the validated subject. A ROLE_ADMIN may act on reports and private images
+    owned by another account. The mine endpoint always scopes results to the caller.
+security:
+  - bearerAuth: []
+paths:
+  /api/reports:
+    get:
+      operationId: listPublicReports
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - {name: type, in: query, schema: {$ref: '#/components/schemas/ReportType'}}
+        - {name: species, in: query, schema: {$ref: '#/components/schemas/Species'}}
+        - {name: locality, in: query, schema: {type: string}}
+        - {name: nearLatitude, in: query, schema: {$ref: '#/components/schemas/Latitude'}}
+        - {name: nearLongitude, in: query, schema: {$ref: '#/components/schemas/Longitude'}}
+        - {name: radiusMeters, in: query, description: Requires both nearby coordinates., schema: {type: number, minimum: 1, maximum: 100000, default: 5000}}
+      responses:
+        '200':
+          description: Published, unexpired reports.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/PublicReport'}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      operationId: createReport
+      description: An optional image is private unless the owner explicitly sets publishImage to true in the report part.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [report]
+              properties:
+                report: {$ref: '#/components/schemas/CreateReport'}
+                image: {type: string, format: binary}
+            encoding:
+              report: {contentType: application/json}
+              image: {contentType: 'image/jpeg, image/png, image/webp'}
+      responses:
+        '201': {$ref: '#/components/responses/PrivateReport'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Upload exceeds a configured size limit.}
+        '415': {description: Unsupported request media type.}
+  /api/reports/mine:
+    get:
+      operationId: listMyReports
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Reports owned by the authenticated subject.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/PrivateReport'}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/reports/{reportId}:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    get:
+      operationId: getReport
+      security: [{}, {bearerAuth: []}]
+      description: Everyone receives the public projection of a currently published report. Other reports require the owner or an administrator.
+      responses:
+        '200':
+          description: Current public projection or authorized private report.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/PublicReport'
+                  - $ref: '#/components/schemas/PrivateReport'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      operationId: updateReport
+      description: Only the owner or an administrator may update a published report.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateReport'}
+      responses:
+        '200': {$ref: '#/components/responses/PrivateReport'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/reports/{reportId}/close:
+    post:
+      operationId: closeReport
+      description: Only the owner or an administrator may close a published report. REMOVED requires an administrator.
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CloseReport'}
+      responses:
+        '200': {$ref: '#/components/responses/PrivateReport'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/reports/{reportId}/images/{imageId}:
+    get:
+      operationId: downloadPrivateImage
+      description: The owner or an administrator can download the matching image even after closure or expiry.
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+        - $ref: '#/components/parameters/ImageId'
+      responses:
+        '200':
+          description: Image bytes served inline with no-store.
+          content:
+            image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/webp: {schema: {type: string, format: binary}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/reports/{reportId}/images/{imageId}/public-url:
+    get:
+      operationId: getPublicImageUrl
+      security: []
+      description: |
+        Issues a temporary storage GET URL for an opted-in image attached to a published,
+        unexpired report. Existing images default to private. The URL expires in at most
+        900 seconds and no later than the current report deadline. Previously issued URLs
+        can remain usable until their expiration after a report is closed. Treat the URL
+        as a bearer capability. Use it unchanged, avoid logging or persisting it, and do
+        not attach the Reports token to storage requests. Query parameters are rejected.
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+        - $ref: '#/components/parameters/ImageId'
+      responses:
+        '200':
+          description: Temporary GET URL and its expiration timestamp.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expiresAt]
+                additionalProperties: false
+                properties:
+                  url: {type: string, format: uri}
+                  expiresAt: {type: string, format: date-time}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/reports/analyze-image:
+    post:
+      operationId: analyzeImage
+      description: Analyze a sanitized upload when image analysis is configured. Suggestions require human review.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: {type: string, format: binary}
+            encoding:
+              image: {contentType: 'image/jpeg, image/png, image/webp'}
+      responses:
+        '200':
+          description: Analysis suggestions.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImageAnalysis'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Upload exceeds a configured size limit.}
+        '429': {description: Analysis rate limit exceeded.}
+        '500': {description: Image analysis provider failed.}
+        '503': {description: Image analysis unavailable.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    ReportId: {name: reportId, in: path, required: true, schema: {type: string, format: uuid}}
+    ImageId: {name: imageId, in: path, required: true, schema: {type: string, format: uuid}}
+    Page: {name: page, in: query, schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}}
+    Size: {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+  responses:
+    PrivateReport:
+      description: Private report for an authorized caller.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/PrivateReport'}
+    BadRequest: {description: Invalid identifier, parameter, upload or request body. Service validation errors may include Problem Details.}
+    Unauthorized: {description: Required bearer token is missing or the supplied token is invalid.}
+    Forbidden: {description: Access denied by report ownership or role rules.}
+    NotFound: {description: Unknown report or image, mismatched IDs, or image ineligible for public access.}
+    Conflict: {description: Report cannot be changed in its current state.}
+  schemas:
+    ReportType: {type: string, enum: [LOST, SIGHTED, FOUND, ADOPTION]}
+    Species: {type: string, enum: [DOG, CAT, OTHER]}
+    Sex: {type: string, enum: [MALE, FEMALE, UNKNOWN]}
+    ReportStatus: {type: string, enum: [PUBLISHED, CLOSED, REMOVED]}
+    ClosureReason: {type: string, enum: [REUNITED, ADOPTED, EXPIRED, REMOVED]}
+    Latitude: {type: number, minimum: -90, maximum: 90}
+    Longitude: {type: number, minimum: -180, maximum: 180}
+    PublicReport:
+      type: object
+      description: Allowlisted report fields. Coordinates are approximate and may be absent.
+      additionalProperties: false
+      required: [id, type, species, sex, size, ageRange, colors, description, status, validUntil, createdAt, updatedAt, images]
+      properties:
+        id: {type: string, format: uuid}
+        type: {$ref: '#/components/schemas/ReportType'}
+        species: {$ref: '#/components/schemas/Species'}
+        sex: {$ref: '#/components/schemas/Sex'}
+        size: {type: string}
+        ageRange: {type: string}
+        colors: {type: array, items: {type: string}}
+        description: {type: string, description: User-authored public text. Avoid including personal data.}
+        locality: {type: string, description: User-authored locality label.}
+        latitude: {$ref: '#/components/schemas/Latitude'}
+        longitude: {$ref: '#/components/schemas/Longitude'}
+        validUntil: {type: string, format: date-time}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        status: {type: string, const: PUBLISHED}
+        images: {type: array, items: {$ref: '#/components/schemas/PublicImage'}}
+    PrivateReport:
+      type: object
+      additionalProperties: false
+      required: [id, type, species, sex, size, ageRange, colors, description, status, validUntil, createdAt, updatedAt, publisherId, images]
+      properties:
+        id: {type: string, format: uuid}
+        type: {$ref: '#/components/schemas/ReportType'}
+        species: {$ref: '#/components/schemas/Species'}
+        sex: {$ref: '#/components/schemas/Sex'}
+        size: {type: string}
+        ageRange: {type: string}
+        colors: {type: array, items: {type: string}}
+        description: {type: string, description: User-authored public text. Avoid including personal data.}
+        locality: {type: string, description: User-authored locality label.}
+        latitude: {$ref: '#/components/schemas/Latitude'}
+        longitude: {$ref: '#/components/schemas/Longitude'}
+        status: {$ref: '#/components/schemas/ReportStatus'}
+        validUntil: {type: string, format: date-time}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        publisherId: {type: string, format: uuid}
+        locationAccuracyMeters: {type: number}
+        closureReason: {$ref: '#/components/schemas/ClosureReason'}
+        images: {type: array, items: {$ref: '#/components/schemas/PrivateImage'}}
+    PublicImage:
+      type: object
+      additionalProperties: false
+      required: [id, contentType]
+      properties:
+        id: {type: string, format: uuid}
+        contentType: {type: string, enum: [image/jpeg, image/png, image/webp]}
+    PrivateImage:
+      type: object
+      additionalProperties: false
+      required: [id, contentType, sizeBytes, createdAt, publicDisplay]
+      properties:
+        id: {type: string, format: uuid}
+        contentType: {type: string, enum: [image/jpeg, image/png, image/webp]}
+        sizeBytes: {type: integer, format: int64}
+        createdAt: {type: string, format: date-time}
+        publicDisplay: {type: boolean, description: Stored publication consent. Actual eligibility also depends on report status and expiry.}
+    UpdateReport:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        species: {$ref: '#/components/schemas/Species'}
+        sex: {$ref: '#/components/schemas/Sex'}
+        size: {type: string, maxLength: 80}
+        ageRange: {type: string, maxLength: 80}
+        colors: {type: array, minItems: 1, maxItems: 5, items: {type: string, maxLength: 32}}
+        description: {type: string, maxLength: 2000}
+        latitude: {$ref: '#/components/schemas/Latitude'}
+        longitude: {$ref: '#/components/schemas/Longitude'}
+        locationAccuracyMeters: {type: number, minimum: 0, maximum: 100000}
+        validUntil: {type: string, format: date-time, description: Must be in the future.}
+        locality: {type: string, maxLength: 100}
+      dependentRequired:
+        latitude: [longitude]
+        longitude: [latitude]
+    CreateReport:
+      type: object
+      additionalProperties: false
+      required: [type, species, sex, size, ageRange, colors, description, validUntil]
+      properties:
+        species: {$ref: '#/components/schemas/Species'}
+        sex: {$ref: '#/components/schemas/Sex'}
+        latitude: {$ref: '#/components/schemas/Latitude'}
+        longitude: {$ref: '#/components/schemas/Longitude'}
+        locationAccuracyMeters: {type: number, minimum: 0, maximum: 100000}
+        validUntil: {type: string, format: date-time, description: Must be in the future.}
+        locality: {type: string, maxLength: 100}
+        type: {$ref: '#/components/schemas/ReportType'}
+        size: {type: string, minLength: 1, maxLength: 80}
+        ageRange: {type: string, minLength: 1, maxLength: 80}
+        colors: {type: array, minItems: 1, maxItems: 5, items: {type: string, minLength: 1, maxLength: 32}}
+        description: {type: string, minLength: 1, maxLength: 2000}
+        publishImage: {type: boolean, default: false, description: Explicit owner consent. True requires an image part.}
+      dependentRequired:
+        latitude: [longitude, locationAccuracyMeters]
+        longitude: [latitude, locationAccuracyMeters]
+        locationAccuracyMeters: [latitude, longitude]
+    CloseReport:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {$ref: '#/components/schemas/ClosureReason'}
+        note: {type: string, maxLength: 1000}
+    ImageAnalysis:
+      type: object
+      properties:
+        species: {type: string}
+        ageRange: {type: string}
+        size: {type: string}
+        sex: {type: string}
+        colors: {type: array, items: {type: string}}
+        description: {type: string}
+        confidence: {type: number}
+        humanReviewRequired: {type: boolean}

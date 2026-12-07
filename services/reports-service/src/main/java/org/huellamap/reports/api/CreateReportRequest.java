@@ -25,5 +25,6 @@ public record CreateReportRequest(
         @DecimalMin("-180.0") @DecimalMax("180.0") Double longitude,
         @DecimalMin("0.0") @DecimalMax("100000.0") Double locationAccuracyMeters,
         @NotNull @Future Instant validUntil,
-        @Size(max = 100) String locality) {
+        @Size(max = 100) String locality,
+        boolean publishImage) {
 }
