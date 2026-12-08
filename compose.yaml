@@ -119,7 +119,15 @@ services:
       GROQ_ENABLED: ${LOCAL_GROQ_ENABLED:-false}
       GROQ_API_KEY: ${LOCAL_GROQ_API_KEY:-}
       GROQ_MODEL: ${LOCAL_GROQ_MODEL:-${GROQ_MODEL:-qwen/qwen3.8-27b}}
-      N8N_ENABLED: "false"
+      N8N_ENABLED: ${LOCAL_N8N_ENABLED:-false}
+      N8N_WEBHOOK_URL: ${LOCAL_N8N_WEBHOOK_URL:-http://n8n:5678/webhook/huellamap-report}
+      N8N_WEBHOOK_SECRET: ${LOCAL_N8N_WEBHOOK_SECRET:-}
+      N8N_ALLOW_INSECURE_INTERNAL: "true"
+      N8N_MAX_ATTEMPTS: ${LOCAL_N8N_MAX_ATTEMPTS:-5}
+      N8N_RETRY_DELAY_MS: ${LOCAL_N8N_RETRY_DELAY_MS:-2000}
+      N8N_FAILED_EVENT_RETRY_MS: ${LOCAL_N8N_FAILED_EVENT_RETRY_MS:-60000}
+      N8N_FAILED_EVENT_MAX_BACKOFF_MS: ${LOCAL_N8N_FAILED_EVENT_MAX_BACKOFF_MS:-900000}
+      N8N_RECOVERY_DELAY_MS: ${LOCAL_N8N_RECOVERY_DELAY_MS:-30000}
     ports: !override
       - "127.0.0.1:${LOCAL_REPORTS_PORT:-8282}:8080"
     depends_on: !override
@@ -159,8 +167,18 @@ services:
     ports: !override
       - "127.0.0.1:5680:5678"
     environment:
-      N8N_EDITOR_BASE_URL: http://localhost:5680/
-      WEBHOOK_URL: http://localhost:5680/
+      N8N_EDITOR_BASE_URL: http://127.0.0.1:5680/
+      WEBHOOK_URL: http://127.0.0.1:5680/
+      N8N_SECURE_COOKIE: "false"
+      NODE_FUNCTION_ALLOW_BUILTIN: "fs"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: "all"
+      EXECUTIONS_DATA_SAVE_ON_ERROR: "all"
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "true"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_HIRING_BANNER_ENABLED: "false"
 
 volumes:
   frontend-dependencies:

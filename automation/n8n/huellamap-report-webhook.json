@@ -1,0 +1,633 @@
+{
+  "id": "huellamap-report-automation",
+  "name": "HuellaMap report event automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "huellamap-report",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Evento de reporte HuellaMap",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-120, 300],
+      "webhookId": "huellamap-report",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "huellamap-webhook-secret",
+          "name": "HuellaMap Webhook Secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst stateFile = '/home/node/.n8n/huellamap-automation-state.json';\nlet state = { processed: {}, lastSummary: null };\ntry { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch (error) {}\nconst seen = state.processed ?? {};\nconst input = $json.body ?? $json;\nconst payload = input.payload ?? {};\nconst eventId = input.eventId ?? null;\nconst previous = eventId ? seen[eventId] : null;\nreturn [{\n  json: {\n    eventId,\n    eventType: input.eventType ?? 'Unknown',\n    reportId: payload.reportId ?? input.aggregateId ?? null,\n    reportType: payload.type ?? null,\n    species: payload.species ?? null,\n    reason: payload.reason ?? null,\n    duplicate: Boolean(previous),\n    previousSummary: previous && typeof previous === 'object' ? previous.summary : (state.lastSummary ?? null)\n  }\n}];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Normalizar y deduplicar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "duplicate-condition",
+              "leftValue": "={{ $json.duplicate }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "¿Evento ya procesado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [360, 300]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "event-closed-condition",
+                    "leftValue": "={{ $json.eventType }}",
+                    "rightValue": "ReportClosed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Cierre"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "event-updated-condition",
+                    "leftValue": "={{ $json.eventType }}",
+                    "rightValue": "ReportUpdated",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Actualización"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Creación o actualización"
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Tipo de evento",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [600, 340]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "type-lost-condition",
+                    "leftValue": "={{ $json.reportType }}",
+                    "rightValue": "LOST",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Perdido"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "type-found-condition",
+                    "leftValue": "={{ $json.reportType }}",
+                    "rightValue": "FOUND",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Encontrado"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "type-sighted-condition",
+                    "leftValue": "={{ $json.reportType }}",
+                    "rightValue": "SIGHTED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Avistado"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "type-adoption-condition",
+                    "leftValue": "={{ $json.reportType }}",
+                    "rightValue": "ADOPTION",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Adopción"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Otro"
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Tipo de reporte",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [840, 400]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "name": "summary",
+              "value": "=Reporte de mascota perdida: se busca un {{ ({DOG:'perro',CAT:'gato',OTHER:'animal'})[$json.species] || 'animal' }} en HuellaMap.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Resumen reporte perdido",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1100, 40]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000002",
+              "name": "summary",
+              "value": "=Reporte de mascota encontrada: se encontró un {{ ({DOG:'perro',CAT:'gato',OTHER:'animal'})[$json.species] || 'animal' }} y se busca a su familia.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000007",
+      "name": "Resumen reporte encontrado",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1100, 220]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000003",
+              "name": "summary",
+              "value": "=Reporte de avistamiento: se vio un {{ ({DOG:'perro',CAT:'gato',OTHER:'animal'})[$json.species] || 'animal' }} cerca de la zona reportada.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000008",
+      "name": "Resumen reporte avistado",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1100, 400]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000004",
+              "name": "summary",
+              "value": "=Reporte de adopción: un {{ ({DOG:'perro',CAT:'gato',OTHER:'animal'})[$json.species] || 'animal' }} busca un hogar.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000009",
+      "name": "Resumen reporte adopción",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1100, 580]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000005",
+              "name": "summary",
+              "value": "=Evento de reporte recibido con tipo desconocido; requiere revisión manual.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000000a",
+      "name": "Resumen genérico",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1100, 760]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000006",
+              "name": "summary",
+              "value": "=El reporte se cerró: {{ ({REUNITED:'reunido con su familia',ADOPTED:'adoptado',EXPIRED:'expirado',REMOVED:'retirado'})[$json.reason] || 'cerrado' }}.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000000b",
+      "name": "Resumen cierre de reporte",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [840, 620]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000007",
+              "name": "summary",
+              "value": "=Reporte actualizado en HuellaMap.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000000e",
+      "name": "Resumen reporte actualizado",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [840, 780]
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst stateFile = '/home/node/.n8n/huellamap-automation-state.json';\nlet state = { processed: {}, lastSummary: null };\ntry { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch (error) {}\nstate.processed = state.processed ?? {};\nconst item = $json;\nif (item.eventId) {\n  state.processed[item.eventId] = { at: Date.now(), summary: item.summary };\n  const ids = Object.keys(state.processed);\n  if (ids.length > 1000) {\n    ids.sort((a, b) => (state.processed[a]?.at ?? 0) - (state.processed[b]?.at ?? 0)).slice(0, ids.length - 1000).forEach((id) => delete state.processed[id]);\n  }\n}\nstate.lastSummary = item.summary;\nfs.writeFileSync(stateFile, JSON.stringify(state));\nreturn [{ json: {\n  accepted: true,\n  eventId: item.eventId,\n  eventType: item.eventType,\n  reportType: item.reportType,\n  summary: item.summary\n} }];"
+      },
+      "id": "a1000000-0000-4000-8000-00000000000c",
+      "name": "Registrar resumen idempotente",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1400, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { accepted: true, duplicate: false, eventId: $json.eventId, eventType: $json.eventType, reportType: $json.reportType, summary: $json.summary } }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "a1000000-0000-4000-8000-00000000000d",
+      "name": "Responder evento procesado",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1640, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { accepted: true, duplicate: true, eventId: $json.eventId, summary: $json.previousSummary } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1000000-0000-4000-8000-00000000000e",
+      "name": "Responder evento duplicado",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [600, 120]
+    }
+  ],
+  "connections": {
+    "Evento de reporte HuellaMap": {
+      "main": [
+        [
+          {
+            "node": "Normalizar y deduplicar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar y deduplicar": {
+      "main": [
+        [
+          {
+            "node": "¿Evento ya procesado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Evento ya procesado?": {
+      "main": [
+        [
+          {
+            "node": "Responder evento duplicado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tipo de evento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tipo de evento": {
+      "main": [
+        [
+          {
+            "node": "Resumen cierre de reporte",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumen reporte actualizado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tipo de reporte",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tipo de reporte": {
+      "main": [
+        [
+          {
+            "node": "Resumen reporte perdido",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumen reporte encontrado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumen reporte avistado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumen reporte adopción",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumen genérico",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resumen reporte perdido": {
+      "main": [
+        [
+          {
+            "node": "Registrar resumen idempotente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resumen reporte encontrado": {
+      "main": [
+        [
+          {
+            "node": "Registrar resumen idempotente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resumen reporte avistado": {
+      "main": [
+        [
+          {
+            "node": "Registrar resumen idempotente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resumen reporte adopción": {
+      "main": [
+        [
+          {
+            "node": "Registrar resumen idempotente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resumen genérico": {
+      "main": [
+        [
+          {
+            "node": "Registrar resumen idempotente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resumen cierre de reporte": {
+      "main": [
+        [
+          {
+            "node": "Registrar resumen idempotente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resumen reporte actualizado": {
+      "main": [
+        [
+          {
+            "node": "Registrar resumen idempotente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registrar resumen idempotente": {
+      "main": [
+        [
+          {
+            "node": "Responder evento procesado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "c1000000-0000-4000-8000-000000000001",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

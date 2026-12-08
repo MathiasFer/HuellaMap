@@ -1,7 +1,9 @@
 package org.huellamap.reports.infrastructure;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -10,9 +12,18 @@ import org.springframework.web.client.RestClientException;
 
 import java.time.Duration;
 import java.net.URI;
+import java.util.Set;
 
 @Component
 public class N8nWebhookClient {
+    /**
+     * Automation must not receive photographs, signed URLs, access tokens, contact data, private
+     * exact locations, descriptions or internal actor identifiers. Only these non-sensitive
+     * fields are forwarded even if the outbox payload grows in the future.
+     */
+    private static final Set<String> ALLOWED_PAYLOAD_FIELDS =
+            Set.of("reportId", "type", "species", "reason", "status", "closureReason");
+
     private final RestClient client;
     private final ObjectMapper objectMapper;
     private final boolean enabled;
@@ -23,7 +34,8 @@ public class N8nWebhookClient {
             ObjectMapper objectMapper,
             @Value("${huellamap.events.n8n-enabled:false}") boolean enabled,
             @Value("${huellamap.events.n8n-webhook-url}") String webhookUrl,
-            @Value("${huellamap.events.n8n-webhook-secret:}") String webhookSecret) {
+            @Value("${huellamap.events.n8n-webhook-secret:}") String webhookSecret,
+            @Value("${huellamap.events.n8n-allow-insecure-internal:false}") boolean allowInsecureInternal) {
         this.objectMapper = objectMapper;
         this.enabled = enabled;
         this.webhookUrl = webhookUrl;
@@ -38,8 +50,10 @@ public class N8nWebhookClient {
             boolean localHttp = "http".equalsIgnoreCase(uri.getScheme())
                     && ("localhost".equalsIgnoreCase(uri.getHost()) || "127.0.0.1".equals(uri.getHost()));
             if (uri.getHost() == null
-                    || (!"https".equalsIgnoreCase(uri.getScheme()) && !localHttp)) {
-                throw new IllegalStateException("An enabled n8n webhook must use HTTPS outside loopback development.");
+                    || (!"https".equalsIgnoreCase(uri.getScheme()) && !localHttp && !allowInsecureInternal)) {
+                throw new IllegalStateException(
+                        "An enabled n8n webhook must use HTTPS outside loopback development."
+                                + " Set the explicit internal-network opt-in only for the local Compose network.");
             }
             if (webhookSecret == null || webhookSecret.isBlank()) {
                 throw new IllegalStateException("The enabled n8n webhook secret is not configured.");
@@ -57,7 +71,7 @@ public class N8nWebhookClient {
             throw new IllegalStateException("The n8n webhook consumer is disabled.");
         }
         try {
-            String json = objectMapper.writeValueAsString(event);
+            String json = objectMapper.writeValueAsString(sanitize(event));
             client.post()
                     .uri(webhookUrl)
                     .header("X-HuellaMap-Webhook-Secret", webhookSecret)
@@ -71,5 +85,20 @@ public class N8nWebhookClient {
         } catch (RestClientException exception) {
             throw new IllegalStateException("The internal n8n webhook delivery failed.", exception);
         }
+    }
+
+    private ReportEventEnvelope sanitize(ReportEventEnvelope event) {
+        ObjectNode sanitized = objectMapper.createObjectNode();
+        JsonNode payload = event.payload();
+        if (payload != null && payload.isObject()) {
+            for (String field : ALLOWED_PAYLOAD_FIELDS) {
+                JsonNode value = payload.get(field);
+                if (value != null && !value.isNull()) {
+                    sanitized.set(field, value);
+                }
+            }
+        }
+        return new ReportEventEnvelope(
+                event.eventId(), event.aggregateId(), event.eventType(), event.occurredAt(), sanitized);
     }
 }
