@@ -1,0 +1,53 @@
+{
+  "name": "automation-n8n",
+  "root": "automation/n8n",
+  "projectType": "application",
+  "namedInputs": {
+    "default": [
+      "{projectRoot}/**/*",
+      "{workspaceRoot}/compose.yaml",
+      "{workspaceRoot}/.env.example"
+    ]
+  },
+  "targets": {
+    "validate": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node automation/n8n/validate-workflow.mjs"
+      },
+      "inputs": ["default"]
+    },
+    "serve": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose --profile automation up -d n8n"
+      },
+      "inputs": ["default"]
+    },
+    "import": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node automation/n8n/import-workflow.mjs"
+      },
+      "inputs": ["default"]
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node automation/n8n/test-workflow.mjs"
+      },
+      "inputs": ["default"]
+    },
+    "logs": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose --profile automation logs -f n8n"
+      }
+    }
+  }
+}

@@ -163,22 +163,35 @@ py tests/e2e/test_optional_image_analysis_browser.py
 
 `ReportCreated`, `ReportUpdated`, and `ReportClosed` events are written to `outbox_event` in the
 same transaction as the report mutation. The publisher claims events with a database lease and
-retries failures without blocking the user request. The event publisher and n8n consumer are disabled by default (`N8N_ENABLED=false`), so new events
-remain durable and unpublished in PostgreSQL's outbox instead of accumulating against Kafka's
-finite retention. When deliberately enabled, the publisher drains the outbox and the consumer
-retries delivery until the internal HTTPS webhook succeeds, then records the event ID. Existing
-Kafka records are not marked in `processed_event` until n8n handles them. The webhook receives the
-event ID in `Idempotency-Key` and the shared secret in
-`X-HuellaMap-Webhook-Secret`; neither is logged. The n8n installation must store/deduplicate that
-idempotency key before adding any non-idempotent downstream effects.
+retries failures without blocking the user request. The event publisher and n8n consumer are
+disabled by default (`N8N_ENABLED=false`), so new events remain durable and unpublished in
+PostgreSQL's outbox instead of accumulating against Kafka's finite retention. When deliberately
+enabled, the publisher drains the outbox and the consumer forwards a sanitized envelope to the
+internal webhook.
 
-[`n8n/huellamap-report-webhook.json`](./n8n/huellamap-report-webhook.json) is a versioned,
-inactive workflow with a Header Auth webhook and a 202 acknowledgement. Before activation, import
-it in the private n8n instance, create an n8n Header Auth credential with the exact header name,
-bind it to the webhook node, and provide the matching secret from
-The n8n editor and webhook must be private; any non-loopback `N8N_WEBHOOK_URL` must use HTTPS.
-QA and Production deployment remain deferred; no n8n SSM secret bundle or security-group rule is
-created by the Reports provisioning script.
+The consumer retries a failing webhook a bounded number of times (`N8N_MAX_ATTEMPTS`, default 5).
+After exhaustion it stores the full message, event ID, event type, attempt count, and last error in
+PostgreSQL `failed_event`; `FailedEventRecovery` then retries with capped exponential backoff.
+Malformed messages are stored without a retry schedule for inspection, so they cannot loop forever
+or disappear silently. If the database is unavailable after a successful webhook call, the Kafka
+offset is not committed and the broker redelivers the event. Delivery is at-least-once; n8n
+deduplicates the stable event ID, so duplicate delivery does not repeat the automation effect.
+
+The webhook receives the event ID in `Idempotency-Key` and the shared secret in
+`X-HuellaMap-Webhook-Secret`; neither is logged. Only `reportId`, `type`, `species`, `reason`,
+`status`, and `closureReason` are forwarded from the payload. Photographs, object keys, signed
+URLs, access tokens, descriptions, contact data, and precise private coordinates are never sent.
+The n8n installation must store/deduplicate that idempotency key before adding any non-idempotent
+downstream effects.
+
+[`automation/n8n/huellamap-report-webhook.json`](../../automation/n8n/huellamap-report-webhook.json)
+  is the versioned, inactive workflow with a Header Auth production webhook, Spanish summaries,
+  report-type branching, update/closure handling, and idempotent duplicate responses. The reproducible
+import and activation script is
+[`automation/n8n/import-workflow.mjs`](../../automation/n8n/import-workflow.mjs). The n8n editor and
+webhook must be private; any non-loopback `N8N_WEBHOOK_URL` must use HTTPS except for the explicit
+local Compose internal-network opt-in. QA and Production deployment remain deferred; no n8n SSM
+secret bundle or security-group rule is created by the Reports provisioning script.
 
 ## Local environment
 

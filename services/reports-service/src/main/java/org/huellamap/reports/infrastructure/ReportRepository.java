@@ -293,6 +293,79 @@ public class ReportRepository {
     @Transactional
     public void markEventProcessed(UUID eventId) {
         jdbc.update("INSERT INTO processed_event (event_id) VALUES (?) ON CONFLICT DO NOTHING", eventId);
+        resolveFailedEvent(eventId);
+    }
+
+    @Transactional
+    public void recordFailedEvent(UUID eventId, String eventType, String payload, String diagnostic,
+                                  Instant nextAttemptAt) {
+        String error = diagnostic == null ? null : diagnostic.substring(0, Math.min(1000, diagnostic.length()));
+        if (eventId != null) {
+            int updated = jdbc.update("""
+                    UPDATE failed_event
+                       SET event_type = COALESCE(?, event_type), payload = ?, attempts = attempts + 1,
+                           last_error = ?, next_attempt_at = ?, updated_at = now()
+                     WHERE event_id = ? AND resolved_at IS NULL
+                    """, eventType, payload, error, timestamp(nextAttemptAt), eventId);
+            if (updated > 0) return;
+        }
+        jdbc.update("""
+                INSERT INTO failed_event (event_id, event_type, payload, attempts, last_error, next_attempt_at)
+                VALUES (?, ?, ?, 1, ?, ?)
+                """, eventId, eventType, payload, error, timestamp(nextAttemptAt));
+    }
+
+    public Optional<FailedEventRecord> claimFailedEvent() {
+        return jdbc.query("""
+                WITH candidate AS (
+                    SELECT id FROM failed_event
+                     WHERE resolved_at IS NULL
+                       AND next_attempt_at IS NOT NULL
+                       AND next_attempt_at <= now()
+                     ORDER BY next_attempt_at
+                     FOR UPDATE SKIP LOCKED
+                     LIMIT 1
+                )
+                UPDATE failed_event event
+                   SET next_attempt_at = now() + interval '2 minutes',
+                       attempts = attempts + 1,
+                       updated_at = now()
+                  FROM candidate
+                 WHERE event.id = candidate.id
+                 RETURNING event.id, event.event_id, event.payload, event.attempts
+                """, (rs, row) -> new FailedEventRecord(
+                rs.getObject("id", UUID.class),
+                rs.getObject("event_id", UUID.class),
+                rs.getString("payload"),
+                rs.getInt("attempts"))).stream().findFirst();
+    }
+
+    @Transactional
+    public void resolveFailedEvent(UUID eventId) {
+        jdbc.update("""
+                UPDATE failed_event
+                   SET resolved_at = now(), next_attempt_at = NULL, updated_at = now()
+                 WHERE event_id = ? AND resolved_at IS NULL
+                """, eventId);
+    }
+
+    @Transactional
+    public void markFailedEventResolved(UUID failedEventId) {
+        jdbc.update("""
+                UPDATE failed_event
+                   SET resolved_at = now(), next_attempt_at = NULL, updated_at = now()
+                 WHERE id = ? AND resolved_at IS NULL
+                """, failedEventId);
+    }
+
+    @Transactional
+    public void rescheduleFailedEvent(UUID failedEventId, String diagnostic, Instant nextAttemptAt) {
+        String error = diagnostic == null ? null : diagnostic.substring(0, Math.min(1000, diagnostic.length()));
+        jdbc.update("""
+                UPDATE failed_event
+                   SET last_error = ?, next_attempt_at = ?, updated_at = now()
+                 WHERE id = ? AND resolved_at IS NULL
+                """, error, timestamp(nextAttemptAt), failedEventId);
     }
 
     public Optional<OutboxRecord> claimOutboxRecord() {
@@ -411,6 +484,10 @@ public class ReportRepository {
         }
     }
 
+    private static Timestamp timestamp(Instant instant) {
+        return instant == null ? null : Timestamp.from(instant);
+    }
+
     private static String enumName(Enum<?> value) {
         return value == null ? null : value.name();
     }
@@ -438,4 +515,5 @@ public class ReportRepository {
     public record ImageObject(UUID publisherId, String key, String contentType, ReportStatus status,
                               Instant validUntil, boolean publicDisplay) {}
     public record OutboxRecord(UUID id, UUID aggregateId, String eventType, String payload) {}
+    public record FailedEventRecord(UUID id, UUID eventId, String payload, int attempts) {}
 }
