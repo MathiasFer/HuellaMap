@@ -1,0 +1,45 @@
+{
+  "environment": "qa",
+  "status": "staged",
+  "requiresVerifiedOriginTls": true,
+  "publicOrigin": "https://matiasfernandezqa1.distribuidauce.org",
+  "identity": {
+    "KC_HOSTNAME": "https://matiasfernandezqa1.distribuidauce.org/auth",
+    "KC_HOSTNAME_STRICT": true,
+    "KC_PROXY_HEADERS": "xforwarded"
+  },
+  "reports": {
+    "OIDC_ISSUER_URI": "https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap",
+    "OIDC_JWKS_URI": "https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap/protocol/openid-connect/certs",
+    "OIDC_AUDIENCE": "reports-service"
+  },
+  "frontend": {
+    "VITE_OIDC_AUTHORITY": "https://matiasfernandezqa1.distribuidauce.org/auth/realms/huellamap",
+    "VITE_OIDC_CLIENT_ID": "huellamap-web"
+  },
+  "webClient": {
+    "addRedirectUris": [
+      "https://matiasfernandezqa1.distribuidauce.org/oidc/callback"
+    ],
+    "addWebOrigins": [
+      "https://matiasfernandezqa1.distribuidauce.org"
+    ],
+    "addPostLogoutRedirectUris": [
+      "https://matiasfernandezqa1.distribuidauce.org/"
+    ]
+  },
+  "nativeClients": {
+    "huellamap-android": {
+      "callback": "com.huellamap.app://auth/callback",
+      "logout": "com.huellamap.app://auth/logout"
+    },
+    "huellamap-desktop": {
+      "callback": "http://127.0.0.1:49152/oauth/callback",
+      "logout": "http://127.0.0.1:49152/oauth/logout"
+    }
+  },
+  "academicDemo": {
+    "allowHttpOriginForAuthentication": false,
+    "productionAllowed": false
+  }
+}
