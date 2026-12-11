@@ -476,7 +476,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("register", "login", "persisted", "short-session", "idle-session"), required=True)
     parser.add_argument("--state-file", type=Path, required=True)
+    parser.add_argument("--validate-session-policy", action="store_true",
+                        help="Validate token rotation and logout using an existing QA test account.")
     args = parser.parse_args()
+    if args.validate_session_policy and args.mode != "login":
+        parser.error("--validate-session-policy requires --mode login")
 
     issuer = os.environ.get(
         "IDENTITY_ISSUER",
@@ -528,6 +532,18 @@ def main():
             reject_privileged_role_assignment(discovery, tokens["access_token"], claims["sub"])
             print("PASS: manipulated registration or role requests cannot assign ADMIN or ORGANIZATION")
 
+        if args.validate_session_policy:
+            origin = urllib.parse.urlsplit(issuer)
+            reports_mine = urllib.parse.urlunsplit(
+                (origin.scheme, origin.netloc, "/api/reports/mine", "", "")
+            )
+            with open_url(reports_mine, headers={"Authorization": "Bearer " + tokens["access_token"]}) as response:
+                assert response.status == 200, "Authenticated Reports request failed."
+            print("PASS: authenticated Reports request")
+
+        if args.mode == "register" or args.validate_session_policy:
+            assert int(claims["exp"]) - int(claims["iat"]) == 300
+            assert "offline_access" not in claims.get("scope", "").split()
             refreshed = refresh_tokens(discovery, tokens["refresh_token"])
             refreshed_claims = assert_token(
                 refreshed["access_token"],

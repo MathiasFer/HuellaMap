@@ -9,8 +9,12 @@ failures=0
 run_suite() {
   local name="$1"
   local path="$2"
+  local runner="bash"
+  case "$path" in
+    *.py) runner="python3" ;;
+  esac
   echo "=== $name ==="
-  if bash "$path"; then
+  if "$runner" "$path"; then
     echo "=== $name: PASS ==="
   else
     echo "=== $name: FAIL ==="
@@ -22,8 +26,12 @@ run_suite "account-guard" "$SCRIPT_DIR/test-account-guard.sh"
 run_suite "release" "$SCRIPT_DIR/test-release.sh"
 run_suite "promotion" "$SCRIPT_DIR/test-promotion.sh"
 run_suite "deploy-services" "$SCRIPT_DIR/test-deploy-services.sh"
+run_suite "rds-activation" "$SCRIPT_DIR/test-rds-activation.sh"
+run_suite "rds-activation-publisher" "$SCRIPT_DIR/test-rds-activation-publisher.py"
+run_suite "rds-gate1-recovery" "$SCRIPT_DIR/test-rds-gate1-recovery.py"
 run_suite "ssm-connectivity" "$SCRIPT_DIR/test-ssm-connectivity.sh"
 run_suite "nginx-config" "$SCRIPT_DIR/test-nginx-config.sh"
+run_suite "n8n-deploy" "$SCRIPT_DIR/test-n8n-deploy.sh"
 
 if ((failures > 0)); then
   echo "$failures test file(s) failed."

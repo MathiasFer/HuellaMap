@@ -1,0 +1,8 @@
+# Pass explicitly after reviewing the synthetic-only plan.
+reports_ecs = {
+  autoscaling            = {}
+  synthetic_load_seconds = 540
+  mode                   = "synthetic"
+  image_digest           = "sha256:8ab55d2e4ce92dc6c14ffd8b41637964e7d039c0a4b04b43c6142ed147d65438"
+  execution_role_arn     = "arn:aws:iam::485209667102:role/LabRole"
+}

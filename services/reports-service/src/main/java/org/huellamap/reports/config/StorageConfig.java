@@ -1,5 +1,6 @@
 package org.huellamap.reports.config;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -14,6 +15,7 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import java.net.URI;
 
 @Configuration
+@ConditionalOnProperty(name = "huellamap.storage.provider", havingValue = "direct", matchIfMissing = true)
 public class StorageConfig {
     @Bean
     S3Presigner s3Presigner(

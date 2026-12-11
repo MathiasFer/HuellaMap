@@ -4,6 +4,23 @@ locals {
   # The SSM parameter value is marked sensitive by the provider, but the
   # resolved AMI identifier is public information.
   ami_id = nonsensitive(coalesce(var.ami_id, try(data.aws_ssm_parameter.ami[0].value, "")))
+
+  bootstrap = templatefile("${path.module}/templates/user-data.sh.tftpl", {
+    environment = var.environment
+    aws_region  = var.aws_region
+
+    # HM-22: the instance bootstraps from the active release manifest in SSM
+    # Parameter Store. The deploy script, its library and the static Nginx
+    # entry configuration are gzip-compressed and Base64-encoded to stay
+    # reduce the user-data payload.
+    release_lib_gzip_b64    = base64gzip(file("${path.module}/../../../../scripts/lib/release.sh"))
+    deploy_script_gzip_b64  = base64gzip(file("${path.module}/../../../../scripts/deploy-services.sh"))
+    identity_fence_gzip_b64 = base64gzip(replace(file("${path.module}/../../../../scripts/install-qa-identity-fence.sh"), "\r\n", "\n"))
+    nginx_conf_gzip_b64     = base64gzip(file("${path.module}/templates/huellamap-nginx.conf"))
+  })
+  bootstrap_base64 = base64encode(local.bootstrap)
+  # EC2 accepts at most 16 KiB before Base64. Cloud-init unpacks gzip payloads.
+  bootstrap_user_data = length(local.bootstrap_base64) > 21844 ? base64gzip(local.bootstrap) : local.bootstrap_base64
 }
 
 data "aws_ssm_parameter" "ami" {
@@ -21,18 +38,7 @@ resource "aws_launch_template" "this" {
 
   image_id      = local.ami_id
   instance_type = var.instance_type
-  user_data = base64encode(templatefile("${path.module}/templates/user-data.sh.tftpl", {
-    environment = var.environment
-    aws_region  = var.aws_region
-
-    # HM-22: the instance bootstraps from the active release manifest in SSM
-    # Parameter Store. The deploy script, its library and the static Nginx
-    # entry configuration are gzip-compressed and Base64-encoded to stay
-    # inside the 16 KiB user-data limit.
-    release_lib_gzip_b64   = base64gzip(file("${path.module}/../../../../scripts/lib/release.sh"))
-    deploy_script_gzip_b64 = base64gzip(file("${path.module}/../../../../scripts/deploy-services.sh"))
-    nginx_conf_gzip_b64    = base64gzip(file("${path.module}/templates/huellamap-nginx.conf"))
-  }))
+  user_data     = local.bootstrap_user_data
 
   update_default_version = true
 

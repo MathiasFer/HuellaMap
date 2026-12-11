@@ -1,0 +1,71 @@
+locals {
+  intermediary_routes = var.intermediary_routes == null ? {} : { live = var.intermediary_routes }
+  reports_paths       = try(var.intermediary_routes.forward, false) ? ["/api/reports", "/api/reports/*"] : ["/__hm36_reports_parked"]
+}
+
+resource "aws_lb_target_group" "intermediary_api" {
+  for_each    = local.intermediary_routes
+  name        = "${var.name}-api"
+  vpc_id      = var.vpc_id
+  target_type = "ip"
+  port        = local.port
+  protocol    = "HTTP"
+
+  health_check {
+    path     = "/actuator/health"
+    matcher  = "200"
+    interval = 15
+  }
+
+  tags       = var.tags
+  depends_on = [terraform_data.guard]
+}
+
+resource "aws_lb_listener_rule" "intermediary_public" {
+  for_each     = local.intermediary_routes
+  listener_arn = each.value.public_listener_arn
+  priority     = 241
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.this.arn
+  }
+  condition {
+    host_header { values = ["qa.huellamap.dynv6.net"] }
+  }
+  condition {
+    path_pattern { values = local.reports_paths }
+  }
+}
+
+resource "aws_lb_listener_rule" "intermediary_api" {
+  for_each     = local.intermediary_routes
+  listener_arn = each.value.private_listener_arn
+  priority     = 241
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.intermediary_api[each.key].arn
+  }
+  condition {
+    path_pattern { values = local.reports_paths }
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "intermediary_from_api" {
+  for_each                     = local.intermediary_routes
+  security_group_id            = aws_security_group.task.id
+  referenced_security_group_id = each.value.private_security_group_id
+  ip_protocol                  = "tcp"
+  from_port                    = local.port
+  to_port                      = local.port
+}
+
+resource "aws_vpc_security_group_egress_rule" "intermediary_api_to_task" {
+  for_each                     = local.intermediary_routes
+  security_group_id            = each.value.private_security_group_id
+  referenced_security_group_id = aws_security_group.task.id
+  ip_protocol                  = "tcp"
+  from_port                    = local.port
+  to_port                      = local.port
+}

@@ -119,8 +119,65 @@ Use an automation-only SSM prefix, for example `/huellamap/<env>/automation/`:
 - Verify no security group or ALB rule publishes 5678 or 5680.
 - Verify the proxy serves only `/webhook/` on the internal TLS endpoint.
 - Verify unauthenticated webhook requests return HTTP 403.
-- Verify the workflow execution appears in the editor after a real report event.
+- Verify the expected webhook response and deduplication after a synthetic report event. The private deployment does not save raw execution payloads that can contain the shared webhook header.
 - Verify duplicate delivery returns the stored summary and does not repeat the branch effect.
 - Verify `failed_event` drains after a controlled n8n outage.
 - Verify the n8n volume and encryption key are included in backup/restore tests.
 - Run the n8n security audit command supported by the pinned release before enabling production.
+
+## HM-37 deployment interface
+
+The versioned automation artifacts are compose.yaml, the environment files,
+the workflow export and the host scripts. Use the same SSM entry point for
+QA and PROD. Bind n8n to loopback and keep its data under the mounted
+persistent volume. Routine deploys do not need an AWS Console or editor
+session. The deployment verifies its AWS account, data host and exact
+environment-specific automation SSM prefix before operating.
+
+Validate offline from the repository root:
+
+```powershell
+node automation/n8n/validate-workflow.mjs
+docker compose -f automation/n8n/compose.yaml config --quiet
+& 'C:/Program Files/Git/bin/bash.exe' tests/cicd/test-n8n-deploy.sh
+& 'C:/Program Files/Git/bin/bash.exe' scripts/deploy-n8n.sh --environment qa --mode all --dry-run
+& 'C:/Program Files/Git/bin/bash.exe' scripts/deploy-n8n.sh --environment prod --mode all --dry-run
+```
+
+On a new environment, a maintainer provisions the two SecureStrings once.
+If a volume or n8n installation already exists, recover the original
+encryption key first. Never generate a replacement key for that volume.
+
+```powershell
+.\scripts\provision-n8n-secrets.ps1 -Environment qa -AwsProfile huellamap-qa -AutoGenerate
+```
+
+After approved provisioning and with environment-scoped AWS credentials
+available to the runner, HM-37 should invoke:
+
+```bash
+# Initial deployment, or a change to Compose, runtime config, or image:
+bash scripts/deploy-n8n.sh --environment qa --mode all
+# Workflow artifact changed and the same runtime is already healthy:
+bash scripts/deploy-n8n.sh --environment qa --mode import
+# Post-deployment check:
+bash scripts/deploy-n8n.sh --environment qa --mode verify
+```
+
+Use prod in place of qa with the protected PROD credentials and configuration.
+PROD deployment requires a reviewed immutable n8n image digest. The QA config pins the selected tag by digest. The PROD example requires a reviewed digest before use. Selective CI/CD
+should trigger workflow-only imports when the versioned n8n workflow changes
+and use the full deployment mode when runtime or deployment files change.
+Serialize deployment per environment. The host also takes a per-environment
+lock. Workflow and credential hashes allow an unchanged import to skip the
+container restart. Docker Compose can retain an unchanged container; a changed
+workflow restarts the existing container to register the active webhook.
+
+Complete the first owner account setup through the existing private access
+procedure if it has not been done. Provision the internal HTTPS webhook
+proxy and restricted security group before enabling Reports delivery.
+The loopback Compose port cannot receive requests from the separate
+application host and must stay private. The verify command checks local
+health and rejects an unauthenticated webhook. Validate authenticated
+delivery from Reports as the integration acceptance test. Existing
+credentials and execution state must be backed up with the data volume.
