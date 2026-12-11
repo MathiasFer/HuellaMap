@@ -1,0 +1,25 @@
+[Unit]
+Description=HM-36 isolated private S3 intermediary
+After=hm36-storage-credentials.service
+Wants=hm36-storage-credentials.service
+
+[Service]
+Type=simple
+User=hm36-storage
+Group=hm36-storage
+EnvironmentFile=/etc/hm36-storage/pilot.env
+Environment=AWS_EC2_METADATA_DISABLED=true
+UnsetEnvironment=AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_WEB_IDENTITY_TOKEN_FILE
+ExecStartPre=/opt/hm36-storage/venv/bin/python /opt/hm36-storage/verify_boundary.py
+ExecStart=/opt/hm36-storage/venv/bin/python /opt/hm36-storage/server.py
+IPAddressDeny=169.254.169.254/32
+IPAddressDeny=fd00:ec2::254/128
+RestrictAddressFamilies=AF_UNIX AF_INET
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+Restart=on-failure

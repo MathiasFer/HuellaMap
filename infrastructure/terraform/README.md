@@ -273,4 +273,8 @@ Until the templates are completed, production actions fail fast.
 - ADR: `docs/adr/0003-production-account-onboarding.md`
 - ADR: `docs/adr/0004-amazon-ecr-container-registry.md`
 - ADR: `docs/adr/0005-ec2-auto-scaling-compute.md`
+- ADR: `docs/adr/0006-persistent-data-infrastructure.md`
+- ADR: `docs/adr/0007-automated-cicd-pipelines.md`
+- ADR: `docs/adr/0008-n8n-automation-integration.md`
+- ADR: `docs/adr/0009-ecs-service-scaling-and-api-gateway.md`
 - Stack inputs and outputs: `stacks/platform/README.md`

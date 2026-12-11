@@ -16,7 +16,7 @@ enable_s3_gateway_endpoint = false
 alb_ingress_cidr_blocks = ["0.0.0.0/0"]
 alb_listener_ports      = [80, 443]
 app_ports               = [8080]
-data_ports              = [5432, 9200, 9092]
+data_ports              = [5432, 9200, 9092, 8443]
 app_egress_cidr_blocks  = ["0.0.0.0/0"]
 
 # HM-20 Stage A: compute exists and registers with the target group, but the
@@ -26,6 +26,8 @@ lb_default_action  = "forward"
 lb_https_enabled   = true
 lb_certificate_arn = "arn:aws:acm:us-east-1:485209667102:certificate/8f1639a8-7caa-4541-a536-dc5191a263f3"
 
+# Update only after testing an encrypted replacement launch in QA.
+compute_ami_id                 = "ami-000d209a4fc9822c4"
 compute_instance_type          = "t3.small"
 compute_min_size               = 1
 compute_desired_capacity       = 1
@@ -37,4 +39,81 @@ data_private_ip = "10.10.10.10"
 extra_tags = {
   Ticket = "HM-16"
   Sprint = "Sprint-1"
+}
+
+# Keep the isolated HM-36 pilot in Terraform state without running tasks.
+reports_ecs = {
+  desired_count      = 0
+  mode               = "synthetic"
+  image_digest       = "sha256:8ab55d2e4ce92dc6c14ffd8b41637964e7d039c0a4b04b43c6142ed147d65438"
+  execution_role_arn = "arn:aws:iam::485209667102:role/LabRole"
+}
+
+# Preserve the deployed internal API Gateway pilot in ordinary QA plans.
+reports_http_api = {
+  issuer             = "https://qa.huellamap.dynv6.net/auth/realms/huellamap"
+  origin_server_name = "qa.huellamap.dynv6.net"
+}
+
+# Shared QA application pilot cluster. Disposable workloads are parked by default.
+identity_ecs_pilot = {
+  use_rds         = true
+  identity_digest = "sha256:f90257c0df97e1d3db6841044631dbfbae899743196e92af211edc23f6bc8c0c"
+  postgres_digest = "sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf"
+  desired_count   = 0
+  private_https   = true
+}
+
+reports_real_pilot = {
+  use_rds       = true
+  image_digest  = "sha256:271a2f0ce396560359ff32c814212dc2796d1f8a0d866b292869da7ab9206127"
+  desired_count = 0
+}
+
+# Private migration target. Existing application connection settings stay in place.
+postgres_rds = {
+  engine_version = "16.16"
+  instance_class = "db.t4g.small"
+}
+
+# Live Identity runs independently on ECS. Reports and the frontend remain on EC2.
+identity_qa_ecs = {
+  digest        = "sha256:8223d2afbbdeaa2c9fc0754a594b60e56193fa3da5bf550c17661537c2c5f3b6"
+  rds_ca_sha256 = "b1711d12bae51838581281e23b6cb97b1074016873b4dafc80ed14002462dd77"
+  desired_count = 1
+  forward_auth  = true
+}
+
+# Keep the independently deployed QA intermediary managed across subsequent plans.
+qa_reports_broker = true
+
+reports_ecs_intermediary = {
+  desired_count = 1
+  environment = {
+    KAFKA_BOOTSTRAP_SERVERS = "127.0.0.1:1"
+    N8N_ENABLED             = "false"
+    OIDC_AUDIENCE           = "reports-service"
+    OIDC_ISSUER_URI         = "https://qa.huellamap.dynv6.net/auth/realms/huellamap"
+    OIDC_JWKS_URI           = "https://qa.huellamap.dynv6.net/auth/realms/huellamap/protocol/openid-connect/certs"
+    REPORTS_DB_URL          = "jdbc:postgresql://huellamap-qa-postgres.cqarz6u49ade.us-east-1.rds.amazonaws.com:5432/reports?sslmode=verify-full&sslrootcert=/tmp/reports-rds.pem"
+    REPORTS_DB_USER         = "reports"
+  }
+  execution_role_arn = "arn:aws:iam::485209667102:role/LabRole"
+  forward_reports    = true
+  image_digest       = "sha256:fd6bdada2472b5aeae0089e7bce300070eb2d228487d46bc25a9baafcb4033d4"
+  intermediary = {
+    origin                = "https://huellamap-qa-reports-broker-439f90acf9ef90e6.elb.us-east-1.amazonaws.com:8443"
+    rds_ca_sha256         = "b1711d12bae51838581281e23b6cb97b1074016873b4dafc80ed14002462dd77"
+    rds_security_group_id = "sg-07c77796530ecd798"
+    renewer_image         = "485209667102.dkr.ecr.us-east-1.amazonaws.com/huellamap/reports-service@sha256:8a7c0709b6d84fef7a23ca666dc7169838ebc4b44d9bf643c927aeb60e61921d"
+    security_group_id     = "sg-0a3421a01d0789178"
+  }
+  mode = "intermediary"
+  secrets = {
+    BROKER_CLIENT_P12     = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/reports-service/ecs/BROKER_CLIENT_P12"
+    BROKER_RENEWAL_CA     = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/reports-service/ecs/BROKER_RENEWAL_CA"
+    BROKER_SERVER_CA      = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/reports-service/ecs/BROKER_SERVER_CA"
+    BROKER_STORE_PASSWORD = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/reports-service/ecs/BROKER_STORE_PASSWORD"
+    REPORTS_DB_PASSWORD   = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/rds/cutover/reports/DB_PASSWORD"
+  }
 }

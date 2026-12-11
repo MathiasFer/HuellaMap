@@ -1,5 +1,6 @@
 package org.huellamap.reports.infrastructure;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.huellamap.reports.application.PublicPhotoAccess;
 import org.huellamap.reports.application.port.ObjectStorage;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,6 +21,7 @@ import java.time.Duration;
 import java.util.UUID;
 
 @Component
+@ConditionalOnProperty(name = "huellamap.storage.provider", havingValue = "direct", matchIfMissing = true)
 public class S3ObjectStorage implements ObjectStorage {
     private final S3Client s3;
     private final S3Presigner presigner;

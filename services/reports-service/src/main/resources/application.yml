@@ -69,6 +69,7 @@ huellamap:
     max-results: ${GEOCODING_MAX_RESULTS:5}
     user-agent: ${GEOCODING_USER_AGENT:HuellaMap/1.0 (+https://huellamap.local)}
   storage:
+    provider: ${REPORTS_STORAGE_PROVIDER:direct}
     bucket: ${REPORTS_S3_BUCKET:huellamap-reports-local}
     region: ${AWS_REGION:us-east-1}
     endpoint: ${S3_ENDPOINT:}

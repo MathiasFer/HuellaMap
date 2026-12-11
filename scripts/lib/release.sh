@@ -49,6 +49,203 @@ service_health_path() {
   printf '%s' "$3"
 }
 
+# --- Durable RDS cutover activation -------------------------------------------
+#
+# A service-specific activation marker lives in SSM Parameter Store so that a
+# replacement EC2 host and every later release apply the approved managed
+# database override instead of the previous database configuration.
+#
+# The marker is absent before cutover. Once present it is mandatory: an
+# unreadable, malformed, or incomplete marker aborts the deployment rather than
+# silently falling back. The marker contains no secret values. The password is
+# read at deploy time from the referenced SecureString, and the public RDS CA
+# bundle is fetched from the audited AWS trust store and checked against a
+# pinned SHA-256 fingerprint.
+
+RDS_CA_URL="${RDS_CA_URL:-https://truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem}"
+RDS_ACTIVATION_OVERRIDE=""
+RDS_ACTIVATION_CA=""
+
+rds_activation_parameter() {
+  local environment="${1:-}"
+  local service="${2:-}"
+  printf '/huellamap/%s/rds/activation/%s' "$environment" "$service"
+}
+
+rds_activation_password_env() {
+  case "${1:-}" in
+    identity-service) printf 'HM36_RDS_IDENTITY_SERVICE_DB_PASSWORD' ;;
+    reports-service) printf 'HM36_RDS_REPORTS_SERVICE_DB_PASSWORD' ;;
+    *) return 1 ;;
+  esac
+}
+
+rds_activation_ca_env() {
+  case "${1:-}" in
+    identity-service) printf 'HM36_RDS_IDENTITY_SERVICE_CA_FILE' ;;
+    reports-service) printf 'HM36_RDS_REPORTS_SERVICE_CA_FILE' ;;
+    *) return 1 ;;
+  esac
+}
+
+# rds_activation_prepare <environment> <service> <runtime_dir>
+#
+# Returns 0 when an activation was applied (RDS_ACTIVATION_OVERRIDE is set and
+# the password/CA environment variables are exported), 1 when the service is
+# not activated, and 2 on any failure that must stop the deployment.
+rds_activation_prepare() {
+  local environment="${1:-}"
+  local service="${2:-}"
+  local runtime_dir="${3:-}"
+  local parameter error_file value metadata override_path ca_path
+  local password_parameter password password_env ca_env
+
+  if [[ -z "$environment" || -z "$service" || -z "$runtime_dir" ]]; then
+    echo "::error::rds_activation_prepare requires environment, service and runtime directory." >&2
+    return 2
+  fi
+  if ! password_env="$(rds_activation_password_env "$service")" ||
+    ! ca_env="$(rds_activation_ca_env "$service")"; then
+    echo "::error::No RDS activation contract exists for service '$service'." >&2
+    return 2
+  fi
+
+  parameter="$(rds_activation_parameter "$environment" "$service")"
+  error_file="$(mktemp)"
+  if ! value="$(aws ssm get-parameter --region "$region" --name "$parameter" \
+    --query Parameter.Value --output text 2>"$error_file")"; then
+    if grep -qi 'ParameterNotFound' "$error_file"; then
+      rm -f "$error_file"
+      return 1
+    fi
+    echo "::error::RDS activation state for $service could not be read; refusing to fall back to the previous database configuration." >&2
+    sed 's/^/  /' "$error_file" >&2 || true
+    rm -f "$error_file"
+    return 2
+  fi
+  rm -f "$error_file"
+
+  # shellcheck disable=SC2016
+  if ! metadata="$(python3 - "$value" "$service" "$runtime_dir" \
+    "$password_env" "$ca_env" "$RDS_CA_URL" <<'PY'
+import hashlib
+import json
+import os
+import sys
+import urllib.request
+
+raw_document, service, runtime_dir, password_env, ca_env, ca_url = sys.argv[1:7]
+document = json.loads(raw_document)
+
+def reject():
+    sys.exit(3)
+
+if not isinstance(document, dict) or document.get("schema") != 1 or document.get("service") != service:
+    reject()
+purpose = document.get("purpose")
+if purpose not in ("pilot", "cutover"):
+    reject()
+database = document.get("database")
+if database not in ("keycloak", "reports"):
+    reject()
+expected_password = "/huellamap/qa/rds/%s/%s/DB_PASSWORD" % (purpose, database)
+if document.get("password_parameter") != expected_password:
+    reject()
+if document.get("ca_url") != ca_url:
+    reject()
+fingerprint = document.get("ca_sha256")
+if not isinstance(fingerprint, str) or len(fingerprint) != 64:
+    reject()
+
+override = document.get("override")
+if not isinstance(override, dict):
+    reject()
+services = override.get("services")
+if not isinstance(services, dict) or set(services) != {service}:
+    reject()
+block = services[service]
+if not isinstance(block, dict):
+    reject()
+environment = block.get("environment")
+if not isinstance(environment, dict):
+    reject()
+
+role = database if purpose == "cutover" else database + "_" + purpose
+url_key, user_key, password_key = (
+    ("KC_DB_URL", "KC_DB_USERNAME", "KC_DB_PASSWORD")
+    if service == "identity-service"
+    else ("REPORTS_DB_URL", "REPORTS_DB_USER", "REPORTS_DB_PASSWORD")
+)
+url = environment.get(url_key, "")
+if not isinstance(url, str) or not url.startswith("jdbc:postgresql://") or not url.split("?", 1)[0].endswith("/" + role):
+    reject()
+if "sslmode=verify-full" not in url or "sslrootcert=" not in url:
+    reject()
+if environment.get(user_key) != role:
+    reject()
+placeholder = "${%s:?pass the service-specific SecureString to Compose}" % password_env
+if environment.get(password_key) != placeholder:
+    reject()
+volumes = block.get("volumes")
+ca_placeholder = "${%s:?stage the RDS CA bundle}" % ca_env
+if not isinstance(volumes, list) or not any(
+    isinstance(volume, dict) and volume.get("source") == ca_placeholder for volume in volumes
+):
+    reject()
+
+with urllib.request.urlopen(ca_url, timeout=20) as response:
+    ca = response.read(1_000_000)
+if b"-----BEGIN CERTIFICATE-----" not in ca:
+    reject()
+if hashlib.sha256(ca).hexdigest() != fingerprint:
+    print("The pinned RDS CA fingerprint does not match the AWS trust store.", file=sys.stderr)
+    sys.exit(4)
+
+os.makedirs(runtime_dir, mode=0o700, exist_ok=True)
+os.chmod(runtime_dir, 0o700)
+ca_path = os.path.join(runtime_dir, service + ".pem")
+with open(ca_path, "wb") as stream:
+    stream.write(ca)
+os.chmod(ca_path, 0o644)
+override_path = os.path.join(runtime_dir, service + ".override.json")
+with open(override_path, "w", encoding="utf-8", newline="\n") as stream:
+    json.dump(override, stream, indent=2, sort_keys=True)
+    stream.write("\n")
+os.chmod(override_path, 0o600)
+print(json.dumps({
+    "override": override_path,
+    "ca": ca_path,
+    "password_parameter": expected_password,
+}))
+PY
+  )"; then
+    echo "::error::RDS activation state for $service is invalid; refusing to fall back to the previous database configuration." >&2
+    return 2
+  fi
+
+  override_path="$(printf '%s' "$metadata" | python3 -c 'import json, sys; print(json.load(sys.stdin)["override"])')" || return 2
+  ca_path="$(printf '%s' "$metadata" | python3 -c 'import json, sys; print(json.load(sys.stdin)["ca"])')" || return 2
+  password_parameter="$(printf '%s' "$metadata" | python3 -c 'import json, sys; print(json.load(sys.stdin)["password_parameter"])')" || return 2
+
+  if ! password="$(aws ssm get-parameter --region "$region" --name "$password_parameter" \
+    --with-decryption --query Parameter.Value --output text 2>/dev/null)"; then
+    echo "::error::The RDS activation password for $service is unavailable; refusing to fall back to the previous database configuration." >&2
+    return 2
+  fi
+  if [[ ! "$password" =~ ^[a-f0-9]{64}$ ]]; then
+    echo "::error::The RDS activation password for $service is malformed; refusing to start." >&2
+    unset password
+    return 2
+  fi
+
+  export "${password_env}=${password}"
+  export "${ca_env}=${ca_path}"
+  unset password
+  RDS_ACTIVATION_OVERRIDE="$override_path"
+  RDS_ACTIVATION_CA="$ca_path"
+  return 0
+}
+
 # --- Manifest validation ------------------------------------------------------
 #
 # manifest_validate <file> <expected_environment>
@@ -369,4 +566,29 @@ frontend_verify_checksum() {
     return 1
   fi
   echo "Frontend artifact checksum verified for ${file}."
+}
+
+# QA Identity uses an explicit marker so a missing or unreadable value
+# cannot start a second database writer after compute migration.
+qa_compute_target() {
+  local service="${1:?service required}"
+  case "$service" in identity-service|reports-service) ;; *) return 1 ;; esac
+  local target
+  if ! target="$(aws ssm get-parameter --region us-east-1 \
+      --name "/huellamap/qa/compute/activation/$service" \
+      --query Parameter.Value --output text 2>/dev/null)"; then
+    echo "::error::QA $service compute activation is unavailable." >&2
+    return 1
+  fi
+  case "$target" in
+    ec2|ecs) printf '%s\n' "$target" ;;
+    *)
+      echo "::error::QA $service compute activation is invalid." >&2
+      return 1
+      ;;
+  esac
+}
+
+qa_identity_compute_target() {
+  qa_compute_target identity-service
 }

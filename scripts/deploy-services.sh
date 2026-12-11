@@ -153,6 +153,22 @@ resolve_service_arrays() {
     exit 1
   fi
 
+  if [[ "$environment" == "qa" && "$render_only" != true ]]; then
+    local compute_target service_name
+    local -a eligible=()
+    for service_name in "${services[@]}"; do
+      if [[ "$service_name" == "identity-service" || "$service_name" == "reports-service" ]]; then
+        compute_target="$(qa_compute_target "$service_name")" || exit 1
+        if [[ "$compute_target" == "ecs" ]]; then
+          echo "Compute activation: $service_name deployment delegated to ECS."
+          continue
+        fi
+      fi
+      eligible+=("$service_name")
+    done
+    services=("${eligible[@]}")
+  fi
+
   svc_repo=()
   svc_digest=()
   svc_loop=()
@@ -362,11 +378,35 @@ else
 fi
 
 manifest_validate "$manifest_file" "$environment" >/dev/null
-resolve_service_arrays
 if [[ "$from_active" != true ]] && ! resolve_registry; then
   echo "::error::Could not resolve the ECR registry from the validated deployment configuration." >&2
   exit 1
 fi
+resolve_service_arrays
+
+# --- Durable RDS activation (service-specific, fail closed) -------------------
+# Every release and replacement-host boot consults the durable activation
+# marker after taking the deploy lock. A service with an active marker always
+# starts against the approved managed database. An unreadable or malformed
+# marker aborts the deployment instead of falling back to the old database.
+activation_overrides=()
+activation_dir="$project_dir/.rds-runtime"
+for service in "${services[@]}"; do
+  activation_status=0
+  rds_activation_prepare "$environment" "$service" "$activation_dir" || activation_status=$?
+  case "$activation_status" in
+    0)
+      activation_overrides+=("$RDS_ACTIVATION_OVERRIDE")
+      echo "RDS activation: $service starts against its approved managed database."
+      ;;
+    1)
+      ;;
+    *)
+      echo "::error::Refusing to deploy $service because its RDS activation state could not be applied." >&2
+      exit 1
+      ;;
+  esac
+done
 
 # --- Docker and Compose availability -----------------------------------------
 if ! command -v curl >/dev/null 2>&1; then
@@ -475,6 +515,11 @@ if [[ -n "$public_url" ]]; then
   printf '%s\n' "$public_url" >"$www_dir/.public-url"
 fi
 
+if ((${#services[@]} == 0)); then
+  echo "Frontend synchronization complete. No services are assigned to EC2."
+  exit 0
+fi
+
 # --- Compose file -------------------------------------------------------------
 compose_file="$project_dir/compose.yaml"
 render_compose_file "$compose_file"
@@ -485,6 +530,9 @@ compose_args=(
   --project-directory "$project_dir"
   --file "$compose_file"
 )
+for override in "${activation_overrides[@]}"; do
+  compose_args+=(--file "$override")
+done
 
 if ! login_to_ecr; then
   exit 1

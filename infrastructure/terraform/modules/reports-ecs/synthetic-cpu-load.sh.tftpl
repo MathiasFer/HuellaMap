@@ -1,0 +1,9 @@
+(
+    # Keep health checks running while the previous revision drains.
+    sleep 180
+    echo HM36_CPU_LOAD_START
+    timeout -s KILL ${seconds} busybox sha256sum /dev/zero >/dev/null 2>&1 &
+    timeout -s KILL ${seconds} busybox sha256sum /dev/zero >/dev/null 2>&1 &
+    wait
+    echo HM36_CPU_LOAD_END
+) &

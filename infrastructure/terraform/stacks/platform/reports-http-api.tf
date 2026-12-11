@@ -1,0 +1,32 @@
+variable "reports_http_api" {
+  description = "Optional QA-only Reports HTTP API pilot."
+  type = object({
+    issuer             = string
+    origin_server_name = string
+    rate_limit         = optional(number, 5)
+    burst_limit        = optional(number, 10)
+    log_retention_days = optional(number, 7)
+  })
+  default = null
+}
+
+module "reports_http_api" {
+  count  = var.reports_http_api == null ? 0 : 1
+  source = "../../modules/reports-http-api"
+
+  name                  = "${var.project_name}-${var.environment}-reports-pilot"
+  environment           = var.environment
+  config                = var.reports_http_api
+  vpc_id                = module.networking.vpc_id
+  private_subnet_ids    = module.networking.private_subnet_ids
+  certificate_arn       = var.lb_certificate_arn
+  app_security_group_id = module.security.app_security_group_id
+  tags                  = var.extra_tags
+
+  depends_on = [terraform_data.account_guard]
+}
+
+output "reports_http_api_url" {
+  description = "Default execute-api HTTPS endpoint for the QA Reports pilot."
+  value       = one(module.reports_http_api[*].url)
+}
