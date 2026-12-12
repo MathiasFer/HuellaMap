@@ -26,6 +26,13 @@ locals {
   identity_pilot_https       = try(var.identity_ecs_pilot.private_https, false)
   identity_pilot_hostname    = "identity.fargate-pilot.huellamap.internal"
   identity_pilot_issuer_host = local.identity_pilot_https ? "https://${local.identity_pilot_hostname}:8443/auth" : "http://127.0.0.1:8080/auth"
+
+  # HM-46: the parked pilot runs the OIDC probe registered in task definition revision 4
+  # (tests/identity/test_oidc_integration.py at 7222d45). Embedding the live test file coupled
+  # this task definition to unrelated test edits and forced a replacement on every change.
+  # Changing the probe is a deliberate new pilot revision: update the file and the hash together.
+  identity_pilot_probe_path   = "${path.module}/files/identity-pilot-oidc-probe.py"
+  identity_pilot_probe_sha256 = "01e802713dd5e8c44a5becebec6e9a694228799f0e97483d13ab42afc3241287"
 }
 
 resource "aws_ecs_cluster" "identity_pilot" {
@@ -85,6 +92,10 @@ resource "aws_ecs_task_definition" "identity_pilot" {
     precondition {
       condition     = !local.identity_pilot_rds || var.postgres_rds != null
       error_message = "Enable the private QA RDS target before configuring this pilot for RDS."
+    }
+    precondition {
+      condition     = filesha256(local.identity_pilot_probe_path) == local.identity_pilot_probe_sha256
+      error_message = "The pinned Identity pilot OIDC probe changed. Review it as a new pilot revision and update identity_pilot_probe_sha256."
     }
   }
   runtime_platform {
@@ -169,7 +180,7 @@ resource "aws_ecs_task_definition" "identity_pilot" {
         entryPoint = ["/bin/sh", "-ec"]
         command = [<<-EOT
           apk add --no-cache openssl >/dev/null
-          printf '%s' '${filebase64("${path.module}/../../../../tests/identity/test_oidc_integration.py")}' | base64 -d > /tmp/oidc-test.py
+          printf '%s' '${filebase64(local.identity_pilot_probe_path)}' | base64 -d > /tmp/oidc-test.py
           export IDENTITY_TEST_USERNAME="hm36-$(python -c 'import secrets; print(secrets.token_hex(6))')"
           export IDENTITY_TEST_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
           if [ -n "$PILOT_TLS_CA" ]; then
