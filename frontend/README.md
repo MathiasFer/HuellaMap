@@ -64,6 +64,12 @@ distance only with a centre), and pages of 20. The whole search lives in the URL
 `species`, `sex`, `breed`, `color`, `locality`, `animalSize`, `ageRange`, `lat`, `lng`, `radius`,
 `sort`, `page`), so it can be shared and survives back/forward navigation.
 
+The search centre, whether from geolocation or a map click, is rounded to 3 decimals (about 110 m)
+before it reaches the URL or the request: the same precision as public report coordinates. The
+centre moves at most about 80 m, which is small against the smallest offered radius of 1 km. The
+page pins `strict-origin-when-cross-origin`, so map tile and gateway requests never receive the
+search URL as a referrer, and the frontend has no logging or telemetry of the location.
+
 Search results carry the public coordinates already approximated by Search Service; the map shows
 markers only for results that have them, and every result stays in the list. Selecting a marker
 opens the report. No bearer token is sent: the route is anonymous, and a supplied token would be
@@ -73,7 +79,8 @@ validated against the strict Search audience that web session tokens do not need
 for loopback). In QA the route is served by the API Gateway stage URL documented in
 `docs/hm-44-gateway-integration.md`. When the route is not deployed behind the configured origin
 (HTTP 404), the page tells the user that search is unavailable and falls back to the plain Reports
-listing. For local development, `VITE_SEARCH_PROXY_TARGET` points the Vite `/api/search` proxy at a
+listing. When the URL carried criteria, it also states that none of them were applied and offers to
+clear them. For local development, `VITE_SEARCH_PROXY_TARGET` points the Vite `/api/search` proxy at a
 running Search Service; otherwise it uses `VITE_API_PROXY_TARGET`.
 
 Tests: `src/search/searchCriteria.test.ts` and `src/searchApi.test.ts` (unit),

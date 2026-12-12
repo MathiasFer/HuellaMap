@@ -260,6 +260,11 @@ describe('reports search page', () => {
     expect(await screen.findByText('Descripción legacy')).toBeTruthy()
     expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/reports'))).toBe(true)
     expect(screen.queryByRole('button', { name: 'Reintentar' })).toBeNull()
+    // The criteria in the URL were not applied, and the page says so instead of implying they were.
+    expect(screen.getByText(/No se aplicaron tu búsqueda, filtros, ubicación, orden ni página/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar criterios no aplicados' }))
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/reports'))
+    expect(screen.queryByText(/No se aplicaron tu búsqueda/)).toBeNull()
   })
 
   it('opens report details from a marker and from the list', async () => {

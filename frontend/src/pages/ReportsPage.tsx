@@ -122,6 +122,17 @@ export default function ReportsPage() {
           <p className="message message-info" role="status">
             La búsqueda y los filtros no están disponibles en este momento. Te mostramos los reportes más recientes.
           </p>
+          {(hasActiveFilters(criteria) || criteria.sort !== null || criteria.page > 0) && (
+            <div className="search-unavailable-ignored">
+              <p className="message message-warning">
+                No se aplicaron tu búsqueda, filtros, ubicación, orden ni página: la lista muestra todos los reportes
+                publicados, del más reciente al más antiguo.
+              </p>
+              <button className="button button-light" type="button" onClick={() => apply(EMPTY_CRITERIA)}>
+                Quitar criterios no aplicados
+              </button>
+            </div>
+          )}
         </div>
         <ReportFeed />
       </>
