@@ -181,6 +181,46 @@ class ReportsServiceIntegrationTest {
     }
 
     @Test
+    void upgradesV7FailedEventsToClassifiedRetriesAndDeadLetters() throws Exception {
+        jdbc.execute("CREATE DATABASE reports_hm43_upgrade");
+        String url = POSTGRES.getJdbcUrl().replace("/reports?", "/reports_hm43_upgrade?");
+        var migration = org.flywaydb.core.Flyway.configure()
+                .dataSource(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+        try (var connection = java.sql.DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+             var sql = connection.createStatement()) {
+            sql.execute("CREATE EXTENSION postgis");
+            migration.target("7").load().migrate();
+            sql.execute("""
+                    INSERT INTO failed_event (id, event_id, event_type, payload, attempts, next_attempt_at, resolved_at)
+                    VALUES ('20000000-0000-4000-8000-000000000001', gen_random_uuid(), 'ReportCreated', '{}', 9,
+                            now(), NULL),
+                           ('20000000-0000-4000-8000-000000000002', NULL, NULL, 'not json', 1, NULL, NULL),
+                           ('20000000-0000-4000-8000-000000000003', gen_random_uuid(), 'ReportCreated', '{}', 3,
+                            NULL, now())
+                    """);
+            migration.target("8").load().migrate();
+            try (var row = sql.executeQuery("""
+                    SELECT id::text, attempts, unavailable_retries, last_failure_kind,
+                           dead_lettered_at IS NOT NULL, next_attempt_at IS NOT NULL
+                      FROM failed_event ORDER BY id
+                    """)) {
+                assertTrue(row.next());
+                assertEquals(0, row.getInt(2), "scheduled legacy row gets a fresh failure budget");
+                assertEquals(9, row.getInt(3));
+                assertEquals(null, row.getString(4));
+                assertEquals(false, row.getBoolean(5));
+                assertEquals(true, row.getBoolean(6));
+                assertTrue(row.next());
+                assertEquals("MALFORMED", row.getString(4), "unscheduled legacy row becomes a dead letter");
+                assertEquals(true, row.getBoolean(5));
+                assertTrue(row.next());
+                assertEquals(3, row.getInt(2), "resolved rows are untouched");
+                assertEquals(false, row.getBoolean(5));
+            }
+        }
+    }
+
+    @Test
     void backfillRequiresAdminAndResumesAfterARolledBackBatch() throws Exception {
         var owner = UUID.randomUUID();
         var from = jdbc.queryForObject("SELECT clock_timestamp()", java.sql.Timestamp.class).toInstant();

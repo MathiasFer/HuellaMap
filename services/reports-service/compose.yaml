@@ -86,36 +86,82 @@ services:
           aws --endpoint-url http://s3mock:5000 s3api create-bucket --bucket "$$REPORTS_S3_BUCKET"
         fi
 
+  # n8n state (workflows, credentials, executions) and the automation deduplication schema.
+  # Local only: passwords come from the ignored .env and the port is never published.
+  n8n-db:
+    profiles: ["automation"]
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_DB: n8n
+      POSTGRES_USER: n8n_admin
+      POSTGRES_PASSWORD: ${N8N_DB_ADMIN_PASSWORD:-}
+      N8N_DB_PASSWORD: ${N8N_DB_PASSWORD:-}
+      N8N_AUTOMATION_DB_PASSWORD: ${N8N_AUTOMATION_DB_PASSWORD:-}
+    volumes:
+      - n8n-db-data:/var/lib/postgresql/data
+      - ../../automation/n8n/db:/automation-db:ro
+      - ../../automation/n8n/db/init-local.sh:/docker-entrypoint-initdb.d/10-automation.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U n8n_admin -d n8n"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 256m
+    restart: unless-stopped
+
   n8n:
     profiles: ["automation"]
-    image: n8nio/n8n:1.88.0
+    # Same immutable image as the QA deployment (automation/n8n/environments/qa.env).
+    image: n8nio/n8n:1.123.104@sha256:3d8517236ee23a242d503c8fdddea67f363d0c0127cdda3b872f4770b46347bd
+    entrypoint: ["tini", "--"]
     command:
       - sh
       - -c
       - |
-        if [ -z "$$N8N_ENCRYPTION_KEY" ]; then
-          echo "N8N_ENCRYPTION_KEY must be configured before starting the automation profile." >&2
-          exit 1
-        fi
+        for name in N8N_ENCRYPTION_KEY DB_POSTGRESDB_PASSWORD; do
+          if [ -z "$$(printenv "$$name")" ]; then
+            echo "$$name must be configured before starting the automation profile." >&2
+            exit 1
+          fi
+        done
         exec n8n start
     environment:
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-}
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: n8n-db
+      DB_POSTGRESDB_PORT: "5432"
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:-}
       N8N_HOST: localhost
       N8N_PORT: 5678
       N8N_PROTOCOL: http
       N8N_EDITOR_BASE_URL: http://127.0.0.1:5679/
       WEBHOOK_URL: http://127.0.0.1:5679/
+      GENERIC_TIMEZONE: America/Guayaquil
       N8N_DIAGNOSTICS_ENABLED: "false"
       N8N_PERSONALIZATION_ENABLED: "false"
       N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      N8N_PUBLIC_API_DISABLED: "true"
       N8N_SECURE_COOKIE: "false"
-      NODE_FUNCTION_ALLOW_BUILTIN: "fs"
+      # Code nodes run in an isolated task runner. The workflow hashes the raw body; no other
+      # built-in or external module is allowed.
+      N8N_RUNNERS_ENABLED: "true"
+      NODE_FUNCTION_ALLOW_BUILTIN: "crypto"
+      NODE_FUNCTION_ALLOW_EXTERNAL: ""
+      N8N_GIT_NODE_DISABLE_BARE_REPOS: "true"
+      # Successful executions are not stored: the automation schema is the durable record.
+      # Failed executions keep the sanitized, personal-data-free event for 7 days.
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE: "168"
-      EXECUTIONS_DATA_SAVE_ON_SUCCESS: "all"
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: "10000"
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: "none"
       EXECUTIONS_DATA_SAVE_ON_ERROR: "all"
-      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "true"
+      EXECUTIONS_DATA_SAVE_ON_PROGRESS: "false"
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false"
+      QUEUE_HEALTH_CHECK_ACTIVE: "true"
+      N8N_LOG_LEVEL: info
       N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
       N8N_TEMPLATES_ENABLED: "false"
       N8N_HIRING_BANNER_ENABLED: "false"
@@ -123,6 +169,15 @@ services:
       - "127.0.0.1:5679:5678"
     volumes:
       - n8n-data:/home/node/.n8n
+    depends_on:
+      n8n-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5678/healthz/readiness || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     mem_limit: 768m
     restart: unless-stopped
 
@@ -152,7 +207,6 @@ services:
       N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
       N8N_ALLOW_INSECURE_INTERNAL: "true"
       N8N_MAX_ATTEMPTS: ${N8N_MAX_ATTEMPTS:-5}
-      N8N_RETRY_DELAY_MS: ${N8N_RETRY_DELAY_MS:-2000}
       N8N_FAILED_EVENT_RETRY_MS: ${N8N_FAILED_EVENT_RETRY_MS:-60000}
       N8N_FAILED_EVENT_MAX_BACKOFF_MS: ${N8N_FAILED_EVENT_MAX_BACKOFF_MS:-900000}
       N8N_RECOVERY_DELAY_MS: ${N8N_RECOVERY_DELAY_MS:-30000}
@@ -197,3 +251,4 @@ volumes:
   keycloak-data:
   kafka-data:
   n8n-data:
+  n8n-db-data:

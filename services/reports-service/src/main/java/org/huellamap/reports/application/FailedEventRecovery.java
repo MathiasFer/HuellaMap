@@ -4,17 +4,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.huellamap.reports.infrastructure.N8nWebhookClient;
 import org.huellamap.reports.infrastructure.ReportEventEnvelope;
 import org.huellamap.reports.infrastructure.ReportRepository;
+import org.huellamap.reports.infrastructure.ReportRepository.FailureKind;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import java.time.Instant;
-
 /**
- * Durable recovery for events that exhausted the bounded webhook retries. The failed event is
- * stored in PostgreSQL and retried with capped exponential backoff, so an n8n outage does not
- * lose the event and does not block the Kafka partition indefinitely.
+ * Durable recovery for n8n deliveries that failed on the Kafka path. Rows are claimed with a lease,
+ * retried under {@link N8nRetryPolicy} and either resolved or dead-lettered. A dead letter is never
+ * retried automatically; the operator runbook re-schedules it after the cause is fixed.
  */
 @Component
 @ConditionalOnProperty(name = "huellamap.events.consumer-enabled", havingValue = "true")
@@ -24,25 +23,25 @@ public class FailedEventRecovery {
     private final ObjectMapper objectMapper;
     private final ReportRepository repository;
     private final N8nWebhookClient webhook;
-    private final long baseBackoffMs;
-    private final long maxBackoffMs;
+    private final N8nRetryPolicy policy;
+    private final int batchSize;
 
     public FailedEventRecovery(
             ObjectMapper objectMapper,
             ReportRepository repository,
             N8nWebhookClient webhook,
-            @Value("${huellamap.events.failed-event-retry-ms:60000}") long baseBackoffMs,
-            @Value("${huellamap.events.failed-event-max-backoff-ms:900000}") long maxBackoffMs) {
+            N8nRetryPolicy policy,
+            @Value("${huellamap.events.recovery-batch-size:20}") int batchSize) {
         this.objectMapper = objectMapper;
         this.repository = repository;
         this.webhook = webhook;
-        this.baseBackoffMs = Math.max(1, baseBackoffMs);
-        this.maxBackoffMs = Math.max(this.baseBackoffMs, maxBackoffMs);
+        this.policy = policy;
+        this.batchSize = Math.max(1, batchSize);
     }
 
     @Scheduled(fixedDelayString = "${huellamap.events.recovery-delay-ms:30000}")
-    public void recoverOne() {
-        repository.claimFailedEvent().ifPresent(this::recover);
+    public void recoverDue() {
+        repository.claimFailedEvents(batchSize).forEach(this::recover);
     }
 
     void recover(ReportRepository.FailedEventRecord failed) {
@@ -50,34 +49,40 @@ public class FailedEventRecovery {
         try {
             event = objectMapper.readValue(failed.payload(), ReportEventEnvelope.class);
         } catch (Exception exception) {
-            repository.markFailedEventResolved(failed.id());
-            LOGGER.error("Stored failed event {} cannot be parsed and was closed for inspection.", failed.id());
+            repository.recordRetryFailure(failed.id(), "Stored event cannot be parsed.", FailureKind.MALFORMED,
+                    failed.attempts(), failed.unavailableRetries(), null);
+            LOGGER.error("Stored failed event {} cannot be parsed and was dead-lettered.", failed.id());
             return;
         }
         if (event.eventId() == null) {
+            repository.recordRetryFailure(failed.id(), "Stored event has no eventId.", FailureKind.MALFORMED,
+                    failed.attempts(), failed.unavailableRetries(), null);
+            LOGGER.error("Stored failed event {} has no eventId and was dead-lettered.", failed.id());
+            return;
+        }
+        if (repository.hasProcessedEvent(event.eventId())) {
             repository.markFailedEventResolved(failed.id());
-            LOGGER.error("Stored failed event {} has no eventId and was closed for inspection.", failed.id());
             return;
         }
         try {
-            if (repository.hasProcessedEvent(event.eventId())) {
-                repository.markFailedEventResolved(failed.id());
-                return;
-            }
             webhook.forward(event);
-            repository.markEventProcessed(event.eventId());
-            repository.markFailedEventResolved(failed.id());
-            LOGGER.info("Recovered report event {} after {} failed attempts.", event.eventId(), failed.attempts());
         } catch (RuntimeException exception) {
-            long backoff = backoffFor(failed.attempts());
-            repository.rescheduleFailedEvent(failed.id(), exception.getMessage(),
-                    Instant.now().plusMillis(backoff));
-            LOGGER.warn("Report event {} recovery failed; next attempt in {} ms.", event.eventId(), backoff);
+            N8nRetryPolicy.Decision decision =
+                    policy.afterFailure(exception, failed.attempts(), failed.unavailableRetries());
+            repository.recordRetryFailure(failed.id(), exception.getMessage(), decision.kind(),
+                    decision.attempts(), decision.unavailableRetries(), decision.nextAttemptAt());
+            if (decision.deadLettered()) {
+                LOGGER.error("Report event {} dead-lettered after {} attempt(s): {}: {}",
+                        event.eventId(), decision.attempts(), decision.kind(), exception.getMessage());
+            } else {
+                LOGGER.warn("Report event {} retry failed ({}: {}; attempt {} of {}); next attempt at {}.",
+                        event.eventId(), decision.kind(), exception.getMessage(), decision.attempts(),
+                        policy.maxAttempts(), decision.nextAttemptAt());
+            }
+            return;
         }
-    }
-
-    private long backoffFor(int attempts) {
-        int exponent = Math.min(Math.max(attempts - 1, 0), 20);
-        return Math.min(maxBackoffMs, baseBackoffMs * (1L << exponent));
+        repository.markEventProcessed(event.eventId());
+        LOGGER.info("Recovered report event {} after {} failed attempt(s) and {} unavailable retries.",
+                event.eventId(), failed.attempts(), failed.unavailableRetries());
     }
 }
