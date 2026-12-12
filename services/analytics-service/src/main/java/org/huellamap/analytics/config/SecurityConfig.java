@@ -1,0 +1,115 @@
+package org.huellamap.analytics.config;
+
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.core.OAuth2Error;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtValidators;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.SecurityFilterChain;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * JWT rules shared with Reports: Keycloak issuer, JWKS, accepted audience and UUID subject.
+ *
+ * <p>Indicators are not public. Closure reasons, removal counts and resolution times are not
+ * shown anywhere in the public Reports API, so they require the ORGANIZATION or ADMIN realm role
+ * (both are assigned only by Keycloak administrators). Quarantine operations require ADMIN.
+ * Health, info and the API description are anonymous; anything not listed is denied.
+ */
+@Configuration
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+public class SecurityConfig {
+    static final Set<String> MAPPED_ROLES = Set.of("USER", "ADMIN", "ORGANIZATION");
+
+    @Bean
+    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        return http
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(authorize -> authorize
+                        // The consumer group shows details (paused partitions, failure category).
+                        .requestMatchers("/actuator/health/consumer", "/actuator/health/consumer/**").hasRole("ADMIN")
+                        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info", "/error").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**",
+                                "/swagger-ui.html", "/swagger-ui/**").permitAll()
+                        .requestMatchers("/api/analytics/admin/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/analytics/reports/**").hasAnyRole("ADMIN", "ORGANIZATION")
+                        .requestMatchers("/actuator/**").hasRole("ADMIN")
+                        .anyRequest().denyAll())
+                .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt ->
+                        jwt.jwtAuthenticationConverter(SecurityConfig::authentication)))
+                .build();
+    }
+
+    @Bean
+    JwtDecoder jwtDecoder(AnalyticsProperties properties) {
+        AnalyticsProperties.Security security = properties.security();
+        String jwksUri = security.jwksUri() == null || security.jwksUri().isBlank()
+                ? security.issuer() + "/protocol/openid-connect/certs"
+                : security.jwksUri();
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(jwksUri).build();
+        decoder.setJwtValidator(validator(security.issuer(), security.audiences()));
+        return decoder;
+    }
+
+    static OAuth2TokenValidator<Jwt> validator(String issuer, List<String> audiences) {
+        OAuth2TokenValidator<Jwt> issuerAndTime = JwtValidators.createDefaultWithIssuer(issuer);
+        return token -> {
+            OAuth2TokenValidatorResult base = issuerAndTime.validate(token);
+            if (base.hasErrors()) {
+                return base;
+            }
+            boolean audienceAccepted = token.getAudience() != null
+                    && token.getAudience().stream().anyMatch(audiences::contains);
+            if (audienceAccepted && hasUuidSubject(token)) {
+                return OAuth2TokenValidatorResult.success();
+            }
+            return OAuth2TokenValidatorResult.failure(new OAuth2Error(
+                    "invalid_token", "Required audience or UUID subject is missing.", null));
+        };
+    }
+
+    /** Keycloak realm roles, limited to the three HuellaMap roles, as {@code ROLE_<name>}. */
+    static AbstractAuthenticationToken authentication(Jwt jwt) {
+        return new JwtAuthenticationToken(jwt, roles(jwt), jwt.getSubject());
+    }
+
+    static Collection<GrantedAuthority> roles(Jwt jwt) {
+        Object realmAccess = jwt.getClaims().get("realm_access");
+        if (realmAccess instanceof Map<?, ?> claims && claims.get("roles") instanceof List<?> roles) {
+            return roles.stream()
+                    .filter(String.class::isInstance)
+                    .map(String.class::cast)
+                    .filter(MAPPED_ROLES::contains)
+                    .map(role -> (GrantedAuthority) new SimpleGrantedAuthority("ROLE_" + role))
+                    .toList();
+        }
+        return List.of();
+    }
+
+    private static boolean hasUuidSubject(Jwt token) {
+        try {
+            UUID.fromString(token.getSubject());
+            return true;
+        } catch (IllegalArgumentException | NullPointerException exception) {
+            return false;
+        }
+    }
+}
