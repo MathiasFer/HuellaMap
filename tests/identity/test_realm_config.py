@@ -79,7 +79,10 @@ class RealmConfigurationTests(unittest.TestCase):
                 self.assertNotIn("secret", client)
                 self.assertNotIn("clientSecret", client)
                 self.assertIn("reports-service-audience", client["defaultClientScopes"])
-                self.assertEqual(client["optionalClientScopes"], [])
+                self.assertEqual(set(client["optionalClientScopes"]),
+                                 {"search-service-audience", "analytics-service-audience"})
+                self.assertNotIn("search-service-audience", client["defaultClientScopes"])
+                self.assertNotIn("analytics-service-audience", client["defaultClientScopes"])
                 self.assertNotIn("offline_access", client["defaultClientScopes"])
                 self.assertNotIn("offline_access", client["optionalClientScopes"])
                 self.assertFalse(any("*" in uri for uri in client["redirectUris"]))
@@ -89,6 +92,15 @@ class RealmConfigurationTests(unittest.TestCase):
                 else:
                     self.assertEqual(client["redirectUris"], [uris["callback"]])
                     self.assertFalse(client["webOrigins"])
+
+    def test_projection_audiences_are_access_token_only(self):
+        for service in ("search-service", "analytics-service"):
+            with self.subTest(service=service):
+                mapper, = self.scopes[f"{service}-audience"]["protocolMappers"]
+                self.assertEqual(mapper["protocolMapper"], "oidc-audience-mapper")
+                self.assertEqual(mapper["config"]["included.custom.audience"], service)
+                self.assertEqual(mapper["config"]["access.token.claim"], "true")
+                self.assertEqual(mapper["config"]["id.token.claim"], "false")
 
     def test_reports_audience_is_added_only_to_access_tokens(self):
         scope = self.scopes["reports-service-audience"]

@@ -1,7 +1,10 @@
 package org.huellamap.analytics.config;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
@@ -39,8 +42,26 @@ public class SecurityConfig {
     static final Set<String> MAPPED_ROLES = Set.of("USER", "ADMIN", "ORGANIZATION");
 
     @Bean
+    UrlBasedCorsConfigurationSource corsConfigurationSource(@Value("${API_CORS_ORIGINS:}") String origins) {
+        var source = new UrlBasedCorsConfigurationSource();
+        var configuration = new CorsConfiguration();
+        var allowed = java.util.Arrays.stream(origins.split(",")).map(String::trim)
+                .filter(origin -> !origin.isEmpty()).toList();
+        if (allowed.stream().anyMatch(origin -> !origin.matches("https://[a-zA-Z0-9.-]+(:[0-9]+)?"))) {
+            throw new IllegalArgumentException("API_CORS_ORIGINS must contain explicit HTTPS origins.");
+        }
+        configuration.setAllowedOrigins(allowed);
+        configuration.setAllowedMethods(List.of("GET"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+        configuration.setMaxAge(600L);
+        source.registerCorsConfiguration("/api/analytics/reports/*", configuration);
+        return source;
+    }
+
+    @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         return http
+                .cors(org.springframework.security.config.Customizer.withDefaults())
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> authorize
