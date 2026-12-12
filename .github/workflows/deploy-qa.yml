@@ -453,7 +453,7 @@ jobs:
     name: Required authenticated Reports API E2E gate
     needs: [detect-changes, deploy, load-test]
     if: needs.detect-changes.outputs.has_services == 'true' && inputs.stage_only != true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: qa
     steps:
       - name: Checkout
@@ -529,9 +529,11 @@ jobs:
       - name: Verify browser navigation to the canonical OIDC login
         run: |
           set -euo pipefail
-          python3 -m pip install playwright
-          python3 -m playwright install --with-deps chromium
-          python3 tests/e2e/test_qa_browser_smoke.py https://qa.huellamap.dynv6.net
+          python3 -m venv "$RUNNER_TEMP/browser-tests"
+          python="$RUNNER_TEMP/browser-tests/bin/python"
+          "$python" -m pip install playwright==1.57.0
+          "$python" -m playwright install --with-deps chromium
+          "$python" tests/e2e/test_qa_browser_smoke.py https://qa.huellamap.dynv6.net
 
   rollback-on-failed-gates:
     name: Restore active release after failed deployment or QA gates
