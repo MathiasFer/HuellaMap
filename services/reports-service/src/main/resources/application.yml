@@ -93,6 +93,7 @@ huellamap:
         retry-delay: ${GROQ_RETRY_DELAY:250ms}
         concurrency: ${GROQ_CONCURRENCY:2}
   events:
+    backfill-enabled: ${REPORTS_BACKFILL_ENABLED:false}
     topic: ${REPORTS_KAFKA_TOPIC:reports.events}
     retention-ms: ${REPORTS_KAFKA_RETENTION_MS:604800000}
     retention-bytes: ${REPORTS_KAFKA_RETENTION_BYTES:1073741824}

@@ -250,10 +250,11 @@ la instancia RDS existente (decisión de HM-37/Codex).
 
 `ReportProjectionIT` prueba que el replay completo produce agregados y filas idénticos.
 
-Una reconstrucción solo es completa si `dataQuality.historyFromBeginning=true` (primer offset 0 en
-cada partición). La retención local de Kafka es de 7 días/1 GiB: si se perdió historia, hace falta
-que Reports republique Snapshots v2 (propuesta HM-41). Mientras tanto, las cifras cubren solo lo
-retenido.
+Para promover una reconstrucción, comprueba los offsets del broker y la integridad
+de la proyección. `dataQuality.historyFromBeginning` requiere offset inicial cero
+y continuidad observada. Los snapshots de Reports recuperan el estado actual.
+El historial descartado sigue incompleto. Consulta el [runbook de HM-42](hm-42-event-recovery.md).
+
 
 ## 8. Integración local
 

@@ -71,9 +71,10 @@ public final class Indicators {
      * @param openQuarantine       rejected events not yet repaired or discarded
      */
     public record DataQuality(long fullDataReports, long minimalDataReports, long unclassifiedReports,
-                              long openQuarantine, List<PartitionCoverage> coverage, Instant lastEventProcessedAt) {
+                              long openQuarantine, List<PartitionCoverage> coverage, Instant lastEventProcessedAt,
+                               boolean sourceBoundaryVerified) {
         public boolean historyFromBeginning() {
-            return !coverage.isEmpty() && coverage.stream().allMatch(PartitionCoverage::fromBeginning);
+            return sourceBoundaryVerified && !coverage.isEmpty() && coverage.stream().allMatch(PartitionCoverage::fromBeginning);
         }
 
         public boolean currentIntegrity() {

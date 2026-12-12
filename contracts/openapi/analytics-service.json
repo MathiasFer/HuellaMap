@@ -920,7 +920,7 @@
           },
           "historyFromBeginning" : {
             "type" : "boolean",
-            "description" : "True only if every partition was projected from offset 0. Otherwise older history is missing unless Reports republishes snapshots."
+            "description" : "True only if every partition was projected from offset 0. Otherwise older retained history is incomplete; snapshots only restore current state."
           },
           "currentIntegrity" : {
             "type" : "boolean",

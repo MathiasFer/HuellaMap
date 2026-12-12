@@ -79,8 +79,8 @@ public final class IndicatorResponses {
         static DataStatus of(Indicators.DataQuality quality) {
             List<String> warnings = new ArrayList<>();
             if (!quality.historyFromBeginning()) {
-                warnings.add("La historia no está completa: la proyección no empezó en el primer evento de cada "
-                        + "partición, así que pueden faltar reportes antiguos.");
+                warnings.add("La cobertura histórica no se pudo comprobar para todas las particiones. "
+                        + "Pueden faltar reportes o cambios.");
             }
             if (quality.openQuarantine() > 0) {
                 warnings.add("Hay " + quality.openQuarantine() + " eventos rechazados pendientes de reparación; "
@@ -163,7 +163,7 @@ public final class IndicatorResponses {
             long unclassifiedReports,
             @Schema(description = "Rejected events waiting for repair or discard.") long openQuarantine,
             @Schema(description = "True only if every partition was projected from offset 0. Otherwise older "
-                    + "history is missing unless Reports republishes snapshots.") boolean historyFromBeginning,
+                    + "retained history is incomplete; snapshots only restore current state.") boolean historyFromBeginning,
             @Schema(description = "True when no event is waiting for repair.") boolean currentIntegrity,
             Instant lastEventProcessedAt,
             List<PartitionData> partitions) {

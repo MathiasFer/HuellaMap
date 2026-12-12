@@ -112,13 +112,16 @@ class ApiSecurityIT extends IntegrationTestSupport {
 
     @Test
     void dataStatusSeparatesHistoricalCoverageFromCurrentIntegrity() throws Exception {
-        jdbc.update("INSERT INTO source_coverage (topic, partition_no, first_offset, last_offset) VALUES ('t', 0, 0, 9)");
-        jdbc.update("INSERT INTO source_coverage (topic, partition_no, first_offset, last_offset) VALUES ('t', 1, 5, 9)");
+        String source = topic("api");
+        publish(source, 0, "synthetic", "{}");
+        long latest = publish(source, 0, "synthetic", "{}");
+        jdbc.update("INSERT INTO source_coverage (topic, partition_no, first_offset, last_offset) VALUES (?, 0, 1, ?)",
+                source, latest);
         mvc.perform(as("ORGANIZATION", get("/api/analytics/reports/summary")))
                 .andExpect(jsonPath("$.dataStatus.historyFromBeginning").value(false))
                 .andExpect(jsonPath("$.dataStatus.currentIntegrity").value(true))
                 .andExpect(jsonPath("$.dataStatus.complete").value(false))
-                .andExpect(jsonPath("$.dataStatus.warnings[0]").value(containsString("La historia no está completa")));
+                .andExpect(jsonPath("$.dataStatus.warnings[0]").value(containsString("La cobertura histórica no se pudo comprobar")));
 
         jdbc.update("UPDATE source_coverage SET first_offset = 0");
         jdbc.update("INSERT INTO quarantined_event (topic, partition_no, record_offset, reason_code)"

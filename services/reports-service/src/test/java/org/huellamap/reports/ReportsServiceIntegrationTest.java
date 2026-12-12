@@ -53,6 +53,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "huellamap.events.enabled=false",
         "N8N_ENABLED=false",
+        "huellamap.events.backfill-enabled=true",
         "spring.kafka.listener.auto-startup=false",
         "spring.kafka.admin.auto-create=false"
 })
@@ -101,6 +102,139 @@ class ReportsServiceIntegrationTest {
 
     @Autowired
     com.fasterxml.jackson.databind.ObjectMapper json;
+
+    @Autowired
+    org.huellamap.reports.application.port.ReportBackfill backfill;
+
+    @Autowired
+    org.springframework.transaction.PlatformTransactionManager transactions;
+
+    @Test
+    void snapshotReadsVersionAndStateAfterAConcurrentReportUpdateCommits() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID id = UUID.fromString(createReport(owner, false));
+        UUID job = UUID.randomUUID();
+        backfill.start(job, new org.huellamap.reports.application.port.ReportBackfill.Scope(id, null, null));
+        var edited = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var writer = threads.submit(() ->
+                    new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status -> {
+                        jdbc.update("UPDATE reports SET breed = 'Labrador', version = version + 1 WHERE id = ?", id);
+                        edited.countDown();
+                        try {
+                            assertTrue(release.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                        } catch (InterruptedException exception) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(exception);
+                        }
+                    }));
+            try {
+                assertTrue(edited.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                var reader = threads.submit(() -> backfill.advance(job, 0, 25).orElseThrow());
+                assertThrows(java.util.concurrent.TimeoutException.class,
+                        () -> reader.get(200, java.util.concurrent.TimeUnit.MILLISECONDS));
+                release.countDown();
+                assertEquals(1, reader.get(10, java.util.concurrent.TimeUnit.SECONDS).enqueuedCount());
+                writer.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+        }
+        var event = json.readTree(jdbc.queryForObject("""
+                SELECT payload::text FROM outbox_event WHERE aggregate_id = ? AND event_type = 'ReportSnapshot'
+                """, String.class, id));
+        assertEquals(1, event.path("aggregateVersion").asLong());
+        assertEquals("Labrador", event.at("/report/breed").asText());
+    }
+
+    @Test
+    void upgradesReportsV6WithoutRewritingExistingOutboxRows() throws Exception {
+        jdbc.execute("CREATE DATABASE reports_hm42_upgrade");
+        String url = POSTGRES.getJdbcUrl().replace("/reports?", "/reports_hm42_upgrade?");
+        var migration = org.flywaydb.core.Flyway.configure()
+                .dataSource(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+        try (var connection = java.sql.DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+             var sql = connection.createStatement()) {
+            sql.execute("CREATE EXTENSION postgis");
+            migration.target("6").load().migrate();
+            sql.execute("""
+                    INSERT INTO reports (id, publisher_id, type, species, sex, size, age_range, colors, description,
+                                         valid_until)
+                    VALUES ('10000000-0000-4000-8000-000000000001', gen_random_uuid(), 'LOST', 'DOG', 'UNKNOWN',
+                            'Small', 'Adult', ARRAY['brown'], 'Synthetic upgrade report', now() + interval '1 day')
+                    """);
+            sql.execute("""
+                    INSERT INTO outbox_event (aggregate_id, event_type, payload)
+                    VALUES ('10000000-0000-4000-8000-000000000001', 'ReportCreated', '{"schemaVersion":1}')
+                    """);
+            migration.target("7").load().migrate();
+            try (var row = sql.executeQuery("SELECT payload->>'schemaVersion' FROM outbox_event")) {
+                assertTrue(row.next());
+                assertEquals("1", row.getString(1));
+            }
+            try (var row = sql.executeQuery("SELECT count(*) FROM report_backfill")) {
+                assertTrue(row.next());
+                assertEquals(0, row.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void backfillRequiresAdminAndResumesAfterARolledBackBatch() throws Exception {
+        var owner = UUID.randomUUID();
+        var from = jdbc.queryForObject("SELECT clock_timestamp()", java.sql.Timestamp.class).toInstant();
+        UUID first = UUID.fromString(createReport(owner, false));
+        UUID second = UUID.fromString(createReport(owner, false));
+        UUID job = UUID.randomUUID();
+        String path = "/api/reports/admin/backfills/" + job;
+        var admin = jwt().jwt(token -> token.subject(UUID.randomUUID().toString()))
+                .authorities(new SimpleGrantedAuthority("ROLE_ADMIN"));
+        String scope = "{\"createdFrom\":\"" + from + "\"}";
+        mockMvc.perform(request(HttpMethod.PUT, path).contentType(MediaType.APPLICATION_JSON).content(scope)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(request(HttpMethod.PUT, path).contentType(MediaType.APPLICATION_JSON).content(scope).with(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.nextBatch").value(0));
+        mockMvc.perform(request(HttpMethod.PUT, path).contentType(MediaType.APPLICATION_JSON).content("{}").with(admin))
+                .andExpect(status().isConflict());
+        mockMvc.perform(request(HttpMethod.POST, path + "/batches/1").with(admin))
+                .andExpect(status().isConflict());
+
+        jdbc.execute("""
+                ALTER TABLE outbox_event ADD CONSTRAINT hm42_reject_snapshot CHECK (event_type <> 'ReportSnapshot') NOT VALID
+                """);
+        try {
+            mockMvc.perform(request(HttpMethod.POST, path + "/batches/0?limit=1").with(admin))
+                    .andExpect(status().isServiceUnavailable());
+        } finally {
+            jdbc.execute("ALTER TABLE outbox_event DROP CONSTRAINT hm42_reject_snapshot");
+        }
+        mockMvc.perform(get(path).with(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.nextBatch").value(0))
+                .andExpect(jsonPath("$.enqueuedCount").value(0));
+        mockMvc.perform(request(HttpMethod.POST, path + "/batches/0?limit=1").with(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.enqueuedCount").value(1));
+        mockMvc.perform(request(HttpMethod.POST, path + "/batches/0?limit=1").with(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.enqueuedCount").value(1));
+
+        UUID cursor = jdbc.queryForObject("SELECT cursor_id FROM report_backfill WHERE id = ?", UUID.class, job);
+        UUID remaining = first.equals(cursor) ? second : first;
+        mockMvc.perform(request(HttpMethod.POST, "/api/reports/" + remaining + "/close")
+                        .with(admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"REMOVED\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(request(HttpMethod.POST, path + "/batches/1").with(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.complete").value(true))
+                .andExpect(jsonPath("$.enqueuedCount").value(2));
+        var snapshot = json.readTree(jdbc.queryForObject("""
+                SELECT payload::text FROM outbox_event WHERE aggregate_id = ? AND event_type = 'ReportSnapshot'
+                """, String.class, remaining));
+        assertEquals(1, snapshot.path("aggregateVersion").asLong());
+        assertEquals("REMOVED", snapshot.at("/report/status").asText());
+        assertEquals(0, snapshot.at("/report/images").size());
+        assertTrue(snapshot.at("/report/description").isMissingNode());
+    }
 
     @Test
     void persistsPrivateSafeVersionedEventsAndRollsBackTheDomainWithTheOutbox() throws Exception {
@@ -207,7 +341,12 @@ class ReportsServiceIntegrationTest {
                         .andExpect(status().isOk());
                 publisher.publishOne();
                 assertProjection(id, "CLOSED", 2, elasticUrl, search, analytics, logs);
-                UUID snapshot = repository.enqueueSnapshot(id).orElseThrow();
+                UUID job = UUID.randomUUID();
+                backfill.start(job, new org.huellamap.reports.application.port.ReportBackfill.Scope(id, null, null));
+                assertEquals(1, backfill.advance(job, 0, 25).orElseThrow().enqueuedCount());
+                UUID snapshot = jdbc.queryForObject(
+                        "SELECT id FROM outbox_event WHERE aggregate_id = ? AND event_type = 'ReportSnapshot'",
+                        UUID.class, id);
                 publisher.publishOne();
                 assertSnapshotConsumed(snapshot);
                 assertEquals(4, jdbc.queryForObject(

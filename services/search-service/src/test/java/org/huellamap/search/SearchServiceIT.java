@@ -230,6 +230,24 @@ class SearchServiceIT extends IntegrationTestSupport {
     }
 
     @Test
+    void snapshotRedeliveryAfterInboxExpiryCannotResurrectAClosedReport() throws Exception {
+        UUID id = UUID.randomUUID();
+        ObjectNode snapshot = EventFixtures.snapshot("ReportSnapshot", id, 1);
+        send(snapshot);
+        send(EventFixtures.closed(id, 2));
+        drain();
+        assertThat(rawDocument(id)).isNull();
+
+        // Model inbox pruning for just this synthetic event. The durable ledger is retained.
+        jdbc.update("DELETE FROM processed_event WHERE event_id = ?", eventId(snapshot));
+        send(snapshot);
+        drain();
+
+        assertThat(outcome(eventId(snapshot))).isEqualTo("STALE");
+        assertThat(rawDocument(id)).isNull();
+    }
+
+    @Test
     void staleVersionedWritesNeverReplaceOrDeleteANewerDocument() throws Exception {
         UUID id = UUID.randomUUID();
         assertThat(index.apply(new IndexOperation(ACTIVE, id, 5, Reports.document(id), UUID.randomUUID())))
