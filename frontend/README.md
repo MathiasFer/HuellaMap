@@ -89,6 +89,42 @@ Tests: `src/search/searchCriteria.test.ts` and `src/searchApi.test.ts` (unit),
 and synthetic seed; it is not a real-backend integration test). Regenerate the seed with
 `python tests/e2e/fixtures/make_search_seed.py`.
 
+## Report statistics (HM-51)
+
+`/analytics` shows the descriptive indicators of `GET /api/analytics/reports/dashboard`: total
+reports, current status, closures by reason, removals by moderation, declared resolutions and their
+rate, median and p90 resolution time, distributions by type, species, status and locality, and the
+trend of created reports and declared resolutions. Filters are whole months (`from`/`to` as
+`YYYY-MM`, at most 36 months; empty uses the service default of three months), granularity
+(day, week, month) and one type, one species and one locality; they live in the URL. The page always
+shows the range and time zone the service actually used.
+
+Access: the route requires a session (anonymous visitors go to `/login`), and the navigation entry
+and page are offered only when the access token carries the `ADMIN` or `ORGANIZATION` realm role.
+That check is a hint; Analytics Service authorizes every request and its 403 shows the same
+access-denied state. If a request fails with 401 or a gateway/CORS network error while the token
+lacks the `analytics-service` audience, the page offers a fresh Authorization Code + PKCE sign-in
+that adds the optional scope `analytics-service-audience` (`VITE_ANALYTICS_OIDC_SCOPE` overrides it).
+The default scope is unchanged, so realms without that optional scope keep working for every other
+page. The refresh token keeps the granted scope.
+
+Privacy: a suppressed response (`privacy.suppressed`) shows no figures and does not reveal the
+cohort size. Withheld values (`null`) appear as «Reservado», never as zero, with no bar or line
+segment, and the page never derives a value from totals or differences. Data quality from
+`dataStatus` (history coverage, open quarantine, minimal v1 data, service warnings) is shown above
+the figures and incomplete data is labelled «Datos incompletos». The service `notice` is shown
+verbatim.
+
+`VITE_ANALYTICS_API_BASE_URL` sets the Analytics origin (HTTPS except loopback); locally,
+`VITE_ANALYTICS_PROXY_TARGET` points the Vite `/api/analytics` proxy at the service (its standalone
+compose listens on `127.0.0.1:8484`). Charts are plain SVG and HTML, with no chart dependency; each
+has a data table.
+
+Tests: `src/analytics/analytics.test.ts` (unit), `src/pages/AnalyticsPage.test.tsx` (functional,
+mocked `fetch` and session), and `tests/e2e/test_analytics_browser.py` (Chromium against the
+production build with synthetic unsigned sessions, a mocked Analytics API and a mocked OIDC
+discovery document; not a real-backend or Keycloak integration test).
+
 ## OIDC client
 
 Client ID: `huellamap-web` (public, Authorization Code, PKCE S256, no password grant or embedded secret).
