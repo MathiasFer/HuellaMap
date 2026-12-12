@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.admin.Admin;
+import org.springframework.kafka.core.KafkaAdmin;
+import org.huellamap.analytics.adapter.in.kafka.KafkaHistoryBoundary;
 import org.huellamap.analytics.adapter.in.kafka.ConsumerHealthIndicator;
 import org.huellamap.analytics.adapter.in.kafka.ConsumerMetrics;
 import org.huellamap.analytics.adapter.in.kafka.ConsumerProgress;
@@ -77,9 +80,16 @@ public class AnalyticsConfiguration {
         return new JdbcQuarantineStore(jdbc);
     }
 
+    @Bean(destroyMethod = "close")
+    Admin historyAdmin(KafkaAdmin kafka) {
+        return Admin.create(kafka.getConfigurationProperties());
+    }
+
     @Bean
-    JdbcIndicatorReader indicatorReader(NamedParameterJdbcTemplate jdbc, ZoneId analyticsZone) {
-        return new JdbcIndicatorReader(jdbc, analyticsZone);
+    JdbcIndicatorReader indicatorReader(NamedParameterJdbcTemplate jdbc, ZoneId analyticsZone,
+                                        Admin historyAdmin, AnalyticsProperties properties) {
+        return new JdbcIndicatorReader(jdbc, analyticsZone,
+                new KafkaHistoryBoundary(historyAdmin, properties.events().topic()));
     }
 
     @Bean

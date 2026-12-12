@@ -1,6 +1,7 @@
 package org.huellamap.analytics.adapter.out.persistence;
 
 import org.huellamap.analytics.application.port.out.IndicatorReader;
+import org.huellamap.analytics.adapter.in.kafka.KafkaHistoryBoundary;
 import org.huellamap.analytics.domain.indicator.Dimension;
 import org.huellamap.analytics.domain.indicator.Granularity;
 import org.huellamap.analytics.domain.indicator.IndicatorQuery;
@@ -33,10 +34,12 @@ public class JdbcIndicatorReader implements IndicatorReader {
 
     private final NamedParameterJdbcTemplate jdbc;
     private final ZoneId zone;
+    private final KafkaHistoryBoundary history;
 
-    public JdbcIndicatorReader(NamedParameterJdbcTemplate jdbc, ZoneId zone) {
+    public JdbcIndicatorReader(NamedParameterJdbcTemplate jdbc, ZoneId zone, KafkaHistoryBoundary history) {
         this.jdbc = jdbc;
         this.zone = zone;
+        this.history = history;
     }
 
     @Override
@@ -170,14 +173,14 @@ public class JdbcIndicatorReader implements IndicatorReader {
         jdbc.query("SELECT * FROM source_coverage ORDER BY topic, partition_no", none, rs -> {
             long first = rs.getLong("first_offset");
             coverage.add(new PartitionCoverage(rs.getString("topic"), rs.getInt("partition_no"), first,
-                    rs.getLong("last_offset"), first == 0));
+                    rs.getLong("last_offset"), first == 0 && !rs.getBoolean("history_gap")));
             Instant updated = rs.getTimestamp("updated_at").toInstant();
             if (last[0] == null || updated.isAfter(last[0])) {
                 last[0] = updated;
             }
         });
         Long open = jdbc.queryForObject("SELECT count(*) FROM quarantined_event WHERE status = 'OPEN'", none, Long.class);
-        return new DataQuality(levels[0], levels[1], levels[2], open == null ? 0 : open, coverage, last[0]);
+        return new DataQuality(levels[0], levels[1], levels[2], open == null ? 0 : open, coverage, last[0], history.verified(coverage));
     }
 
     /** Selection by a time column within the query's dates, plus the category filters. */

@@ -250,7 +250,7 @@ class IndicatorServiceTest {
 
         @Override
         public DataQuality dataQuality() {
-            return new DataQuality(0, 0, 0, 0, List.of(), null);
+            return new DataQuality(0, 0, 0, 0, List.of(), null, false);
         }
     }
 }
