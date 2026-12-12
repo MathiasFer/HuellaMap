@@ -38,14 +38,18 @@ def free_port():
 def start_preview():
     port = free_port()
     env = dict(os.environ)
-    npx = "npx.cmd" if os.name == "nt" else "npx"
+    vite = FRONTEND_DIR / "node_modules" / "vite" / "bin" / "vite.js"
     process = subprocess.Popen(
-        [npx, "vite", "preview", "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
-        cwd=FRONTEND_DIR, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ["node", str(vite), "preview", "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
+        cwd=FRONTEND_DIR, env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
     )
     url = f"http://127.0.0.1:{port}"
     deadline = time.time() + 60
     while time.time() < deadline:
+        if process.poll() is not None:
+            error = process.communicate()[1].strip()
+            raise RuntimeError(f"Vite preview exited with status {process.returncode}: {error}")
         try:
             with urllib.request.urlopen(url + "/", timeout=2) as response:
                 if response.status == 200:
@@ -57,13 +61,15 @@ def start_preview():
 
 
 def stop(process):
-    """Stops the preview server and its node child (npx spawns one on Windows)."""
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    else:
+    """Stop the directly launched Vite process and close its output pipe."""
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
         process.kill()
-    process.wait(timeout=30)
+        process.communicate(timeout=10)
+
 
 
 def distance_m(a_lat, a_lng, b_lat, b_lng):
