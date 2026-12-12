@@ -9,6 +9,7 @@ public record ReportEventEnvelope(
         UUID eventId,
         UUID aggregateId,
         String eventType,
+        @com.fasterxml.jackson.annotation.JsonFormat(shape = com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING)
         Instant occurredAt,
         JsonNode payload) {
 }

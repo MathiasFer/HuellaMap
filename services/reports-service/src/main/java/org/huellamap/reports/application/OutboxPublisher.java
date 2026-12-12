@@ -41,17 +41,29 @@ public class OutboxPublisher {
         repository.claimOutboxRecord().ifPresent(record -> publish(record));
     }
 
+    private static Instant occurredAt(ReportRepository.OutboxRecord record, JsonNode payload) {
+        if (payload.path("schemaVersion").asInt(1) != 2) {
+            return record.queuedAt();
+        }
+        return switch (record.eventType()) {
+            case "ReportCreated" -> Instant.parse(payload.path("report").path("createdAt").asText());
+            case "ReportUpdated" -> Instant.parse(payload.path("report").path("updatedAt").asText());
+            case "ReportClosed" -> Instant.parse(payload.path("closedAt").asText());
+            default -> record.queuedAt();
+        };
+    }
+
     private void publish(ReportRepository.OutboxRecord record) {
         try {
             JsonNode payload = objectMapper.readTree(record.payload());
             String message = objectMapper.writeValueAsString(new ReportEventEnvelope(
-                    record.id(), record.aggregateId(), record.eventType(), Instant.now(), payload));
+                    record.id(), record.aggregateId(), record.eventType(), occurredAt(record, payload), payload));
             kafka.send(topic, record.aggregateId().toString(), message).get(10, TimeUnit.SECONDS);
             repository.markOutboxPublished(record.id());
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             repository.markOutboxFailure(record.id(), "Interrupted while publishing Kafka event.");
-        } catch (ExecutionException | TimeoutException | JsonProcessingException exception) {
+        } catch (ExecutionException | TimeoutException | JsonProcessingException | java.time.format.DateTimeParseException exception) {
             repository.markOutboxFailure(record.id(), exception.getClass().getSimpleName());
             LOGGER.warn("Report event {} is not published yet; retry will occur.", record.id());
         }
