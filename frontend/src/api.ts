@@ -250,6 +250,126 @@ export function listReports(page = 0): Promise<PublicReport[]> {
   return request(`/api/reports?page=${page}&size=${REPORTS_PAGE_SIZE}`)
 }
 
+export type AnalyticsGranularity = 'DAY' | 'WEEK' | 'MONTH'
+
+/** Filters the figures were computed with, as returned by Analytics Service. */
+export interface AnalyticsAppliedFilters {
+  from: string
+  to: string
+  timeZone?: string | null
+  type?: string | null
+  species?: string | null
+  locality?: string | null
+}
+
+export interface AnalyticsPrivacy {
+  suppressed: boolean
+  minimumGroupSize: number
+  withheldValues?: number | null
+}
+
+export interface AnalyticsDataStatus {
+  complete: boolean
+  historyFromBeginning: boolean
+  currentIntegrity: boolean
+  openQuarantine?: number | null
+  minimalDataReports?: number | null
+  warnings?: string[] | null
+}
+
+/** A null count was withheld for privacy; it is never zero. */
+export type WithheldCount = number | null
+
+export interface AnalyticsSummary {
+  totalReports: WithheldCount
+  status?: {
+    active: WithheldCount
+    expiredWithoutClosure: WithheldCount
+    validityUnknown: WithheldCount
+    closed: WithheldCount
+  } | null
+  closuresByReason?: Record<string, WithheldCount> | null
+  removedByModeration: WithheldCount
+  declaredResolution?: { count: WithheldCount; rate?: number | null } | null
+  resolutionTime?: {
+    sampleSize: WithheldCount
+    resolutionsWithoutTime: WithheldCount
+    minimumSample: number
+    medianHours?: number | null
+    p90Hours?: number | null
+  } | null
+  dataQuality?: {
+    fullDataReports?: number | null
+    minimalDataReports?: number | null
+    unclassifiedReports?: number | null
+    openQuarantine?: number | null
+    historyFromBeginning?: boolean
+    currentIntegrity?: boolean
+    lastEventProcessedAt?: string | null
+  } | null
+}
+
+export interface AnalyticsBucket {
+  key: string
+  count: WithheldCount
+  percentage?: number | null
+}
+
+export interface AnalyticsDistribution {
+  dimension: string
+  total: WithheldCount
+  buckets: AnalyticsBucket[]
+}
+
+export interface AnalyticsTrendPoint {
+  periodStart: string
+  created: WithheldCount
+  declaredResolutions: WithheldCount
+}
+
+export interface AnalyticsTrend {
+  granularity: AnalyticsGranularity
+  points: AnalyticsTrendPoint[]
+  resolutionsWithoutTime?: WithheldCount
+}
+
+export interface AnalyticsDashboardData {
+  summary: AnalyticsSummary
+  distributions: AnalyticsDistribution[]
+  trend: AnalyticsTrend
+}
+
+export interface AnalyticsDashboard {
+  notice: string
+  filters: AnalyticsAppliedFilters
+  generatedAt: string
+  privacy: AnalyticsPrivacy
+  dataStatus: AnalyticsDataStatus
+  /** Null when privacy.suppressed is true. */
+  data: AnalyticsDashboardData | null
+}
+
+const UNREADABLE_RESPONSE = 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.'
+
+/**
+ * Report indicators for ADMIN and ORGANIZATION users. The service authorizes every request; the
+ * caller's role check only decides what the interface offers.
+ */
+export async function getAnalyticsDashboard(query: URLSearchParams, signal?: AbortSignal): Promise<AnalyticsDashboard> {
+  const url = serviceUrl(
+    import.meta.env.VITE_ANALYTICS_API_BASE_URL,
+    `/api/analytics/reports/dashboard?${query.toString()}`,
+  )
+  const dashboard = await request<AnalyticsDashboard>(url, { signal }, 'required')
+  if (!dashboard || typeof dashboard !== 'object' || !dashboard.privacy || !dashboard.dataStatus || !dashboard.filters) {
+    throw new ApiError(200, UNREADABLE_RESPONSE)
+  }
+  if (!dashboard.privacy.suppressed && (!dashboard.data || !dashboard.data.summary || !dashboard.data.trend)) {
+    throw new ApiError(200, UNREADABLE_RESPONSE)
+  }
+  return dashboard
+}
+
 /**
  * Public search over published reports. No bearer token is sent: the route is anonymous and a
  * supplied token would be validated against the search-service audience, which the web session

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { getAccountConsoleUrl, signOut } from '../auth'
 import { useAuth } from '../auth/useAuth'
+import { canViewAnalytics } from '../auth/accessClaims'
 
 export default function MainLayout() {
   const { user, loading, error, setError, setSigningOut } = useAuth()
@@ -36,6 +37,11 @@ export default function MainLayout() {
           {user && (
             <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/dashboard">
               Mis reportes
+            </NavLink>
+          )}
+          {user && canViewAnalytics(user.access_token) && (
+            <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/analytics">
+              Estadísticas
             </NavLink>
           )}
           {user && (

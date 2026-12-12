@@ -115,7 +115,15 @@ export async function getOptionalAccessToken(): Promise<string | null> {
   }
 }
 
-export function signIn(returnTo?: string, routeState?: { createReport?: boolean }): Promise<void> {
+/**
+ * Starts Authorization Code + PKCE. extraScopes requests optional client scopes on top of the
+ * defaults, for example the analytics-service audience; the refresh token keeps the granted scope.
+ */
+export function signIn(
+  returnTo?: string,
+  routeState?: { createReport?: boolean },
+  extraScopes: string[] = [],
+): Promise<void> {
   if (signInTask) return signInTask
 
   signInTask = (async () => {
@@ -135,7 +143,9 @@ export function signIn(returnTo?: string, routeState?: { createReport?: boolean 
         returnTo: safeReturnTo,
         createReport: safeRouteState?.createReport === true,
       }))
-      await userManager.signinRedirect({ nonce, state })
+      const scopes = extraScopes.filter((scope) => /^[\w.:-]+$/.test(scope))
+      const scope = scopes.length ? [userManager.settings.scope, ...scopes].join(' ') : undefined
+      await userManager.signinRedirect({ nonce, state, ...(scope ? { scope } : {}) })
     } catch (cause) {
       signInTask = null
       throw cause
