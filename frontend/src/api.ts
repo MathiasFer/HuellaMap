@@ -92,6 +92,50 @@ export interface ReportPayload {
 
 export const REPORTS_PAGE_SIZE = 20
 
+/**
+ * Base URL of a service route. Empty means same origin (local proxy or path routing on the public
+ * host). In QA the new services are reached through the API Gateway stage URL, which is set at
+ * build time with VITE_SEARCH_API_BASE_URL and VITE_ANALYTICS_API_BASE_URL.
+ */
+export function serviceUrl(baseUrl: string | undefined, path: string): string {
+  const base = (baseUrl ?? '').trim().replace(/\/+$/, '')
+  if (!base) return path
+  if (!/^https:\/\//i.test(base) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(base)) {
+    throw new Error('Service base URLs must use HTTPS outside local development.')
+  }
+  return `${base}${path}`
+}
+
+export interface SearchReportItem {
+  id: string
+  type: ReportType
+  species: Species
+  sex: Sex
+  size: string
+  ageRange: string
+  breed?: string | null
+  colors: string[]
+  description: string
+  locality?: string | null
+  latitude?: number | null
+  longitude?: number | null
+  status: ReportStatus
+  validUntil: string
+  createdAt: string
+  updatedAt: string
+  images: PublicReportImage[]
+  distanceMeters?: number | null
+}
+
+export interface SearchPage {
+  items: SearchReportItem[]
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+  sort: 'RELEVANCE' | 'NEWEST' | 'OLDEST' | 'EXPIRING_SOON' | 'DISTANCE'
+}
+
 export interface ImageAnalysis {
   animalPresent: boolean
   species: Species | 'UNKNOWN'
@@ -204,6 +248,20 @@ export function getPublicDisplayImages(report: Report): PublicReportImage[] {
 
 export function listReports(page = 0): Promise<PublicReport[]> {
   return request(`/api/reports?page=${page}&size=${REPORTS_PAGE_SIZE}`)
+}
+
+/**
+ * Public search over published reports. No bearer token is sent: the route is anonymous and a
+ * supplied token would be validated against the search-service audience, which the web session
+ * token does not need to carry.
+ */
+export async function searchReports(query: URLSearchParams, signal?: AbortSignal): Promise<SearchPage> {
+  const url = serviceUrl(import.meta.env.VITE_SEARCH_API_BASE_URL, `/api/search/reports?${query.toString()}`)
+  const page = await request<SearchPage>(url, { signal }, 'none')
+  if (!page || !Array.isArray(page.items)) {
+    throw new ApiError(200, 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.')
+  }
+  return page
 }
 
 export function listMyReports(page = 0): Promise<PrivateReport[]> {
