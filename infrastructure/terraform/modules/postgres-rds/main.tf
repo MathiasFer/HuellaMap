@@ -86,3 +86,7 @@ output "admin_secret_arn" {
   description = "Administrative secret reference for the provisioning operator only."
   value       = one(aws_db_instance.this.master_user_secret[*].secret_arn)
 }
+output "security_group_id" {
+  description = "Private RDS security group for service-specific PostgreSQL access rules."
+  value       = aws_security_group.this.id
+}

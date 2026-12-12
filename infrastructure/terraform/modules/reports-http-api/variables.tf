@@ -45,3 +45,13 @@ variable "app_security_group_id" {
 variable "tags" {
   type = map(string)
 }
+variable "projection_routes" {
+  description = "Opt-in read routes for deployed projection services on the existing private listener."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for service in var.projection_routes : contains(["search", "analytics"], service)])
+    error_message = "Projection routes support only Search and Analytics."
+  }
+}
