@@ -1,0 +1,11 @@
+{
+  "eventId": "5e0c6941-1a0d-4c7e-8940-f90a1b2c3d03",
+  "aggregateId": "3c9e1f20-7a4b-4c1d-8e2f-5a6b7c8d9e01",
+  "eventType": "ReportClosed",
+  "occurredAt": "2026-12-03T12:00:05Z",
+  "payload": {
+    "reportId": "3c9e1f20-7a4b-4c1d-8e2f-5a6b7c8d9e01",
+    "actorId": "0d4b7a8e-1111-4222-8333-944455566601",
+    "reason": "REUNITED"
+  }
+}
