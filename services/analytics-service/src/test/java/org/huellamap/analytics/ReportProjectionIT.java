@@ -133,6 +133,105 @@ class ReportProjectionIT extends IntegrationTestSupport {
     }
 
     @Test
+    @Order(100)
+    void snapshotReplayAfterInboxExpiryPreservesNewerFacts() {
+        UUID report = UUID.randomUUID();
+        UUID snapshotId = UUID.randomUUID();
+        Instant created = Instant.parse("2026-12-10T15:00:00Z");
+        var state = new ReportState("LOST", "DOG", "MALE", "Pequeño", "Adulto", "Conocoto", "PUBLISHED",
+                created, created.plus(Duration.ofDays(1)), created);
+        var snapshot = Events.v2Report(snapshotId, "ReportSnapshot", report, 1, state);
+        var newer = Events.v2Report(UUID.randomUUID(), "ReportUpdated", report, 2, state.with("species", "CAT"));
+        publish(TOPIC, null, snapshot.key(), snapshot.json());
+        publish(TOPIC, null, newer.key(), newer.json());
+        awaitConsumed();
+        jdbc.update("DELETE FROM processed_event WHERE event_id = ?", snapshotId);
+        publish(TOPIC, null, snapshot.key(), snapshot.json());
+        awaitConsumed();
+        assertThat(jdbc.queryForObject("SELECT species FROM report_fact WHERE report_id = ?", String.class, report))
+                .isEqualTo("CAT");
+        assertThat(jdbc.queryForObject("SELECT attributes_version FROM report_fact WHERE report_id = ?", Long.class, report))
+                .isEqualTo(2L);
+    }
+
+    @Test
+    void verifiesAllBrokerPartitionsAndDistrustsCoverageAfterAHistoryUpgrade() throws Exception {
+        String source = "hm42-boundary-" + UUID.randomUUID();
+        createTopic(source, 2);
+        var event = Events.v1Closed(UUID.randomUUID(), UUID.randomUUID(), "REUNITED");
+        publish(source, 0, event.key(), event.json());
+        publish(source, 1, event.key(), event.json());
+        try (var admin = org.apache.kafka.clients.admin.Admin.create(
+                java.util.Map.of("bootstrap.servers", KAFKA.getBootstrapServers()))) {
+            var boundary = new org.huellamap.analytics.adapter.in.kafka.KafkaHistoryBoundary(admin, source);
+            var first = new org.huellamap.analytics.domain.indicator.Indicators.PartitionCoverage(source, 0, 0, 0, true);
+            var second = new org.huellamap.analytics.domain.indicator.Indicators.PartitionCoverage(source, 1, 0, 0, true);
+            assertThat(boundary.verified(List.of(first))).isFalse();
+            assertThat(boundary.verified(List.of(first, second))).isTrue();
+            publish(source, 1, event.key(), event.json());
+            assertThat(boundary.verified(List.of(first, second))).isFalse();
+        }
+
+        String database = createDatabase("hm42_upgrade");
+        var migration = org.flywaydb.core.Flyway.configure()
+                .dataSource(jdbcUrl(database), POSTGRES.getUsername(), POSTGRES.getPassword());
+        migration.target("1").load().migrate();
+        try (var connection = java.sql.DriverManager.getConnection(jdbcUrl(database),
+                POSTGRES.getUsername(), POSTGRES.getPassword()); var sql = connection.createStatement()) {
+            sql.execute("INSERT INTO source_coverage (topic, partition_no, first_offset, last_offset) "
+                    + "VALUES ('legacy', 0, 0, 10)");
+            migration.target("2").load().migrate();
+            try (var row = sql.executeQuery("SELECT history_gap, last_offset FROM source_coverage WHERE topic = 'legacy'")) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getBoolean("history_gap")).isTrue();
+                assertThat(row.getLong("last_offset")).isEqualTo(10);
+            }
+        }
+    }
+
+    @Autowired
+    private org.huellamap.analytics.adapter.in.kafka.KafkaEventLogReader eventLog;
+
+    @Test
+    void brokerRetentionMakesAnOldOffsetUnavailableEvenWhenTheNextRecordIsRetained() throws Exception {
+        String topic = "expired-history-" + UUID.randomUUID();
+        createTopic(topic, 1);
+        UUID report = UUID.randomUUID();
+        var historical = Events.v1Closed(UUID.randomUUID(), report, "REUNITED");
+        publish(topic, 0, historical.key(), historical.json());
+        publish(topic, 0, historical.key(), historical.json());
+        var partition = new org.apache.kafka.common.TopicPartition(topic, 0);
+        try (var admin = org.apache.kafka.clients.admin.Admin.create(
+                java.util.Map.of("bootstrap.servers", KAFKA.getBootstrapServers()))) {
+            admin.deleteRecords(java.util.Map.of(partition,
+                    org.apache.kafka.clients.admin.RecordsToDelete.beforeOffset(1)))
+                    .all().get(15, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(
+                org.huellamap.analytics.application.port.out.EventLogReader.NotRetainedException.class,
+                () -> eventLog.read(new org.huellamap.analytics.application.SourcePosition(topic, 0, 0)));
+        assertThat(eventLog.read(new org.huellamap.analytics.application.SourcePosition(topic, 0, 1)).event())
+                .isNotNull();
+    }
+
+    @Test
+    void coverageDoesNotBecomeCompleteAfterAnOffsetGapOrSnapshotReplay() {
+        var coverage = new org.huellamap.analytics.adapter.out.persistence.JdbcSourceCoverage(jdbc);
+        String topic = "coverage-test-" + UUID.randomUUID();
+        try {
+            for (long offset : new long[]{0, 1, 7, 2, 7, 8}) {
+                coverage.advance(new org.huellamap.analytics.application.SourcePosition(topic, 0, offset));
+            }
+            coverage.advance(new org.huellamap.analytics.application.SourcePosition(topic, 1, 5));
+            assertThat(jdbc.queryForObject(
+                    "SELECT bool_and(history_gap) FROM source_coverage WHERE topic = ?", Boolean.class, topic))
+                    .isTrue();
+        } finally {
+            jdbc.update("DELETE FROM source_coverage WHERE topic = ?", topic);
+        }
+    }
+
+    @Test
     @Order(1)
     void figuresOfAHistoryOfMoreThanOneHundredEventsMatchTheExpectedValues() throws Exception {
         assertThat(HISTORY.events()).hasSizeGreaterThanOrEqualTo(100);
