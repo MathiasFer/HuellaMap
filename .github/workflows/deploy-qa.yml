@@ -5,6 +5,11 @@ on:
     branches:
       - qa
   workflow_dispatch:
+    inputs:
+      stage_only:
+        type: boolean
+        default: false
+        description: "Build candidate artifacts only. Never deploy or approve this run."
 
 permissions:
   contents: read
@@ -18,54 +23,58 @@ jobs:
     name: Detect changes
     runs-on: ubuntu-latest
     outputs:
-      services: ${{ steps.detect.outputs.services }}
-      has_services: ${{ steps.detect.outputs.has_services }}
-      has_frontend: ${{ steps.detect.outputs.has_frontend }}
-      frontend_manager: ${{ steps.detect.outputs.frontend_manager }}
+      has_services: ${{ steps.detect.outputs.runtime_changed }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Detect services and frontend
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Detect changes in the QA push
         id: detect
-        shell: bash
+        env:
+          BASE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-
-          services=()
-          while IFS= read -r dockerfile; do
-            [[ -n "$dockerfile" ]] || continue
-            services+=("$(basename "$(dirname "$dockerfile")")")
-          done < <(find services -mindepth 2 -maxdepth 2 -type f -name Dockerfile 2>/dev/null | sort)
-
-          if ((${#services[@]} > 0)); then
-            echo "services=$(printf '%s\n' "${services[@]}" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
-            echo "has_services=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "services=[]" >> "$GITHUB_OUTPUT"
-            echo "has_services=false" >> "$GITHUB_OUTPUT"
+          [[ "$GITHUB_REF" == refs/heads/qa ]]
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            echo "runtime_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          python3 scripts/affected-components.py "$BASE" "$GITHUB_SHA" --qa >> "$GITHUB_OUTPUT"
 
-          frontend_manager=""
-          if [[ -f frontend/package.json ]]; then
-            if [[ -f frontend/package-lock.json ]]; then
-              frontend_manager="npm"
-            elif [[ -f frontend/yarn.lock ]]; then
-              frontend_manager="yarn"
-            elif [[ -f frontend/pnpm-lock.yaml ]]; then
-              frontend_manager="pnpm"
+  unit:
+    name: Required Unit gate
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Run candidate unit suites
+        run: |
+          set -euo pipefail
+          python3 tests/identity/test_realm_config.py
+          python3 tests/cicd/test-hm37-delivery.py
+          for service in reports search analytics; do
+            if [[ "$service" == reports ]]; then
+              (cd services/reports-service; mvn -B -Dtest='*Test,!*IntegrationTest,!SeaweedPhotoSigningTest,!S3ObjectStorageTest' test)
+            else
+              (cd "services/$service-service"; mvn -B test)
             fi
-          fi
-          if [[ -n "$frontend_manager" ]]; then
-            echo "has_frontend=true" >> "$GITHUB_OUTPUT"
-            echo "frontend_manager=$frontend_manager" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_frontend=false" >> "$GITHUB_OUTPUT"
-            echo "frontend_manager=" >> "$GITHUB_OUTPUT"
-          fi
+          done
+          node --test automation/n8n/test/*.test.mjs
+          (cd frontend; npm ci; npm run typecheck; npm test)
 
   predeploy-tests:
-    name: Required pre-deployment Unit and Functional gates
+    name: Required Functional gate
     needs: detect-changes
     if: needs.detect-changes.outputs.has_services == 'true'
     runs-on: ubuntu-latest
@@ -80,16 +89,28 @@ jobs:
           java-version: "21"
           cache: maven
 
-      - name: Run Reports Service Unit and Functional tests
-        shell: bash
-        run: mvn -B -f services/reports-service/pom.xml verify
-
-      - name: Run Keycloak configuration and authentication tests
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run the signed webhook, Reports API and projection integration
         shell: bash
         run: |
           set -euo pipefail
-          python3 tests/identity/test_realm_config.py
+          python3 -m pip install jsonschema
+          python3 contracts/events/reports/validate.py
+          for service in search analytics; do
+            (cd "services/$service-service"; mvn -B '-Dtest=NoUnitTests' -Dsurefire.failIfNoSpecifiedTests=false verify)
+          done
+          (cd services/reports-service; mvn -B '-Dtest=*IntegrationTest,SeaweedPhotoSigningTest,S3ObjectStorageTest,N8nWebhookClientTest,FailedEventRecoveryTest' test)
+          (cd services/reports-service; mvn -B '-Dtest=ReportsServiceIntegrationTest#publishesActualReportsEventsToSearchAndAnalytics' -Dhm41.e2e=true test)
           bash tests/identity/run-integration.sh
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Exercise Reports to n8n with disposable PostgreSQL
+        working-directory: services/reports-service
+        run: mvn -B -Dtest=N8nAutomationEndToEndTest -Dhm43.e2e=true test
 
       - name: Run CI/CD regression tests
         shell: bash
@@ -108,25 +129,6 @@ jobs:
             docker compose -f "$file" config -q
           done < <(find . -path './.git' -prune -o \( -name compose.yaml -o -name docker-compose.yaml -o -name docker-compose.yml \) -print | sort)
 
-      - name: Set up Node.js
-        if: needs.detect-changes.outputs.has_frontend == 'true'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Run frontend type, unit, and production build checks
-        if: needs.detect-changes.outputs.has_frontend == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd frontend
-          npm ci
-          npm run typecheck
-          npm test
-          npm run build
-
   report-no-services:
     name: No services to deploy
     needs: detect-changes
@@ -140,7 +142,7 @@ jobs:
 
   build:
     name: Build and push images
-    needs: [detect-changes, predeploy-tests]
+    needs: [detect-changes, unit, predeploy-tests]
     if: needs.detect-changes.outputs.has_services == 'true'
     runs-on: ubuntu-latest
     environment: qa
@@ -149,6 +151,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
@@ -178,18 +182,46 @@ jobs:
           aws ecr get-login-password --region us-east-1 \
             | docker login --username AWS --password-stdin "$account.dkr.ecr.us-east-1.amazonaws.com"
 
+      - name: Select changes against the active validated QA release
+        id: plan
+        env:
+          STAGE_ONLY: ${{ inputs.stage_only }}
+        run: |
+          set -euo pipefail
+          prefix=/huellamap/qa/app/releases
+          active=$(aws ssm get-parameter --name "$prefix/active" --query Parameter.Value --output text)
+          [[ "$active" =~ ^[A-Za-z0-9._-]+$ ]]
+          aws ssm get-parameter --name "$prefix/$active" --query Parameter.Value --output text > "$RUNNER_TEMP/qa-base.json"
+          source scripts/lib/release.sh
+          manifest_validate "$RUNNER_TEMP/qa-base.json" qa >/dev/null
+          jq -e '(.services | map(.name) | sort) == ["identity-service","reports-service"]' "$RUNNER_TEMP/qa-base.json" >/dev/null
+          base=$(jq -er 'select(.validated == true) | .source_commit' "$RUNNER_TEMP/qa-base.json")
+          plan=$(python3 scripts/affected-components.py "$base" "$GITHUB_SHA" --qa)
+          echo "$plan" >> "$GITHUB_OUTPUT"
+          components=$(sed -n 's/^build_components=//p' <<<"$plan")
+          # QA projection routing and the matching live gates are separately approved prerequisites.
+          if [[ "$STAGE_ONLY" != true ]] && jq -e 'any(.[]; . == "search-service" or . == "analytics-service" or . == "n8n")' <<<"$components" >/dev/null; then
+            echo "::error::Projection or n8n delivery requires approved QA runtime and candidate live tests."
+            exit 1
+          fi
+          if jq -e 'index("frontend") != null' <<<"$components" >/dev/null; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "frontend=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Node.js
-        if: needs.detect-changes.outputs.has_frontend == 'true'
+        if: steps.plan.outputs.frontend == 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "20"
 
       - name: Build frontend, upload to S3 and bind the manifest
         id: frontend_build
-        if: needs.detect-changes.outputs.has_frontend == 'true'
+        if: steps.plan.outputs.frontend == 'true'
         shell: bash
         env:
-          FRONTEND_MANAGER: ${{ needs.detect-changes.outputs.frontend_manager }}
+          FRONTEND_MANAGER: npm
         run: |
           set -euo pipefail
           source scripts/lib/release.sh
@@ -232,8 +264,8 @@ jobs:
           frontend_verify_checksum dist/frontend.tgz "$sha256" > /dev/null
 
           bucket="huellamap-frontend-qa-485209667102"
-          key="releases/${GITHUB_SHA}/frontend.tgz"
-          aws s3 cp dist/frontend.tgz "s3://${bucket}/${key}" > /dev/null
+          key="releases/${GITHUB_SHA}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/frontend.tgz"
+          aws s3api put-object --bucket "$bucket" --key "$key" --body dist/frontend.tgz --if-none-match "*" >/dev/null
 
           echo "bucket=$bucket" >> "$GITHUB_OUTPUT"
           echo "key=$key" >> "$GITHUB_OUTPUT"
@@ -241,7 +273,7 @@ jobs:
           echo "Frontend published to s3://${bucket}/${key} (sha256=$sha256)."
 
       - name: Upload frontend artifact
-        if: needs.detect-changes.outputs.has_frontend == 'true'
+        if: steps.plan.outputs.frontend == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: frontend-artifact
@@ -252,8 +284,9 @@ jobs:
         id: build
         shell: bash
         env:
-          SERVICES_JSON: ${{ needs.detect-changes.outputs.services }}
-          HAS_FRONTEND: ${{ needs.detect-changes.outputs.has_frontend }}
+          SERVICES_JSON: ${{ steps.plan.outputs.build_services }}
+          PROJECTION_RDS_CA_SHA256: ${{ vars.PROJECTION_RDS_CA_SHA256 }}
+          HAS_FRONTEND: ${{ steps.plan.outputs.frontend }}
           FRONTEND_BUCKET: ${{ steps.frontend_build.outputs.bucket }}
           FRONTEND_KEY: ${{ steps.frontend_build.outputs.key }}
           FRONTEND_SHA256: ${{ steps.frontend_build.outputs.sha256 }}
@@ -262,14 +295,9 @@ jobs:
           source scripts/lib/release.sh
 
           registry="$ECR_REGISTRY"
-          release_id="qa-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}"
+          release_id="qa-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
           mapfile -t services < <(jq -r '.[]' <<<"$SERVICES_JSON")
-          if ((${#services[@]} == 0)); then
-            echo "::error::No services detected but the build job was triggered."
-            exit 1
-          fi
-
           mkdir -p dist
           entries=()
           for service in "${services[@]}"; do
@@ -281,7 +309,12 @@ jobs:
             if [[ "$digest" == sha256:* ]]; then
               echo "Reusing immutable image $repository:$GITHUB_SHA -> $digest"
             else
-              docker build -t "$image_ref" "services/$service"
+              build_args=()
+              if [[ "$service" == "search-service" || "$service" == "analytics-service" ]]; then
+                [[ "$PROJECTION_RDS_CA_SHA256" =~ ^[0-9a-f]{64}$ ]]
+                build_args+=(--build-arg "RDS_CA_SHA256=$PROJECTION_RDS_CA_SHA256")
+              fi
+              docker build "${build_args[@]}" -t "$image_ref" "services/$service"
               docker push "$image_ref" > /dev/null
               digest="$(aws ecr describe-images --repository-name "$repository" \
                 --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
@@ -299,7 +332,10 @@ jobs:
               '{name: $name, repository: $repository, tag: $tag, digest: $digest}')")
           done
 
-          services_json="$(printf '%s\n' "${entries[@]}" | jq -cs .)"
+          changed="$(printf '%s\n' "${entries[@]}" | jq -cs .)"
+          services_json="$(jq -c --argjson changed "$changed" '
+            (.services + $changed) | reduce .[] as $item ({}; .[$item.name] = $item) | [.[]]
+          ' "$RUNNER_TEMP/qa-base.json")"
           if [[ "$HAS_FRONTEND" == "true" ]]; then
             frontend_json="$(jq -cn \
               --arg bucket "$FRONTEND_BUCKET" \
@@ -307,7 +343,7 @@ jobs:
               --arg sha256 "$FRONTEND_SHA256" \
               '{bucket: $bucket, key: $key, sha256: $sha256}')"
           else
-            frontend_json='null'
+            frontend_json="$(jq -c '.frontend // null' "$RUNNER_TEMP/qa-base.json")"
           fi
 
           jq -n \
@@ -346,8 +382,8 @@ jobs:
 
   deploy:
     name: Deploy
-    needs: [detect-changes, build]
-    if: needs.detect-changes.outputs.has_services == 'true'
+    needs: [detect-changes, build, runtime]
+    if: needs.detect-changes.outputs.has_services == 'true' && inputs.stage_only != true
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       environment: qa
@@ -355,10 +391,37 @@ jobs:
       public_url: "https://qa.huellamap.dynv6.net"
     secrets: inherit
 
+  runtime:
+    name: Verify QA candidate image digests
+    needs: [detect-changes, build]
+    if: needs.detect-changes.outputs.has_services == 'true' && inputs.stage_only != true
+    runs-on: ubuntu-latest
+    environment: qa
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: release-manifest
+          path: dist
+      - env:
+          QA_ECS_BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
+        run: python3 scripts/verify-qa-runtime.py dist/release.json "$QA_ECS_BINDINGS" "$RUNNER_TEMP/runtime.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-runtime-evidence
+          path: ${{ runner.temp }}/runtime.sha256
+          if-no-files-found: error
+
   load-test:
     name: Required 20-VU / 60-second Load gate
     needs: [detect-changes, deploy]
-    if: needs.detect-changes.outputs.has_services == 'true'
+    if: needs.detect-changes.outputs.has_services == 'true' && inputs.stage_only != true
     runs-on: ubuntu-latest
     environment: qa
     steps:
@@ -371,16 +434,25 @@ jobs:
           QA_BASE_URL: https://qa.huellamap.dynv6.net
         run: |
           set -euo pipefail
-          docker run --rm \
+          mkdir -p "$RUNNER_TEMP/qa-load"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$RUNNER_TEMP/qa-load:/evidence" \
             -e BASE_URL="$QA_BASE_URL" \
             -v "$GITHUB_WORKSPACE:/workspace:ro" \
             -w /workspace \
-            grafana/k6:0.54.0 run tests/load/reports-api.js
+            grafana/k6:0.54.0 run --summary-export=/evidence/reports-k6.json tests/load/reports-api.js
+
+      - name: Attach load measurements
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-load-evidence
+          path: ${{ runner.temp }}/qa-load/reports-k6.json
+          if-no-files-found: error
 
   e2e-test:
     name: Required authenticated Reports API E2E gate
     needs: [detect-changes, deploy, load-test]
-    if: needs.detect-changes.outputs.has_services == 'true'
+    if: needs.detect-changes.outputs.has_services == 'true' && inputs.stage_only != true
     runs-on: ubuntu-latest
     environment: qa
     steps:
@@ -453,6 +525,13 @@ jobs:
           QA_E2E_USER_B_USERNAME: ${{ secrets.QA_E2E_USER_B_USERNAME }}
           QA_E2E_USER_B_PASSWORD: ${{ secrets.QA_E2E_USER_B_PASSWORD }}
         run: python3 tests/e2e/test_reports_api_e2e.py
+
+      - name: Verify browser navigation to the canonical OIDC login
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          python3 tests/e2e/test_qa_browser_smoke.py https://qa.huellamap.dynv6.net
 
   rollback-on-failed-gates:
     name: Restore active release after failed deployment or QA gates
@@ -561,8 +640,8 @@ jobs:
 
   finalize:
     name: Validate and activate release
-    needs: [detect-changes, predeploy-tests, build, deploy, load-test, e2e-test]
-    if: needs.detect-changes.outputs.has_services == 'true'
+    needs: [detect-changes, unit, predeploy-tests, build, runtime, deploy, load-test, e2e-test]
+    if: needs.detect-changes.outputs.has_services == 'true' && inputs.stage_only != true
     runs-on: ubuntu-latest
     environment: qa
     steps:
@@ -590,39 +669,30 @@ jobs:
           name: release-manifest
           path: dist
 
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: qa-runtime-evidence
+          path: dist
+
       - name: Bind successful quality gates to this exact QA release
         shell: bash
         env:
           RELEASE_ID: ${{ needs.build.outputs.release_id }}
+          QA_ECS_BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
+          RESULTS: >-
+            {"unit":"${{ needs.unit.result }}","functional":"${{ needs.predeploy-tests.result }}",
+            "load":"${{ needs.load-test.result }}","e2e":"${{ needs.e2e-test.result }}",
+            "runtime":"${{ needs.runtime.result }}","deploy":"${{ needs.deploy.result }}"}
         run: |
           set -euo pipefail
           source scripts/lib/release.sh
-
-          environment_name=qa
-          if [[ "$(jq -r .release_id dist/release.json)" != "$RELEASE_ID" || \
-                "$(jq -r .source_commit dist/release.json)" != "$GITHUB_SHA" ]]; then
-            echo "::error::The build manifest does not match this workflow commit and release id."
-            exit 1
-          fi
-          jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg commit "$GITHUB_SHA" \
-            --arg release "$RELEASE_ID" \
-            --arg run_id "$GITHUB_RUN_ID" \
-            '.validated = true
-             | .validated_at = $now
-             | .quality_gates = {
-                 unit: "passed",
-                 functional: "passed",
-                 load: "passed",
-                 e2e: "passed",
-                 source_commit: $commit,
-                 release_id: $release,
-                 workflow_run_id: $run_id
-               }' \
-            dist/release.json > dist/release.validated.json
-          mv dist/release.validated.json dist/release.json
-          manifest_validate dist/release.json "$environment_name" > /dev/null
-          echo "All four gates passed for commit $GITHUB_SHA and release $RELEASE_ID."
+          [[ "$(jq -er .release_id dist/release.json)" == "$RELEASE_ID" ]]
+          python3 scripts/verify-qa-runtime.py dist/release.json "$QA_ECS_BINDINGS" "$RUNNER_TEMP/runtime-after.sha256"
+          cmp dist/runtime.sha256 "$RUNNER_TEMP/runtime-after.sha256"
+          jq --arg runtime "$(cat dist/runtime.sha256)" '.runtime_sha256 = $runtime' dist/release.json > dist/release.bound.json
+          mv dist/release.bound.json dist/release.json
+          python3 scripts/release-evidence.py seal dist/release.json "$GITHUB_SHA" "$GITHUB_RUN_ID" "$RESULTS"
+          manifest_validate dist/release.json qa >/dev/null
 
       - name: Upload immutable QA gate evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

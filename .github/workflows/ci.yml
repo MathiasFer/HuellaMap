@@ -16,63 +16,20 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       services: ${{ steps.detect.outputs.services }}
+      components: ${{ steps.detect.outputs.components }}
       has_services: ${{ steps.detect.outputs.has_services }}
       has_java: ${{ steps.detect.outputs.has_java }}
       has_frontend: ${{ steps.detect.outputs.has_frontend }}
       frontend_manager: ${{ steps.detect.outputs.frontend_manager }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Detect services, Java and frontend content
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Select affected components
         id: detect
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          services=()
-          while IFS= read -r dockerfile; do
-            [[ -n "$dockerfile" ]] || continue
-            services+=("$(basename "$(dirname "$dockerfile")")")
-          done < <(find services -mindepth 2 -maxdepth 2 -type f -name Dockerfile 2>/dev/null | sort)
-
-          if ((${#services[@]} > 0)); then
-            services_json="$(printf '%s\n' "${services[@]}" | jq -R . | jq -cs .)"
-            has_services=true
-          else
-            services_json='[]'
-            has_services=false
-          fi
-          echo "services=$services_json" >> "$GITHUB_OUTPUT"
-          echo "has_services=$has_services" >> "$GITHUB_OUTPUT"
-
-          java_hit="$(find . -path './.git' -prune -o \( -name build.gradle -o -name build.gradle.kts -o -name pom.xml -o -name gradlew -o -name mvnw \) -print -quit)"
-          if [[ -n "$java_hit" ]]; then
-            echo "has_java=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_java=false" >> "$GITHUB_OUTPUT"
-          fi
-
-          # The frontend is built only when package.json AND a lockfile exist;
-          # without both, the job stays dormant instead of producing an
-          # unreproducible build.
-          frontend_manager=""
-          if [[ -f frontend/package.json ]]; then
-            if [[ -f frontend/package-lock.json ]]; then
-              frontend_manager="npm"
-            elif [[ -f frontend/yarn.lock ]]; then
-              frontend_manager="yarn"
-            elif [[ -f frontend/pnpm-lock.yaml ]]; then
-              frontend_manager="pnpm"
-            fi
-          fi
-          if [[ -n "$frontend_manager" ]]; then
-            echo "has_frontend=true" >> "$GITHUB_OUTPUT"
-            echo "frontend_manager=$frontend_manager" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_frontend=false" >> "$GITHUB_OUTPUT"
-            echo "frontend_manager=" >> "$GITHUB_OUTPUT"
-          fi
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/affected-components.py "$BASE_SHA" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   scripts-syntax:
     name: Script syntax
@@ -120,6 +77,8 @@ jobs:
 
   shell-tests:
     name: Shell tests
+    needs: detect-changes
+    if: contains(fromJSON(needs.detect-changes.outputs.components), 'tooling')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -135,6 +94,8 @@ jobs:
 
   identity-tests:
     name: Identity configuration and Keycloak integration
+    needs: detect-changes
+    if: contains(fromJSON(needs.detect-changes.outputs.components), 'identity-service')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -146,6 +107,8 @@ jobs:
 
       - name: Build and test Keycloak with PostgreSQL
         shell: bash
+        env:
+          SERVICES: ${{ needs.detect-changes.outputs.services }}
         run: bash tests/identity/run-integration.sh
 
   compose-validation:
@@ -172,6 +135,8 @@ jobs:
 
   n8n-workflow:
     name: n8n workflow validation
+    needs: detect-changes
+    if: contains(fromJSON(needs.detect-changes.outputs.components), 'n8n')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -186,7 +151,7 @@ jobs:
         shell: bash
         run: |
           node automation/n8n/validate-workflow.mjs
-          docker compose -f automation/n8n/compose.yaml config --quiet
+          node --test automation/n8n/test/*.test.mjs
           bash tests/cicd/test-n8n-deploy.sh
 
   java-build:
@@ -216,20 +181,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -f services/reports-service/pom.xml ]]; then
-            mvn -B -f services/reports-service/pom.xml verify
-          elif [[ -x ./gradlew ]]; then
-            ./gradlew build --no-daemon
-          elif [[ -f ./gradlew ]]; then
-            bash ./gradlew build --no-daemon
-          elif [[ -x ./mvnw ]]; then
-            ./mvnw -B verify
-          elif [[ -f ./mvnw ]]; then
-            bash ./mvnw -B verify
-          else
-            echo "::error::Java build files found but no Gradle/Maven wrapper exists at the repository root."
-            exit 1
-          fi
+          for service in $(jq -r '.[]' <<< "$SERVICES"); do
+            case "$service" in
+              reports-service|search-service|analytics-service)
+                mvn -B -f "services/$service/pom.xml" verify ;;
+              identity-service) ;;
+              *) exit 1 ;;
+            esac
+          done
+
+  event-contracts:
+    name: Canonical event contracts
+    needs: detect-changes
+    if: contains(fromJSON(needs.detect-changes.outputs.components), 'contracts')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install jsonschema
+      - run: python contracts/events/reports/validate.py
 
   service-images:
     name: Service image validation
@@ -248,11 +220,11 @@ jobs:
       - name: Validate Dockerfiles
         if: needs.detect-changes.outputs.has_services == 'true'
         shell: bash
+        env:
+          SERVICES: ${{ needs.detect-changes.outputs.services }}
         run: |
           set -euo pipefail
-          for dockerfile in services/*/Dockerfile; do
-            [[ -f "$dockerfile" ]] || continue
-            service="$(basename "$(dirname "$dockerfile")")"
+          for service in $(jq -r '.[]' <<< "$SERVICES"); do
             echo "docker build --check services/$service"
             docker build --check "services/$service"
           done
@@ -330,28 +302,50 @@ jobs:
         run: |
           echo "::notice::No frontend package.json with a lockfile found; frontend build is not applicable. Full-system Load and E2E quality gates remain incomplete; production readiness is NOT achieved." >> "$GITHUB_STEP_SUMMARY"
 
-  quality-gates-status:
-    name: Mandatory quality gates status
+  secret-scan:
+    name: Secret scan
+    needs: detect-changes
     runs-on: ubuntu-latest
     steps:
-      - name: Report mandatory gates
-        shell: bash
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the exact PR range with redacted output
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          {
-            echo "## Mandatory quality gates"
-            echo ""
-            echo "Production promotion requires ALL FOUR gates to succeed in CI/CD:"
-            echo ""
-            echo "1. Unit tests - Reports Service unit coverage runs in the QA pre-deployment gate."
-            echo "2. Functional tests - PostGIS/API and real Keycloak tests run in the QA pre-deployment gate."
-            echo "3. Load tests - the QA workflow runs the required 20-VU / 60-second public API test."
-            echo "4. E2E tests - the QA workflow runs authenticated PKCE, ownership, CRUD, and private-image checks."
-            echo ""
-            echo "This summary is informational; only a validated QA release manifest binds successful results"
-            echo "to its exact source commit, release id, and workflow run."
-            echo ""
-            echo "Missing mandatory tests must NEVER be treated as successful production"
-            echo "readiness: skipped jobs and \"not applicable\" notices are not passes. A QA candidate is"
-            echo "activated only after every gate passes; production resolves that exact validated release."
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice::Unit, Functional, Load, and E2E evidence is required on the exact QA release before production promotion."
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.24.3 git /repo --log-opts="$BASE_SHA..$GITHUB_SHA" --redact=100 --no-banner
+
+  quality-gates-status:
+    name: Mandatory quality gates status
+    needs: [detect-changes, scripts-syntax, shell-tests, identity-tests, compose-validation, n8n-workflow, java-build, service-images, frontend, secret-scan, event-contracts]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify PR checks
+        env:
+          SELECTED: ${{ needs.detect-changes.outputs.components }}
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["JOBS"])
+          if jobs["detect-changes"]["result"] != "success":
+              raise SystemExit("Missing affected component evidence")
+          components = set(json.loads(os.environ["SELECTED"]))
+          conditional = {"shell-tests": "tooling", "identity-tests": "identity-service",
+                         "n8n-workflow": "n8n", "frontend": "frontend", "event-contracts": "contracts"}
+          for job, evidence in jobs.items():
+              result = evidence["result"]
+              if job in conditional and conditional[job] not in components and result == "skipped":
+                  print(f"{job}: not applicable")
+              elif result == "success":
+                  print(f"{job}: passed applicable checks")
+              else:
+                  raise SystemExit(f"{job}: {result} (required evidence failed or missing)")
+          PY

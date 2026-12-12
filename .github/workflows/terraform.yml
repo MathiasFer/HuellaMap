@@ -8,6 +8,7 @@ on:
       - prod
     paths:
       - "infrastructure/terraform/**"
+      - "scripts/check-terraform-plan.py"
       - ".github/workflows/terraform.yml"
   workflow_dispatch:
     inputs:
@@ -24,7 +25,6 @@ on:
         type: choice
         options:
           - plan
-          - apply
         default: plan
         required: true
 
@@ -60,6 +60,10 @@ jobs:
       - name: Validate configuration
         run: terraform -chdir=infrastructure/terraform/stacks/platform validate
 
+      - name: Test the existing Identity deployment definition with a mocked provider
+        working-directory: infrastructure/terraform/stacks/platform
+        run: terraform test -filter=tests/identity-reconciliation.tftest.hcl -var-file=../../environments/qa/env.tfvars
+
   terraform:
     name: Terraform ${{ github.event.inputs.action }}
     if: github.event_name == 'workflow_dispatch'
@@ -75,6 +79,15 @@ jobs:
         with:
           terraform_version: 1.17.2
           terraform_wrapper: false
+
+      - name: Guard deployment ref
+        shell: bash
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" == qa || "$TARGET" == prod ]]
+          [[ "$GITHUB_REF" == "refs/heads/$TARGET" ]]
 
       - name: Verify AWS credentials are configured
         shell: bash
@@ -98,4 +111,13 @@ jobs:
 
       - name: Run Terraform
         shell: pwsh
-        run: ./infrastructure/terraform/deploy.ps1 -Environment "${{ github.event.inputs.environment }}" -Action "${{ github.event.inputs.action }}"
+        env:
+          TARGET: ${{ inputs.environment }}
+          OPERATION: ${{ inputs.action }}
+        run: |
+          if ($env:OPERATION -eq 'plan') {
+            ./infrastructure/terraform/deploy.ps1 -Environment $env:TARGET -Action init
+            ./infrastructure/terraform/deploy.ps1 -Environment $env:TARGET -Action plan -RequireNoDrift
+          } else {
+            throw 'Use a separately reviewed saved plan. This workflow only performs a drift check.'
+          }

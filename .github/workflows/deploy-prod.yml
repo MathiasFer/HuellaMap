@@ -208,12 +208,15 @@ jobs:
             and .conclusion == "success"
             and .head_sha == $commit
             and .head_branch == "qa"
-            and .event == "push"
+            and (.event == "push" or .event == "workflow_dispatch")
             and .path == ".github/workflows/deploy-qa.yml"
           ' <<<"$qa_run" >/dev/null; then
             echo "::error::QA gate run $qa_run_id is missing, unsuccessful, or does not match the approved commit; promotion fails closed."
             exit 1
           fi
+          evidence_dir="$(mktemp -d)"
+          gh run download "$qa_run_id" --name "qa-quality-gates-$RELEASE_SELECTED_ID" --dir "$evidence_dir"
+          python3 scripts/release-evidence.py verify "$RELEASE_SELECTED_FILE" "$EXPECTED_COMMIT" "$qa_run_id" "$evidence_dir/release.json"
           echo "Verified QA workflow run $qa_run_id for exact commit $EXPECTED_COMMIT."
           {
             echo "### Verified QA quality gates"
@@ -348,6 +351,10 @@ jobs:
           failed=0
           while IFS=$'\t' read -r name repository digest; do
             [[ -n "$name" ]] || continue
+            if aws ecr describe-images --repository-name "$repository" --image-ids "imageDigest=$digest" >/dev/null 2>&1; then
+              echo "Production already contains the exact digest for $repository."
+              continue
+            fi
             tar_path="dist/images/$name.tar"
             if [[ ! -f "$tar_path" ]]; then
               echo "::error::Missing exported image archive $tar_path."
