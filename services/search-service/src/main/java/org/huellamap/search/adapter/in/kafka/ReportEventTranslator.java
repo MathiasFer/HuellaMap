@@ -27,9 +27,9 @@ import java.util.UUID;
  * become {@link ReportChange.Skip}), while structurally broken messages raise
  * {@link InvalidReportEventException} with a stable reason code.
  *
- * <p>Payload schema 1 (what Reports emits today) carries no report state and no aggregate
+ * <p>Historical payload schema 1 carries no report state and no aggregate
  * version, so created/updated events cannot populate the index; only closure is usable.
- * Payload schema 2 is the proposed additive contract in contracts/events/reports.
+ * Payload schema 2 is the canonical contract in contracts/events/reports.
  */
 public class ReportEventTranslator {
     public static final int CURRENT_SCHEMA = 2;
@@ -56,6 +56,9 @@ public class ReportEventTranslator {
             throw new InvalidReportEventException("MISSING_FIELD", "payload must be an object.");
         }
         int schema = schemaVersion(payload);
+        if (schema == 2 && payload.has("reportId") && !aggregateId.equals(uuid(payload, "reportId"))) {
+            throw new InvalidReportEventException("INVALID_FIELD", "payload.reportId does not match aggregateId.");
+        }
 
         if (SNAPSHOT_EVENTS.contains(eventType)) {
             if (schema < 2) {
@@ -63,15 +66,23 @@ public class ReportEventTranslator {
                         "Payload schema 1 has no searchable report state; Reports must emit schema 2."));
             }
             long version = aggregateVersion(payload);
-            ReportDocument document = document(payload.path("report"), aggregateId);
-            // Any non-public status removes the document; the version orders it against a later
-            // republication, so it is not treated as irreversible.
-            ReportChange change = document.status() == ReportStatus.PUBLISHED
-                    ? new ReportChange.Upsert(document)
+            JsonNode report = payload.path("report");
+            ReportChange change = snapshotStatus(report, aggregateId) == ReportStatus.PUBLISHED
+                    ? new ReportChange.Upsert(document(report, aggregateId))
                     : new ReportChange.Remove(aggregateId);
             return new ReportEvent(eventId, eventType, version, occurredAt, change);
         }
         if (CLOSED_EVENT.equals(eventType)) {
+            if (schema == 2 && payload.has("report")) {
+                ReportStatus status = snapshotStatus(payload.path("report"), aggregateId);
+                Instant closedAt = instant(payload, "closedAt");
+                String reason = text(payload, "reason");
+                if (status == ReportStatus.PUBLISHED
+                        || !closedAt.equals(instant(payload.path("report"), "closedAt"))
+                        || !reason.equals(text(payload.path("report"), "closureReason"))) {
+                    throw new InvalidReportEventException("INVALID_SNAPSHOT", "Closure fields disagree with report state.");
+                }
+            }
             Long version = schema < 2 ? null : aggregateVersion(payload);
             return new ReportEvent(eventId, eventType, version, occurredAt, new ReportChange.Remove(aggregateId));
         }
@@ -119,17 +130,24 @@ public class ReportEventTranslator {
         return node.asLong();
     }
 
-    private static ReportDocument document(JsonNode report, UUID aggregateId) {
+    private static ReportStatus snapshotStatus(JsonNode report, UUID aggregateId) {
         if (!report.isObject()) {
             throw new InvalidReportEventException("MISSING_FIELD", "Schema 2 snapshot events require payload.report.");
         }
+        if (!uuid(report, "id").equals(aggregateId)) {
+            throw new InvalidReportEventException("INVALID_SNAPSHOT", "payload.report.id does not match aggregateId.");
+        }
         try {
-            UUID id = uuid(report, "id");
-            if (!id.equals(aggregateId)) {
-                throw new InvalidReportEventException("INVALID_SNAPSHOT", "payload.report.id does not match aggregateId.");
-            }
+            return enumValue(ReportStatus.class, report, "status");
+        } catch (IllegalArgumentException exception) {
+            throw new InvalidReportEventException("INVALID_SNAPSHOT", "Report status has an unknown value.", exception);
+        }
+    }
+
+    private static ReportDocument document(JsonNode report, UUID aggregateId) {
+        try {
             return new ReportDocument(
-                    id,
+                    aggregateId,
                     enumValue(ReportType.class, report, "type"),
                     enumValue(Species.class, report, "species"),
                     enumValue(Sex.class, report, "sex"),

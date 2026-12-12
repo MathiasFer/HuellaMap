@@ -28,6 +28,7 @@ import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -112,13 +113,7 @@ public class ReportRepository {
                 INSERT INTO report_status_history (report_id, new_status, actor_id)
                 VALUES (?, 'PUBLISHED', ?)
                 """, reportId, publisherId);
-        enqueue(reportId, "ReportCreated", Map.of(
-                "reportId", reportId,
-                "publisherId", publisherId,
-                "type", request.type(),
-                "species", request.species(),
-                "createdAt", Instant.now()));
-        return findById(reportId).orElseThrow();
+        return recordChange(reportId, "ReportCreated");
     }
 
     public Optional<ReportResponse> findById(UUID reportId) {
@@ -247,8 +242,7 @@ public class ReportRepository {
         if (!changed.isEmpty()) {
             addProvenance(reportId, actorId, changed, "USER");
         }
-        enqueue(reportId, "ReportUpdated", Map.of("reportId", reportId, "actorId", actorId));
-        return findById(reportId).orElseThrow();
+        return recordChange(reportId, "ReportUpdated");
     }
 
     @Transactional
@@ -266,9 +260,7 @@ public class ReportRepository {
                 INSERT INTO report_status_history (report_id, old_status, new_status, closure_reason, note, actor_id)
                 VALUES (?, 'PUBLISHED', ?, ?, ?, ?)
                 """, reportId, status, reason.name(), note, actorId);
-        enqueue(reportId, "ReportClosed", Map.of(
-                "reportId", reportId, "actorId", actorId, "reason", reason.name()));
-        return findById(reportId).orElseThrow();
+        return recordChange(reportId, "ReportClosed");
     }
 
     public Optional<ImageObject> findImage(UUID reportId, UUID imageId) {
@@ -383,12 +375,12 @@ public class ReportRepository {
                        attempts = attempts + 1
                   FROM candidate
                  WHERE event.id = candidate.id
-                RETURNING event.id, event.aggregate_id, event.event_type, event.payload::text
+                RETURNING event.id, event.aggregate_id, event.event_type, event.payload::text, event.created_at
                 """, (rs, row) -> new OutboxRecord(
                 rs.getObject("id", UUID.class),
                 rs.getObject("aggregate_id", UUID.class),
                 rs.getString("event_type"),
-                rs.getString("payload"))).stream().findFirst();
+                rs.getString("payload"), rs.getTimestamp("created_at").toInstant())).stream().findFirst();
     }
 
     @Transactional
@@ -473,12 +465,48 @@ public class ReportRepository {
         }
     }
 
-    private void enqueue(UUID aggregateId, String eventType, Map<String, ?> payload) {
+    /**
+     * Enqueues only the requested report. Callers must control publication and historical scope.
+     * The same row lock used by report updates keeps the snapshot and version consistent.
+     */
+    @Transactional
+    public Optional<UUID> enqueueSnapshot(UUID reportId) {
+        List<UUID> locked = jdbc.query("SELECT id FROM reports WHERE id = ? FOR UPDATE",
+                (rs, row) -> rs.getObject("id", UUID.class), reportId);
+        return locked.stream().findFirst().map(id -> {
+            UUID eventId = UUID.randomUUID();
+            ReportResponse report = findById(id).orElseThrow();
+            enqueue(eventId, id, "ReportSnapshot", eventPayload(report, "ReportSnapshot"));
+            return eventId;
+        });
+    }
+
+    private ReportResponse recordChange(UUID reportId, String eventType) {
+        ReportResponse report = findById(reportId).orElseThrow();
+        enqueue(UUID.randomUUID(), reportId, eventType, eventPayload(report, eventType));
+        return report;
+    }
+
+    private Map<String, Object> eventPayload(ReportResponse report, String eventType) {
+        Long version = jdbc.queryForObject("SELECT version FROM reports WHERE id = ?", Long.class, report.id());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("schemaVersion", 2);
+        payload.put("reportId", report.id());
+        payload.put("aggregateVersion", version);
+        if ("ReportClosed".equals(eventType)) {
+            payload.put("reason", report.closureReason().name());
+            payload.put("closedAt", report.updatedAt().toString());
+        }
+        payload.put("report", ReportEventSnapshot.from(report));
+        return payload;
+    }
+
+    private void enqueue(UUID eventId, UUID aggregateId, String eventType, Map<String, ?> payload) {
         try {
             jdbc.update("""
-                    INSERT INTO outbox_event (aggregate_id, event_type, payload)
-                    VALUES (?, ?, ?::jsonb)
-                    """, aggregateId, eventType, objectMapper.writeValueAsString(payload));
+                    INSERT INTO outbox_event (id, aggregate_id, event_type, payload)
+                    VALUES (?, ?, ?, ?::jsonb)
+                    """, eventId, aggregateId, eventType, objectMapper.writeValueAsString(payload));
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Could not serialize the report event.", exception);
         }
@@ -514,6 +542,6 @@ public class ReportRepository {
 
     public record ImageObject(UUID publisherId, String key, String contentType, ReportStatus status,
                               Instant validUntil, boolean publicDisplay) {}
-    public record OutboxRecord(UUID id, UUID aggregateId, String eventType, String payload) {}
+    public record OutboxRecord(UUID id, UUID aggregateId, String eventType, String payload, Instant queuedAt) {}
     public record FailedEventRecord(UUID id, UUID eventId, String payload, int attempts) {}
 }

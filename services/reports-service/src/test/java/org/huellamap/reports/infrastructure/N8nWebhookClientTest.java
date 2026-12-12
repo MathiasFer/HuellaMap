@@ -98,6 +98,38 @@ class N8nWebhookClientTest {
     }
 
     @Test
+    void transformsCanonicalClosureWithoutLeakingNestedState() throws Exception {
+        var mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        var path = java.nio.file.Path.of("../../contracts/events/reports/v2/closed.json");
+        var event = mapper.readValue(java.nio.file.Files.readString(path), ReportEventEnvelope.class);
+        var client = new N8nWebhookClient(mapper, true,
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/webhook/huellamap-report",
+                "test-secret", false);
+
+        client.forward(event);
+
+        assertEquals(event.eventId().toString(), receivedIdempotencyKey.get());
+        var expected = java.nio.file.Path.of("../../contracts/events/reports/webhook/closed.json");
+        assertEquals(mapper.readTree(java.nio.file.Files.readString(expected)), mapper.readTree(receivedBody.get()));
+    }
+
+    @Test
+    void skipsSnapshotsAndUnsupportedVersionsWithoutSendingAWebhook() throws Exception {
+        var mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        var path = java.nio.file.Path.of("../../contracts/events/reports/v2/snapshot.json");
+        var snapshot = mapper.readValue(java.nio.file.Files.readString(path), ReportEventEnvelope.class);
+        var client = new N8nWebhookClient(mapper, true,
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/webhook/huellamap-report",
+                "test-secret", false);
+
+        client.forward(snapshot);
+        client.forward(new ReportEventEnvelope(snapshot.eventId(), snapshot.aggregateId(), "ReportCreated",
+                snapshot.occurredAt(), mapper.createObjectNode().put("schemaVersion", 3)));
+
+        org.junit.jupiter.api.Assertions.assertNull(receivedBody.get());
+    }
+
+    @Test
     void rejectsNonTlsWebhookOutsideLoopbackWhenEnabled() {
         assertThrows(IllegalStateException.class, () ->
                 new N8nWebhookClient(new ObjectMapper(), true, "http://n8n.example.test/webhook",

@@ -35,6 +35,23 @@ class ReportEventTranslatorTest {
         throw new AssertionError("Expected the event to be rejected");
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "v1,created", "v1,updated", "v1,closed",
+            "v2,created", "v2,updated", "v2,closed", "v2,snapshot"
+    })
+    void consumesSharedContractFixtures(String version, String event) throws Exception {
+        var path = java.nio.file.Path.of("../../contracts/events/reports", version, event + ".json");
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var root = mapper.readTree(java.nio.file.Files.readString(path));
+        var translated = new ReportEventTranslator(mapper).translate(root.path("aggregateId").asText(), root.toString());
+        if (event.equals("closed") || event.equals("snapshot")) {
+            assertThat(translated.lifecycle().reason()).isEqualTo(org.huellamap.analytics.domain.ClosureReason.REUNITED);
+            assertThat(translated.lifecycle().closedAt()).isEqualTo(
+                    version.equals("v2") ? java.time.Instant.parse("2026-12-01T10:15:00Z") : null);
+        }
+    }
+
     @Test
     void v1CreationGivesMinimalFactsAndUsesTheBusinessCreationTime() {
         ReportEvent event = translate(Events.contract("v1/report-created.json"));

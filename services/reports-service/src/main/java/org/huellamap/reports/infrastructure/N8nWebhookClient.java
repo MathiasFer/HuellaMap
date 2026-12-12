@@ -70,6 +70,12 @@ public class N8nWebhookClient {
         if (!enabled) {
             throw new IllegalStateException("The n8n webhook consumer is disabled.");
         }
+        JsonNode version = event.payload() == null ? null : event.payload().get("schemaVersion");
+        if ("ReportSnapshot".equals(event.eventType())
+                || (version != null && (!version.isIntegralNumber() || !version.canConvertToInt()
+                    || (version.intValue() != 1 && version.intValue() != 2)))) {
+            return;
+        }
         try {
             String json = objectMapper.writeValueAsString(sanitize(event));
             client.post()
@@ -93,11 +99,15 @@ public class N8nWebhookClient {
         if (payload != null && payload.isObject()) {
             for (String field : ALLOWED_PAYLOAD_FIELDS) {
                 JsonNode value = payload.get(field);
-                if (value != null && !value.isNull()) {
+                if (value == null && !field.equals("reason") && !field.equals("reportId")) {
+                    value = payload.path("report").get(field);
+                }
+                if (value != null && value.isTextual()) {
                     sanitized.set(field, value);
                 }
             }
         }
+        sanitized.put("reportId", event.aggregateId().toString());
         return new ReportEventEnvelope(
                 event.eventId(), event.aggregateId(), event.eventType(), event.occurredAt(), sanitized);
     }

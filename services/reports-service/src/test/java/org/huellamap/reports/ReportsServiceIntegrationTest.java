@@ -96,6 +96,234 @@ class ReportsServiceIntegrationTest {
         when(storage.put(any(byte[].class), anyString())).thenAnswer(call -> "report-images/" + UUID.randomUUID());
     }
 
+    @Autowired
+    org.huellamap.reports.infrastructure.ReportRepository repository;
+
+    @Autowired
+    com.fasterxml.jackson.databind.ObjectMapper json;
+
+    @Test
+    void persistsPrivateSafeVersionedEventsAndRollsBackTheDomainWithTheOutbox() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID id = UUID.fromString(createReport(owner, false));
+        mockMvc.perform(patch("/api/reports/{id}", id)
+                        .with(jwt().jwt(token -> token.subject(owner.toString())))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"breed\":\"Labrador\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(request(HttpMethod.POST, "/api/reports/" + id + "/close")
+                        .with(jwt().jwt(token -> token.subject(owner.toString())))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"REUNITED\"}"))
+                .andExpect(status().isOk());
+        UUID snapshotId = repository.enqueueSnapshot(id).orElseThrow();
+
+        var events = jdbc.queryForList("""
+                SELECT id, event_type, payload::text AS body FROM outbox_event WHERE aggregate_id = ?
+                ORDER BY (payload->>'aggregateVersion')::bigint,
+                         CASE WHEN event_type = 'ReportSnapshot' THEN 1 ELSE 0 END
+                """, id);
+        assertEquals(java.util.List.of("ReportCreated", "ReportUpdated", "ReportClosed", "ReportSnapshot"),
+                events.stream().map(event -> event.get("event_type")).toList());
+        assertEquals(snapshotId, events.get(3).get("id"));
+        long[] versions = {0, 1, 2, 2};
+        for (int index = 0; index < versions.length; index++) {
+            var payload = json.readTree(events.get(index).get("body").toString());
+            assertEquals(2, payload.path("schemaVersion").asInt());
+            assertEquals(versions[index], payload.path("aggregateVersion").asLong());
+            assertEquals(id.toString(), payload.path("report").path("id").asText());
+            org.junit.jupiter.api.Assertions.assertFalse(payload.toString().contains(owner.toString()));
+            org.junit.jupiter.api.Assertions.assertFalse(payload.path("report").has("locationAccuracyMeters"));
+            if (index >= 2) {
+                var report = payload.path("report");
+                assertEquals("REUNITED", report.path("closureReason").asText());
+                assertEquals(report.path("updatedAt"), report.path("closedAt"));
+                org.junit.jupiter.api.Assertions.assertFalse(report.has("description"));
+            }
+        }
+
+        jdbc.execute("""
+                ALTER TABLE outbox_event ADD CONSTRAINT hm41_reject_create CHECK (event_type <> 'ReportCreated') NOT VALID
+                """);
+        UUID failingOwner = UUID.randomUUID();
+        try {
+            assertThrows(Exception.class, () -> createReport(failingOwner, false));
+            assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM reports WHERE publisher_id = ?", Integer.class,
+                    failingOwner));
+        } finally {
+            jdbc.execute("ALTER TABLE outbox_event DROP CONSTRAINT hm41_reject_create");
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "hm41.e2e", matches = "true")
+    void publishesActualReportsEventsToSearchAndAnalytics(@org.junit.jupiter.api.io.TempDir(cleanup = org.junit.jupiter.api.io.CleanupMode.ON_SUCCESS)
+                                                           java.nio.file.Path logs)
+            throws Exception {
+        String topic = "hm41-" + UUID.randomUUID();
+        try (var broker = new org.testcontainers.kafka.KafkaContainer("apache/kafka:3.9.0")
+                    .withEnv("KAFKA_LISTENERS",
+                            "PLAINTEXT://0.0.0.0:9092,BROKER://0.0.0.0:9093,CONTROLLER://localhost:9094");
+             var elastic = new org.testcontainers.containers.GenericContainer<>(
+                     "docker.elastic.co/elasticsearch/elasticsearch:8.17.3")
+                    .withEnv("discovery.type", "single-node")
+                    .withEnv("xpack.security.enabled", "false")
+                    .withEnv("ES_JAVA_OPTS", "-Xms512m -Xmx512m")
+                    .withExposedPorts(9200)
+                    .waitingFor(org.testcontainers.containers.wait.strategy.Wait.forHttp(
+                            "/_cluster/health?wait_for_status=yellow&timeout=60s")
+                            .withStartupTimeout(Duration.ofMinutes(3)))) {
+            org.testcontainers.lifecycle.Startables.deepStart(broker, elastic).join();
+            jdbc.execute("CREATE SCHEMA IF NOT EXISTS analytics");
+            jdbc.execute("CREATE SCHEMA IF NOT EXISTS search");
+            try (var admin = org.apache.kafka.clients.admin.Admin.create(
+                    java.util.Map.of("bootstrap.servers", broker.getBootstrapServers()))) {
+                admin.createTopics(java.util.List.of(new org.apache.kafka.clients.admin.NewTopic(topic, 1, (short) 1)))
+                        .all().get(30, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            String elasticUrl = "http://" + elastic.getHost() + ":" + elastic.getMappedPort(9200);
+            var producer = new org.springframework.kafka.core.DefaultKafkaProducerFactory<String, String>(java.util.Map.of(
+                    "bootstrap.servers", broker.getBootstrapServers(),
+                    "key.serializer", "org.apache.kafka.common.serialization.StringSerializer",
+                    "value.serializer", "org.apache.kafka.common.serialization.StringSerializer"));
+            Process search = null;
+            Process analytics = null;
+            try {
+                search = startProjection("search", topic, broker.getBootstrapServers(), elasticUrl, logs);
+                analytics = startProjection("analytics", topic, broker.getBootstrapServers(), elasticUrl, logs);
+                UUID owner = UUID.randomUUID();
+                UUID id = UUID.fromString(createReport(owner, false));
+                var publisher = new org.huellamap.reports.application.OutboxPublisher(repository,
+                        new org.springframework.kafka.core.KafkaTemplate<>(producer), json, topic);
+                publisher.publishOne();
+                assertProjection(id, "PUBLISHED", 0, elasticUrl, search, analytics, logs);
+                mockMvc.perform(patch("/api/reports/{id}", id)
+                                .with(jwt().jwt(token -> token.subject(owner.toString())))
+                                .contentType(MediaType.APPLICATION_JSON).content("{\"breed\":\"Labrador\"}"))
+                        .andExpect(status().isOk());
+                publisher.publishOne();
+                assertProjection(id, "PUBLISHED", 1, elasticUrl, search, analytics, logs);
+                mockMvc.perform(request(HttpMethod.POST, "/api/reports/" + id + "/close")
+                                .with(jwt().jwt(token -> token.subject(owner.toString())))
+                                .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"REUNITED\"}"))
+                        .andExpect(status().isOk());
+                publisher.publishOne();
+                assertProjection(id, "CLOSED", 2, elasticUrl, search, analytics, logs);
+                UUID snapshot = repository.enqueueSnapshot(id).orElseThrow();
+                publisher.publishOne();
+                assertSnapshotConsumed(snapshot);
+                assertEquals(4, jdbc.queryForObject(
+                        "SELECT count(*) FROM outbox_event WHERE aggregate_id = ? AND published_at IS NOT NULL",
+                        Integer.class, id));
+                verifyKafkaContract(broker.getBootstrapServers(), topic, id, logs);
+            } finally {
+                if (search != null) search.destroyForcibly().waitFor();
+                if (analytics != null) analytics.destroyForcibly().waitFor();
+                producer.destroy();
+            }
+        }
+    }
+
+    private void assertSnapshotConsumed(UUID snapshot) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (System.nanoTime() < deadline) {
+            if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM search.processed_event WHERE event_id = ?)
+                       AND EXISTS (SELECT 1 FROM analytics.processed_event WHERE event_id = ?)
+                    """, Boolean.class, snapshot, snapshot))) {
+                return;
+            }
+            Thread.sleep(250);
+        }
+        throw new AssertionError("Both projections must record the snapshot");
+    }
+
+    private void verifyKafkaContract(String bootstrap, String topic, UUID id, java.nio.file.Path logs) throws Exception {
+        var records = new java.util.ArrayList<String>();
+        try (var consumer = new org.apache.kafka.clients.consumer.KafkaConsumer<String, String>(java.util.Map.of(
+                "bootstrap.servers", bootstrap, "group.id", UUID.randomUUID().toString(), "auto.offset.reset", "earliest",
+                "key.deserializer", "org.apache.kafka.common.serialization.StringDeserializer",
+                "value.deserializer", "org.apache.kafka.common.serialization.StringDeserializer"))) {
+            consumer.subscribe(java.util.List.of(topic));
+            long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+            while (records.size() < 4 && System.nanoTime() < deadline) {
+                for (var record : consumer.poll(Duration.ofSeconds(1))) {
+                    assertEquals(id.toString(), record.key());
+                    records.add(record.value());
+                }
+            }
+        }
+        assertEquals(4, records.size());
+        var events = records.stream().map(message -> {
+            try {
+                return json.readTree(message);
+            } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+                throw new AssertionError(exception);
+            }
+        }).toList();
+        assertEquals(java.util.List.of("ReportCreated", "ReportUpdated", "ReportClosed", "ReportSnapshot"),
+                events.stream().map(event -> event.path("eventType").asText()).toList());
+        assertEquals(events.get(0).at("/payload/report/createdAt"), events.get(0).path("occurredAt"));
+        assertEquals(events.get(1).at("/payload/report/updatedAt"), events.get(1).path("occurredAt"));
+        assertEquals(events.get(2).at("/payload/closedAt"), events.get(2).path("occurredAt"));
+        java.nio.file.Path messages = java.nio.file.Files.write(logs.resolve("events.jsonl"), records);
+        var validationLog = logs.resolve("schema-validation.log");
+        Process validator = new ProcessBuilder("python", "../../contracts/events/reports/validate.py", messages.toString())
+                .redirectErrorStream(true).redirectOutput(validationLog.toFile()).start();
+        if (!validator.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+            validator.destroyForcibly().waitFor();
+            throw new AssertionError("Schema validation timed out");
+        }
+        assertEquals(0, validator.exitValue(), () -> "Kafka schema validation failed. See " + validationLog);
+    }
+
+    private Process startProjection(String service, String topic, String kafka, String elastic,
+                                    java.nio.file.Path logs) throws Exception {
+        var jar = java.nio.file.Path.of("..", service + "-service", "target", service + "-service.jar");
+        assertTrue(java.nio.file.Files.isRegularFile(jar), "Package " + service + " before running HM-41 E2E");
+        var builder = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Xmx384m", "-jar", jar.toString(), "--server.port=0", "--spring.kafka.bootstrap-servers=" + kafka,
+                "--spring.datasource.url=" + POSTGRES.getJdbcUrl() + "&currentSchema=" + service,
+                "--spring.datasource.username=" + POSTGRES.getUsername(),
+                "--spring.datasource.password=" + POSTGRES.getPassword(),
+                "--spring.flyway.default-schema=" + service, "--spring.elasticsearch.uris=" + elastic,
+                "--huellamap." + service + ".consumer.enabled=true", "--huellamap." + service + ".events.topic=" + topic,
+                "--huellamap.search.index.refresh-on-write=true");
+        return builder.redirectErrorStream(true).redirectOutput(logs.resolve(service + ".log").toFile()).start();
+    }
+
+    private void assertProjection(UUID id, String status, int version, String elastic, Process search,
+                                  Process analytics, java.nio.file.Path logs) throws Exception {
+        var client = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+        var request = java.net.http.HttpRequest.newBuilder(URI.create(elastic + "/huellamap-reports/_doc/" + id))
+                .timeout(Duration.ofSeconds(3)).build();
+        long deadline = System.nanoTime() + Duration.ofSeconds(100).toNanos();
+        while (System.nanoTime() < deadline && search.isAlive() && analytics.isAlive()) {
+            var response = client.send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+            var document = json.readTree(response.body());
+            var facts = Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT to_regclass('analytics.report_fact') IS NOT NULL", Boolean.class))
+                    ? jdbc.queryForList("""
+                            SELECT status, lifecycle_version, closure_reason, closed_at
+                            FROM analytics.report_fact WHERE report_id = ?
+                            """, id)
+                    : java.util.List.<java.util.Map<String, Object>>of();
+            boolean searchMatches = "CLOSED".equals(status)
+                    ? response.statusCode() == 404 && !document.has("error")
+                    : response.statusCode() == 200
+                        && (version == 0 || "Labrador".equals(document.at("/_source/breed").asText()));
+            if (searchMatches && facts.size() == 1 && status.equals(facts.getFirst().get("status"))
+                    && ((Number) facts.getFirst().get("lifecycle_version")).intValue() == version) {
+                if ("CLOSED".equals(status)) {
+                    assertEquals("REUNITED", facts.getFirst().get("closure_reason"));
+                    org.junit.jupiter.api.Assertions.assertNotNull(facts.getFirst().get("closed_at"));
+                }
+                return;
+            }
+            Thread.sleep(500);
+        }
+        throw new AssertionError("Expected both projections at " + status + " v" + version
+                + ". Logs: " + logs);
+    }
+
     @Test
     void createsPublishesAndListsReportWithServerOwnedPublisherId() throws Exception {
         UUID owner = UUID.randomUUID();
@@ -371,6 +599,16 @@ class ReportsServiceIntegrationTest {
         mockMvc.perform(get("/api/reports/{id}", id))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.images.length()").value(expectedPublicImages));
+        var eventPayload = json.readTree(jdbc.queryForObject(
+                "SELECT payload::text FROM outbox_event WHERE aggregate_id = ? AND event_type = 'ReportCreated'",
+                String.class, UUID.fromString(id)));
+        var eventImages = eventPayload.at("/report/images");
+        assertEquals(expectedPublicImages, eventImages.size());
+        if (consent) {
+            assertTrue(eventImages.get(0).path("publicDisplay").booleanValue());
+            assertEquals("image/png", eventImages.get(0).path("contentType").asText());
+            assertEquals(3, eventImages.get(0).size());
+        }
         if (consent) {
             mockMvc.perform(multipart("/api/reports").file(jsonPart(report))
                             .with(jwt().jwt(token -> token.subject(owner.toString()))))
