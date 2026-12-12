@@ -1,0 +1,525 @@
+{
+  "center": {
+    "latitude": -0.18,
+    "longitude": -78.47
+  },
+  "text_query": "turquesa",
+  "expected": {
+    "text": 2,
+    "lost_dogs": 6,
+    "within_2km": 4,
+    "nearest_description": "Mascota de prueba sintética número 1"
+  },
+  "reports": [
+    {
+      "id": "a7126541-3ede-5d24-b369-e8071b221103",
+      "type": "LOST",
+      "species": "DOG",
+      "sex": "MALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "café"
+      ],
+      "description": "Mascota de prueba sintética número 1",
+      "locality": "Quito",
+      "latitude": -0.177,
+      "longitude": -78.467,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-01T10:00:00Z",
+      "updatedAt": "2026-12-01T10:00:00Z",
+      "images": []
+    },
+    {
+      "id": "cd39a7ac-a240-51d5-ba55-6ddcd0f2ca30",
+      "type": "FOUND",
+      "species": "CAT",
+      "sex": "FEMALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "negro",
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 2",
+      "locality": "Cumbayá",
+      "latitude": -0.174,
+      "longitude": -78.464,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-02T11:00:00Z",
+      "updatedAt": "2026-12-02T11:00:00Z",
+      "images": []
+    },
+    {
+      "id": "2b6c57a8-55d8-5214-989e-072c264639fc",
+      "type": "SIGHTED",
+      "species": "DOG",
+      "sex": "UNKNOWN",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "gris"
+      ],
+      "description": "Mascota de prueba sintética número 3",
+      "locality": "Conocoto",
+      "latitude": -0.172,
+      "longitude": -78.462,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-03T12:00:00Z",
+      "updatedAt": "2026-12-03T12:00:00Z",
+      "images": []
+    },
+    {
+      "id": "98e20662-69b6-5ea6-90a8-d3fffaa59bc8",
+      "type": "ADOPTION",
+      "species": "OTHER",
+      "sex": "MALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 4, lleva collar turquesa",
+      "locality": "Tumbaco",
+      "latitude": -0.169,
+      "longitude": -78.459,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-04T13:00:00Z",
+      "updatedAt": "2026-12-04T13:00:00Z",
+      "images": []
+    },
+    {
+      "id": "f76e126d-1221-57d1-b6eb-ba53d86c9e45",
+      "type": "LOST",
+      "species": "DOG",
+      "sex": "FEMALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "café"
+      ],
+      "description": "Mascota de prueba sintética número 5",
+      "locality": "Quito",
+      "latitude": -0.166,
+      "longitude": -78.456,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-05T14:00:00Z",
+      "updatedAt": "2026-12-05T14:00:00Z",
+      "images": []
+    },
+    {
+      "id": "0ec28017-af69-53b2-aa9e-de6846fa9f53",
+      "type": "FOUND",
+      "species": "CAT",
+      "sex": "UNKNOWN",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "negro",
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 6",
+      "locality": "Cumbayá",
+      "latitude": null,
+      "longitude": null,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-06T15:00:00Z",
+      "updatedAt": "2026-12-06T15:00:00Z",
+      "images": []
+    },
+    {
+      "id": "838e80ec-7e96-55d4-8c78-a38770038392",
+      "type": "SIGHTED",
+      "species": "DOG",
+      "sex": "MALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "gris"
+      ],
+      "description": "Mascota de prueba sintética número 7",
+      "locality": "Conocoto",
+      "latitude": -0.16,
+      "longitude": -78.45,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-07T16:00:00Z",
+      "updatedAt": "2026-12-07T16:00:00Z",
+      "images": []
+    },
+    {
+      "id": "4e49dddc-d32a-51f4-a178-8fcd9c296a2a",
+      "type": "ADOPTION",
+      "species": "OTHER",
+      "sex": "FEMALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 8",
+      "locality": "Tumbaco",
+      "latitude": -0.158,
+      "longitude": -78.448,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-08T17:00:00Z",
+      "updatedAt": "2026-12-08T17:00:00Z",
+      "images": []
+    },
+    {
+      "id": "999604f7-beb8-5b39-99f9-5f6b4bbc5333",
+      "type": "LOST",
+      "species": "DOG",
+      "sex": "UNKNOWN",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "café"
+      ],
+      "description": "Mascota de prueba sintética número 9",
+      "locality": "Quito",
+      "latitude": -0.155,
+      "longitude": -78.445,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-09T18:00:00Z",
+      "updatedAt": "2026-12-09T18:00:00Z",
+      "images": []
+    },
+    {
+      "id": "932c1403-7726-5c14-8005-25fb735daad4",
+      "type": "FOUND",
+      "species": "CAT",
+      "sex": "MALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "negro",
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 10",
+      "locality": "Cumbayá",
+      "latitude": -0.152,
+      "longitude": -78.442,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-01T19:00:00Z",
+      "updatedAt": "2026-12-01T19:00:00Z",
+      "images": []
+    },
+    {
+      "id": "67821195-1cdf-55d3-9f6b-8816a21322a2",
+      "type": "SIGHTED",
+      "species": "DOG",
+      "sex": "FEMALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "gris"
+      ],
+      "description": "Mascota de prueba sintética número 11",
+      "locality": "Conocoto",
+      "latitude": -0.149,
+      "longitude": -78.439,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-02T10:00:00Z",
+      "updatedAt": "2026-12-02T10:00:00Z",
+      "images": []
+    },
+    {
+      "id": "e469970d-ed15-5dcc-9ff6-e6470b0f3c92",
+      "type": "ADOPTION",
+      "species": "OTHER",
+      "sex": "UNKNOWN",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 12",
+      "locality": "Tumbaco",
+      "latitude": null,
+      "longitude": null,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-03T11:00:00Z",
+      "updatedAt": "2026-12-03T11:00:00Z",
+      "images": []
+    },
+    {
+      "id": "074152c5-3905-52a0-8e90-ec0251569a38",
+      "type": "LOST",
+      "species": "DOG",
+      "sex": "MALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "café"
+      ],
+      "description": "Mascota de prueba sintética número 13",
+      "locality": "Quito",
+      "latitude": -0.144,
+      "longitude": -78.434,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-04T12:00:00Z",
+      "updatedAt": "2026-12-04T12:00:00Z",
+      "images": []
+    },
+    {
+      "id": "5fdb319e-2bcd-578b-86a9-9563c5b89561",
+      "type": "FOUND",
+      "species": "CAT",
+      "sex": "FEMALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "negro",
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 14",
+      "locality": "Cumbayá",
+      "latitude": -0.141,
+      "longitude": -78.431,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-05T13:00:00Z",
+      "updatedAt": "2026-12-05T13:00:00Z",
+      "images": []
+    },
+    {
+      "id": "321d8316-74f9-526c-9f6a-a51a158abd16",
+      "type": "SIGHTED",
+      "species": "DOG",
+      "sex": "UNKNOWN",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "gris"
+      ],
+      "description": "Mascota de prueba sintética número 15",
+      "locality": "Conocoto",
+      "latitude": -0.138,
+      "longitude": -78.428,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-06T14:00:00Z",
+      "updatedAt": "2026-12-06T14:00:00Z",
+      "images": []
+    },
+    {
+      "id": "2290fb7b-a253-56d8-8620-d2f163d297e8",
+      "type": "ADOPTION",
+      "species": "OTHER",
+      "sex": "MALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 16",
+      "locality": "Tumbaco",
+      "latitude": -0.135,
+      "longitude": -78.425,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-07T15:00:00Z",
+      "updatedAt": "2026-12-07T15:00:00Z",
+      "images": []
+    },
+    {
+      "id": "64e7af7a-f8d4-5ba5-a3ad-8845b4f78179",
+      "type": "LOST",
+      "species": "DOG",
+      "sex": "FEMALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "café"
+      ],
+      "description": "Mascota de prueba sintética número 17",
+      "locality": "Quito",
+      "latitude": -0.132,
+      "longitude": -78.422,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-08T16:00:00Z",
+      "updatedAt": "2026-12-08T16:00:00Z",
+      "images": []
+    },
+    {
+      "id": "a02ec778-a7c6-57c4-bb14-a15c283d03fa",
+      "type": "FOUND",
+      "species": "CAT",
+      "sex": "UNKNOWN",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "negro",
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 18, lleva collar turquesa",
+      "locality": "Cumbayá",
+      "latitude": null,
+      "longitude": null,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-09T17:00:00Z",
+      "updatedAt": "2026-12-09T17:00:00Z",
+      "images": []
+    },
+    {
+      "id": "fc5274ad-e19d-5919-9d69-ba58993e6c63",
+      "type": "SIGHTED",
+      "species": "DOG",
+      "sex": "MALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "gris"
+      ],
+      "description": "Mascota de prueba sintética número 19",
+      "locality": "Conocoto",
+      "latitude": -0.127,
+      "longitude": -78.417,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-01T18:00:00Z",
+      "updatedAt": "2026-12-01T18:00:00Z",
+      "images": []
+    },
+    {
+      "id": "3bcd2a0e-8568-5a6d-afd0-3c28486f14c9",
+      "type": "ADOPTION",
+      "species": "OTHER",
+      "sex": "FEMALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 20",
+      "locality": "Tumbaco",
+      "latitude": -0.124,
+      "longitude": -78.414,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-02T19:00:00Z",
+      "updatedAt": "2026-12-02T19:00:00Z",
+      "images": []
+    },
+    {
+      "id": "80dada8a-2c5e-53c3-a9be-658e846f24ee",
+      "type": "LOST",
+      "species": "DOG",
+      "sex": "UNKNOWN",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "café"
+      ],
+      "description": "Mascota de prueba sintética número 21",
+      "locality": "Quito",
+      "latitude": -0.121,
+      "longitude": -78.411,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-03T10:00:00Z",
+      "updatedAt": "2026-12-03T10:00:00Z",
+      "images": []
+    },
+    {
+      "id": "e06f71e8-99b7-5d80-8f00-df1a16f3e34d",
+      "type": "FOUND",
+      "species": "CAT",
+      "sex": "MALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "negro",
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 22",
+      "locality": "Cumbayá",
+      "latitude": -0.118,
+      "longitude": -78.408,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-04T11:00:00Z",
+      "updatedAt": "2026-12-04T11:00:00Z",
+      "images": []
+    },
+    {
+      "id": "dd18e25b-b83c-58d2-a53f-73bd4f5de241",
+      "type": "SIGHTED",
+      "species": "DOG",
+      "sex": "FEMALE",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "gris"
+      ],
+      "description": "Mascota de prueba sintética número 23",
+      "locality": "Conocoto",
+      "latitude": -0.116,
+      "longitude": -78.406,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-05T12:00:00Z",
+      "updatedAt": "2026-12-05T12:00:00Z",
+      "images": []
+    },
+    {
+      "id": "77998983-5871-5a41-a2e6-a32a0bdbfa62",
+      "type": "ADOPTION",
+      "species": "OTHER",
+      "sex": "UNKNOWN",
+      "size": "Mediano",
+      "ageRange": "Adulto",
+      "breed": "Mestizo",
+      "colors": [
+        "blanco"
+      ],
+      "description": "Mascota de prueba sintética número 24",
+      "locality": "Tumbaco",
+      "latitude": null,
+      "longitude": null,
+      "status": "PUBLISHED",
+      "validUntil": "2099-12-31T23:59:59Z",
+      "createdAt": "2026-12-06T13:00:00Z",
+      "updatedAt": "2026-12-06T13:00:00Z",
+      "images": []
+    }
+  ]
+}
