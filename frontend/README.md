@@ -50,9 +50,37 @@ Pop-Location
 
 The SPA uses React Router for the public landing page (`/`), public report list (`/reports`), public report details (`/reports/:id`), and the authenticated dashboard (`/dashboard`). Anonymous access to the dashboard is sent to `/login`, which starts the existing OIDC Authorization Code + PKCE flow directly; after the OIDC callback, a validated in-app destination is restored. The existing callback remains `/oidc/callback`, and unknown paths show a not-found page.
 
-The landing page previews up to three reports returned by the public reports API and links to the full listing. The public listing loads subsequent API pages when requested; details are fetched by URL ID. Report cards currently use species illustrations, and details do not render available image binaries or a gallery.
+The landing page previews up to three reports returned by the public reports API and links to the full listing. The public listing at `/reports` is the search page (see below); details are fetched by URL ID. Report cards currently use species illustrations, and details do not render available image binaries or a gallery.
 
 Vite's development server serves the SPA fallback for direct route loads. The deployed static host must continue to use its existing SPA fallback for the same deep links.
+
+## Report search (HM-50)
+
+`/reports` calls the public `GET /api/search/reports` route of Search Service. The empty query is the
+default listing (newest first). The page supports free text, any-of type/species/sex, all-of colours
+(up to five), exact breed, locality, size and age range, a radius around a centre chosen with browser
+geolocation or a map click (1 km to 100 km), sorting (relevance, newest, oldest, expiring soon, and
+distance only with a centre), and pages of 20. The whole search lives in the URL (`q`, `type`,
+`species`, `sex`, `breed`, `color`, `locality`, `animalSize`, `ageRange`, `lat`, `lng`, `radius`,
+`sort`, `page`), so it can be shared and survives back/forward navigation.
+
+Search results carry the public coordinates already approximated by Search Service; the map shows
+markers only for results that have them, and every result stays in the list. Selecting a marker
+opens the report. No bearer token is sent: the route is anonymous, and a supplied token would be
+validated against the strict Search audience that web session tokens do not need.
+
+`VITE_SEARCH_API_BASE_URL` sets the Search origin (empty means same origin; HTTPS is required except
+for loopback). In QA the route is served by the API Gateway stage URL documented in
+`docs/hm-44-gateway-integration.md`. When the route is not deployed behind the configured origin
+(HTTP 404), the page tells the user that search is unavailable and falls back to the plain Reports
+listing. For local development, `VITE_SEARCH_PROXY_TARGET` points the Vite `/api/search` proxy at a
+running Search Service; otherwise it uses `VITE_API_PROXY_TARGET`.
+
+Tests: `src/search/searchCriteria.test.ts` and `src/searchApi.test.ts` (unit),
+`src/pages/ReportsPage.test.tsx` (functional, mocked `fetch`), and
+`tests/e2e/test_search_browser.py` (Chromium against the production build with a mocked Search API
+and synthetic seed; it is not a real-backend integration test). Regenerate the seed with
+`python tests/e2e/fixtures/make_search_seed.py`.
 
 ## OIDC client
 

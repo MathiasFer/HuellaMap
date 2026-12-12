@@ -12,6 +12,7 @@ export default function ReportList({
   reports,
   loading,
   imageAccess = 'public',
+  distances,
   onSelect,
   onEdit,
   onClose,
@@ -19,6 +20,8 @@ export default function ReportList({
   reports: Report[]
   loading: boolean
   imageAccess?: 'public' | 'owner'
+  /** Optional human-readable distance per report ID, shown by search results. */
+  distances?: Record<string, string>
   onSelect: (report: Report) => void
   onEdit?: (report: Report) => void
   onClose?: (report: Report) => void
@@ -61,7 +64,7 @@ export default function ReportList({
                 {report.breed && <p className="muted">Raza indicada: {report.breed}</p>}
                 <p>{report.description}</p>
                 <div className="card-bottom">
-                  <span>⌖ {report.locality || 'Ubicación no especificada'}</span>
+                  <span>⌖ {report.locality || 'Ubicación no especificada'}{distances?.[report.id] ? ` · ${distances[report.id]}` : ''}</span>
                   <span>{formatReportDate(report.createdAt)}</span>
                 </div>
               </div>
