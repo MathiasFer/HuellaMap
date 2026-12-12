@@ -182,14 +182,18 @@ failed=0
 
 for i in "${!services[@]}"; do
   service="${services[$i]}"
-  if [[ "$environment" == "qa" && "$service" == "identity-service" ]]; then
-    target="$(qa_identity_compute_target)" || exit 1
+  if [[ "$environment" == "qa" ]]; then
+    target="$(qa_compute_target "$service")" || exit 1
     if [[ "$target" == "ecs" ]]; then
-      if curl -fsS --max-time 8 -o /dev/null \
-          https://qa.huellamap.dynv6.net/auth/realms/huellamap/.well-known/openid-configuration; then
-        echo "VERIFY PASS service=identity-service compute=ecs canonical-discovery"
+      case "$service" in
+        identity-service) path=/auth/realms/huellamap/.well-known/openid-configuration ;;
+        reports-service) path=/api/reports ;;
+        *) exit 1 ;;
+      esac
+      if curl -fsS --max-time 8 -o /dev/null "https://qa.huellamap.dynv6.net$path"; then
+        echo "VERIFY PASS service=$service compute=ecs canonical-route"
       else
-        echo "VERIFY FAIL service=identity-service compute=ecs canonical-discovery"
+        echo "VERIFY FAIL service=$service compute=ecs canonical-route"
         failed=1
       fi
       continue

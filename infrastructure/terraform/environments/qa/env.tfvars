@@ -43,10 +43,11 @@ extra_tags = {
 
 # Keep the isolated HM-36 pilot in Terraform state without running tasks.
 reports_ecs = {
-  desired_count      = 0
-  mode               = "synthetic"
-  image_digest       = "sha256:8ab55d2e4ce92dc6c14ffd8b41637964e7d039c0a4b04b43c6142ed147d65438"
-  execution_role_arn = "arn:aws:iam::485209667102:role/LabRole"
+  desired_count         = 0
+  parked_command_sha256 = "2bd37fdf186131cae1405521a0452fb94b524cf1889952ba79ae852000f96c1a"
+  mode                  = "synthetic"
+  image_digest          = "sha256:8ab55d2e4ce92dc6c14ffd8b41637964e7d039c0a4b04b43c6142ed147d65438"
+  execution_role_arn    = "arn:aws:iam::485209667102:role/LabRole"
 }
 
 # Preserve the deployed internal API Gateway pilot in ordinary QA plans.

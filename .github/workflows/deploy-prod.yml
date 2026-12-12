@@ -17,6 +17,7 @@ concurrency:
 jobs:
   detect-changes:
     name: Detect changes
+    if: github.ref == 'refs/heads/prod'
     runs-on: ubuntu-latest
     outputs:
       services: ${{ steps.detect.outputs.services }}
@@ -93,14 +94,23 @@ jobs:
           fi
 
           number="$(jq -r '.number' <<<"$pr")"
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")"
           base_ref="$(jq -r '.base.ref' <<<"$pr")"
           head_ref="$(jq -r '.head.ref' <<<"$pr")"
           merged="$(jq -r '.merged' <<<"$pr")"
           merge_commit_sha="$(jq -r '.merge_commit_sha' <<<"$pr")"
           head_sha="$(jq -r '.head.sha' <<<"$pr")"
 
-          verdict="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number/reviews" \
-            --jq '.[] | "\(.state) \(.user.login)"' | promotion_reviews_verdict)"
+          [[ "$(jq -r '.head.repo.full_name' <<<"$pr")" == "$GITHUB_REPOSITORY" ]]
+          author="$(jq -r '.user.login' <<<"$pr")"
+          reviews="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$number/reviews")"
+          verdict="$(jq -r --arg head "$head_sha" --arg author "$author" '
+            flatten | sort_by(.submitted_at, .id) | .[]
+            | select(.user.login != $author and .user.type == "User")
+            | select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))
+            | if .state == "APPROVED" and .commit_id != $head
+              then "DISMISSED \(.user.login)" else "\(.state) \(.user.login)" end
+          ' <<<"$reviews" | promotion_reviews_verdict)"
 
           promotion_gate_check "$base_ref" "$head_ref" "$merged" "$verdict" "$merge_commit_sha" "$GITHUB_SHA"
 
@@ -131,6 +141,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+        with:
+          fetch-depth: 0
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
@@ -202,18 +215,25 @@ jobs:
           # ambiguous releases.
           release_select_exact "$EXPECTED_COMMIT" qa "${candidate_list[@]}"
           qa_run_id="$(jq -er '.quality_gates.workflow_run_id' "$RELEASE_SELECTED_FILE")"
+          attempt="$(jq -er '.quality_gates.workflow_run_attempt' "$RELEASE_SELECTED_FILE")"
+          [[ "$qa_run_id" =~ ^[1-9][0-9]*$ && "$attempt" =~ ^[1-9][0-9]*$ ]]
           qa_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$qa_run_id")"
-          if ! jq -e --arg commit "$EXPECTED_COMMIT" '
+          if ! jq -e --arg commit "$EXPECTED_COMMIT" --arg attempt "$attempt" '
             .status == "completed"
             and .conclusion == "success"
             and .head_sha == $commit
+            and (.run_attempt | tostring) == $attempt
             and .head_branch == "qa"
-            and .event == "push"
+            and (.event == "push" or .event == "workflow_dispatch")
             and .path == ".github/workflows/deploy-qa.yml"
           ' <<<"$qa_run" >/dev/null; then
             echo "::error::QA gate run $qa_run_id is missing, unsuccessful, or does not match the approved commit; promotion fails closed."
             exit 1
           fi
+          evidence_dir="$(mktemp -d)"
+          gh run download "$qa_run_id" --name "qa-quality-gates-$RELEASE_SELECTED_ID" --dir "$evidence_dir"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$qa_run_id/attempts/$attempt/jobs" > "$evidence_dir/jobs.json"
+          python3 scripts/release-evidence.py verify "$RELEASE_SELECTED_FILE" "$EXPECTED_COMMIT" "$qa_run_id" "$evidence_dir/release.json" --attempt "$attempt" --target "$GITHUB_SHA" --jobs "$evidence_dir/jobs.json"
           echo "Verified QA workflow run $qa_run_id for exact commit $EXPECTED_COMMIT."
           {
             echo "### Verified QA quality gates"
@@ -348,6 +368,10 @@ jobs:
           failed=0
           while IFS=$'\t' read -r name repository digest; do
             [[ -n "$name" ]] || continue
+            if aws ecr describe-images --repository-name "$repository" --image-ids "imageDigest=$digest" >/dev/null 2>&1; then
+              echo "Production already contains the exact digest for $repository."
+              continue
+            fi
             tar_path="dist/images/$name.tar"
             if [[ ! -f "$tar_path" ]]; then
               echo "::error::Missing exported image archive $tar_path."
