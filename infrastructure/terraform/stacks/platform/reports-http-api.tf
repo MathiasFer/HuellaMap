@@ -22,6 +22,7 @@ module "reports_http_api" {
   certificate_arn       = var.lb_certificate_arn
   app_security_group_id = module.security.app_security_group_id
   tags                  = var.extra_tags
+  projection_routes     = toset([for service, config in var.projection_ecs : service if config.expose])
 
   depends_on = [terraform_data.account_guard]
 }

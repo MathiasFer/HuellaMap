@@ -222,6 +222,50 @@
           }
         }
       ]
+    },
+    {
+      "name": "search-service-audience",
+      "description": "Adds the search-service audience to HuellaMap access tokens.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "search-service audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "search-service",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "analytics-service-audience",
+      "description": "Adds the analytics-service audience to HuellaMap access tokens.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "analytics-service audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "analytics-service",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "clients": [
@@ -244,7 +288,7 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "com.huellamap.app://auth/logout"
       },
-      "optionalClientScopes": [],
+      "optionalClientScopes": ["search-service-audience", "analytics-service-audience"],
       "defaultClientScopes": [
         "basic",
         "profile",
@@ -272,7 +316,7 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://127.0.0.1:49152/oauth/logout"
       },
-      "optionalClientScopes": [],
+      "optionalClientScopes": ["search-service-audience", "analytics-service-audience"],
       "defaultClientScopes": [
         "basic",
         "profile",
@@ -304,7 +348,7 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://localhost:5173/##https://qa.huellamap.dynv6.net/"
       },
-      "optionalClientScopes": [],
+      "optionalClientScopes": ["search-service-audience", "analytics-service-audience"],
       "defaultClientScopes": [
         "basic",
         "profile",

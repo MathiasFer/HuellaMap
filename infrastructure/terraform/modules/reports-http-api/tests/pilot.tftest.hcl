@@ -23,6 +23,8 @@ run "reports_routes" {
 
   assert {
     condition = (
+      length(aws_apigatewayv2_route.projection) == 0 &&
+      length(aws_apigatewayv2_authorizer.analytics) == 0 &&
       length(aws_apigatewayv2_route.public) == 3 &&
       length(aws_apigatewayv2_route.protected) == 6 &&
       alltrue([for route in aws_apigatewayv2_route.public : route.authorization_type == "NONE"]) &&
@@ -66,4 +68,39 @@ run "reject_missing_certificate" {
   }
 
   expect_failures = [aws_apigatewayv2_api.this]
+}
+
+run "projection_routes_opt_in" {
+  command = plan
+
+  variables {
+    projection_routes = ["search", "analytics"]
+  }
+
+  assert {
+    condition = (
+      local.projection_paths.search == toset(keys(jsondecode(
+        file("${path.module}/../../../../contracts/openapi/search-service.json")
+      ).paths)) &&
+      local.projection_paths.analytics == toset([
+        for path in keys(jsondecode(file("${path.module}/../../../../contracts/openapi/analytics-service.json")).paths) :
+        path if startswith(path, "/api/analytics/reports/")
+      ])
+    )
+    error_message = "Route paths must match the Search and non-administrative Analytics OpenAPI contracts."
+  }
+
+  assert {
+    condition = (
+      length(aws_apigatewayv2_route.projection) == 10 &&
+      aws_apigatewayv2_route.projection["GET /api/search/reports"].authorization_type == "NONE" &&
+      aws_apigatewayv2_route.projection["GET /api/analytics/reports/summary"].authorization_type == "JWT" &&
+      aws_apigatewayv2_route.projection["OPTIONS /api/analytics/reports/summary"].authorization_type == "NONE" &&
+      toset(one(aws_apigatewayv2_authorizer.analytics[0].jwt_configuration).audience) == toset(["analytics-service"]) &&
+      alltrue([for route in keys(aws_apigatewayv2_route.projection) :
+        !strcontains(route, "admin") && !strcontains(route, "actuator") && !strcontains(route, "n8n")
+      ])
+    )
+    error_message = "Expose only exact read and preflight paths with the dedicated Analytics audience."
+  }
 }

@@ -30,7 +30,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Authorization, validation, privacy and error responses of the REST API; checks the OpenAPI contract. */
-@SpringBootTest
+@SpringBootTest(properties = "API_CORS_ORIGINS=https://frontend.example.test")
 @AutoConfigureMockMvc
 class ApiSecurityIT extends IntegrationTestSupport {
     /** The versioned contract, relative to the module (Maven runs tests from there). */
@@ -55,6 +55,25 @@ class ApiSecurityIT extends IntegrationTestSupport {
 
     private static MockHttpServletRequestBuilder as(String role, MockHttpServletRequestBuilder request) {
         return request.with(jwt().authorities(new SimpleGrantedAuthority("ROLE_" + role)));
+    }
+
+    @Test
+    void allowsOnlyApprovedOriginsAndReadPreflight() throws Exception {
+        var allowed = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/api/analytics/reports/summary")
+                .header("Origin", "https://frontend.example.test")
+                .header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Headers", "Authorization");
+        mvc.perform(allowed).andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Access-Control-Allow-Origin", "https://frontend.example.test"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/api/analytics/reports/summary")
+                        .header("Origin", "https://unapproved.example.test")
+                        .header("Access-Control-Request-Method", "GET"))
+                .andExpect(status().isForbidden());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/api/analytics/reports/summary")
+                        .header("Origin", "https://frontend.example.test")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isForbidden());
     }
 
     @Test

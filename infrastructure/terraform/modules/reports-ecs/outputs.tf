@@ -6,3 +6,7 @@ output "pilot" {
     log_group        = aws_cloudwatch_log_group.this.name
   }
 }
+
+output "cluster_arn" {
+  value = aws_ecs_cluster.this.arn
+}
