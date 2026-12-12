@@ -1,0 +1,1204 @@
+{
+  "openapi" : "3.1.0",
+  "info" : {
+    "title" : "HuellaMap Analytics Service",
+    "description" : "Descriptive indicators of the reports collected by HuellaMap, projected from Reports events. Figures describe collected reports only: they are not complete statistics on abandonment or lost pets and make no causal claims.",
+    "version" : "v1"
+  },
+  "servers" : [ {
+    "url" : "http://localhost",
+    "description" : "Generated server url"
+  } ],
+  "tags" : [ {
+    "name" : "Indicators",
+    "description" : "Descriptive indicators of the reports collected by HuellaMap. Requires role ADMIN or ORGANIZATION. The same privacy protection applies to every role."
+  }, {
+    "name" : "Quarantine",
+    "description" : "Rejected events, without their content. Requires role ADMIN."
+  } ],
+  "paths" : {
+    "/api/analytics/admin/quarantine/{id}/retry" : {
+      "post" : {
+        "tags" : [ "Quarantine" ],
+        "summary" : "Read the event again from Kafka and project it if it is now processable",
+        "description" : "Safe to repeat: the event goes through the same idempotency and version checks as live events, and only after its SHA-256, event id, aggregate id and version match the entry. Outcomes: REPROCESSED, STILL_REJECTED, NOT_RETAINED (Kafka no longer holds it: only discard), HASH_MISMATCH (other bytes at that offset, e.g. a recreated topic), IDENTITY_MISMATCH, UNVERIFIABLE (no fingerprint: only discard). 503 when Kafka cannot be read now.",
+        "operationId" : "retry",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "responses" : {
+          "404" : {
+            "description" : "La entrada de cuarentena no existe.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "La entrada de cuarentena ya fue resuelta.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RepairResult"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Consulta o parámetro no válido (fechas que no cubren meses completos, rango demasiado largo, filtro vacío o desconocido).",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "Falta el token o no es válido."
+          },
+          "403" : {
+            "description" : "El rol no permite esta operación."
+          },
+          "503" : {
+            "description" : "La base de datos o Kafka no están disponibles.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearer" : [ ]
+        } ]
+      }
+    },
+    "/api/analytics/admin/quarantine/{id}/discard" : {
+      "post" : {
+        "tags" : [ "Quarantine" ],
+        "summary" : "Close an entry without processing it",
+        "operationId" : "discard",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/DiscardRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "404" : {
+            "description" : "La entrada de cuarentena no existe.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "La entrada de cuarentena ya fue resuelta.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/QuarantineEntry"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Consulta o parámetro no válido (fechas que no cubren meses completos, rango demasiado largo, filtro vacío o desconocido).",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "Falta el token o no es válido."
+          },
+          "403" : {
+            "description" : "El rol no permite esta operación."
+          },
+          "503" : {
+            "description" : "La base de datos o Kafka no están disponibles.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearer" : [ ]
+        } ]
+      }
+    },
+    "/api/analytics/reports/trend" : {
+      "get" : {
+        "tags" : [ "Indicators" ],
+        "summary" : "Reports created and declared resolutions per day, week (ISO, from Monday) or month",
+        "operationId" : "trend",
+        "parameters" : [ {
+          "name" : "granularity",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "default" : "WEEK",
+            "enum" : [ "DAY", "WEEK", "MONTH" ]
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "type",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "LOST", "SIGHTED", "FOUND", "ADOPTION" ]
+          }
+        }, {
+          "name" : "species",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "DOG", "CAT", "OTHER" ]
+          }
+        }, {
+          "name" : "locality",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/IndicatorResponseTrendData"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Consulta o parámetro no válido (fechas que no cubren meses completos, rango demasiado largo, filtro vacío o desconocido).",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "Falta el token o no es válido."
+          },
+          "403" : {
+            "description" : "El rol no permite esta operación."
+          },
+          "503" : {
+            "description" : "La base de datos o Kafka no están disponibles.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearer" : [ ]
+        } ]
+      }
+    },
+    "/api/analytics/reports/summary" : {
+      "get" : {
+        "tags" : [ "Indicators" ],
+        "summary" : "Totals, status, declared resolutions, resolution time and data quality of the cohort",
+        "operationId" : "summary",
+        "parameters" : [ {
+          "name" : "from",
+          "in" : "query",
+          "description" : "First day of a month (default: two months before the current one).",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "description" : "Last day of a month (default: end of the current month).",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "type",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "LOST", "SIGHTED", "FOUND", "ADOPTION" ]
+          }
+        }, {
+          "name" : "species",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "DOG", "CAT", "OTHER" ]
+          }
+        }, {
+          "name" : "locality",
+          "in" : "query",
+          "description" : "Exact locality, case and accent insensitive.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/IndicatorResponseSummaryData"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Consulta o parámetro no válido (fechas que no cubren meses completos, rango demasiado largo, filtro vacío o desconocido).",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "Falta el token o no es válido."
+          },
+          "403" : {
+            "description" : "El rol no permite esta operación."
+          },
+          "503" : {
+            "description" : "La base de datos o Kafka no están disponibles.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearer" : [ ]
+        } ]
+      }
+    },
+    "/api/analytics/reports/distribution" : {
+      "get" : {
+        "tags" : [ "Indicators" ],
+        "summary" : "Share of the cohort per value of one attribute",
+        "operationId" : "distribution",
+        "parameters" : [ {
+          "name" : "dimension",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "TYPE", "SPECIES", "SEX", "SIZE", "AGE", "LOCALITY", "STATUS", "CLOSURE_REASON" ]
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "type",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "LOST", "SIGHTED", "FOUND", "ADOPTION" ]
+          }
+        }, {
+          "name" : "species",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "DOG", "CAT", "OTHER" ]
+          }
+        }, {
+          "name" : "locality",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/IndicatorResponseDistributionData"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Consulta o parámetro no válido (fechas que no cubren meses completos, rango demasiado largo, filtro vacío o desconocido).",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "Falta el token o no es válido."
+          },
+          "403" : {
+            "description" : "El rol no permite esta operación."
+          },
+          "503" : {
+            "description" : "La base de datos o Kafka no están disponibles.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearer" : [ ]
+        } ]
+      }
+    },
+    "/api/analytics/reports/dashboard" : {
+      "get" : {
+        "tags" : [ "Indicators" ],
+        "summary" : "Everything a dashboard needs in one consistent response",
+        "operationId" : "dashboard",
+        "parameters" : [ {
+          "name" : "granularity",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "default" : "WEEK",
+            "enum" : [ "DAY", "WEEK", "MONTH" ]
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "type",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "LOST", "SIGHTED", "FOUND", "ADOPTION" ]
+          }
+        }, {
+          "name" : "species",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "DOG", "CAT", "OTHER" ]
+          }
+        }, {
+          "name" : "locality",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/IndicatorResponseDashboardData"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Consulta o parámetro no válido (fechas que no cubren meses completos, rango demasiado largo, filtro vacío o desconocido).",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "Falta el token o no es válido."
+          },
+          "403" : {
+            "description" : "El rol no permite esta operación."
+          },
+          "503" : {
+            "description" : "La base de datos o Kafka no están disponibles.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearer" : [ ]
+        } ]
+      }
+    },
+    "/api/analytics/admin/quarantine" : {
+      "get" : {
+        "tags" : [ "Quarantine" ],
+        "summary" : "List quarantined events by status, oldest first",
+        "operationId" : "list",
+        "parameters" : [ {
+          "name" : "status",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "default" : "OPEN",
+            "enum" : [ "OPEN", "REPROCESSED", "DISCARDED" ]
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 50,
+            "maximum" : 200,
+            "minimum" : 1
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/QuarantineEntry"
+                  }
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Consulta o parámetro no válido (fechas que no cubren meses completos, rango demasiado largo, filtro vacío o desconocido).",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "Falta el token o no es válido."
+          },
+          "403" : {
+            "description" : "El rol no permite esta operación."
+          },
+          "503" : {
+            "description" : "La base de datos o Kafka no están disponibles.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearer" : [ ]
+        } ]
+      }
+    }
+  },
+  "components" : {
+    "schemas" : {
+      "ProblemDetail" : {
+        "type" : "object",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "format" : "uri"
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "instance" : {
+            "type" : "string",
+            "format" : "uri"
+          },
+          "properties" : {
+            "type" : "object",
+            "additionalProperties" : { }
+          }
+        }
+      },
+      "RepairResult" : {
+        "type" : "object",
+        "properties" : {
+          "status" : {
+            "type" : "string",
+            "enum" : [ "REPROCESSED", "STILL_REJECTED", "NOT_RETAINED", "HASH_MISMATCH", "IDENTITY_MISMATCH", "UNVERIFIABLE" ]
+          },
+          "outcome" : {
+            "type" : "string",
+            "enum" : [ "APPLIED", "DUPLICATE", "UNCHANGED", "STALE", "CONFLICT", "SKIPPED" ]
+          },
+          "reasonCode" : {
+            "type" : "string"
+          }
+        }
+      },
+      "DiscardRequest" : {
+        "type" : "object",
+        "properties" : {
+          "note" : {
+            "type" : "string",
+            "maxLength" : 500,
+            "minLength" : 0
+          }
+        }
+      },
+      "QuarantineEntry" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "topic" : {
+            "type" : "string"
+          },
+          "partition" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "offset" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "eventId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "reportId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "aggregateVersion" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "reasonCode" : {
+            "type" : "string"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "payloadBytes" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "payloadSha256" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "attempts" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "lastAttempt" : {
+            "type" : "string"
+          },
+          "resolution" : {
+            "type" : "string"
+          },
+          "firstSeenAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "resolvedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
+      "AppliedFilters" : {
+        "type" : "object",
+        "description" : "Filters the figures were computed with. The cohort is the reports created in the whole months from 'from' to 'to' (calendar days in timeZone).",
+        "properties" : {
+          "from" : {
+            "type" : "string",
+            "format" : "date"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date"
+          },
+          "timeZone" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "species" : {
+            "type" : "string"
+          },
+          "locality" : {
+            "type" : "string"
+          }
+        }
+      },
+      "DataStatus" : {
+        "type" : "object",
+        "description" : "Completeness of the projection, independent of the filters. complete is true only when the history was projected from the beginning and no event is pending repair.",
+        "properties" : {
+          "complete" : {
+            "type" : "boolean"
+          },
+          "historyFromBeginning" : {
+            "type" : "boolean",
+            "description" : "Historical coverage: every partition was projected from offset 0."
+          },
+          "currentIntegrity" : {
+            "type" : "boolean",
+            "description" : "Current integrity: no quarantined event is waiting for repair."
+          },
+          "openQuarantine" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "minimalDataReports" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Reports known only from schema 1 events."
+          },
+          "warnings" : {
+            "type" : "array",
+            "description" : "Mensajes en español sobre las limitaciones vigentes.",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }
+      },
+      "IndicatorResponseTrendData" : {
+        "type" : "object",
+        "description" : "Envelope of every indicator response. When privacy.suppressed is true, data is null.",
+        "properties" : {
+          "notice" : {
+            "type" : "string",
+            "description" : "Alcance e interpretación de las cifras."
+          },
+          "filters" : {
+            "$ref" : "#/components/schemas/AppliedFilters"
+          },
+          "generatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "privacy" : {
+            "$ref" : "#/components/schemas/PrivacyData"
+          },
+          "dataStatus" : {
+            "$ref" : "#/components/schemas/DataStatus"
+          },
+          "data" : {
+            "$ref" : "#/components/schemas/TrendData"
+          }
+        }
+      },
+      "PrivacyData" : {
+        "type" : "object",
+        "description" : "Privacy protection applied to this response, for every role. suppressed: the cohort, or a month of it, or its difference with a broader query, has fewer reports than minimumGroupSize; nothing is returned and the size is not disclosed. withheldValues: counts returned as null because they describe between 1 and minimumGroupSize - 1 reports, or because they would let one be recovered by subtraction.",
+        "properties" : {
+          "suppressed" : {
+            "type" : "boolean"
+          },
+          "minimumGroupSize" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "withheldValues" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
+      "TrendData" : {
+        "type" : "object",
+        "description" : "Counts per period. created: reports of the cohort created in the period. declaredResolutions: declared reunions and adoptions of the cohort whose closure time falls in the period; those without a reliable time are counted in resolutionsWithoutTime. Withheld counts are null.",
+        "properties" : {
+          "granularity" : {
+            "type" : "string"
+          },
+          "points" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/TrendPointData"
+            }
+          },
+          "resolutionsWithoutTime" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "TrendPointData" : {
+        "type" : "object",
+        "properties" : {
+          "periodStart" : {
+            "type" : "string",
+            "format" : "date"
+          },
+          "created" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "declaredResolutions" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "DataQualityData" : {
+        "type" : "object",
+        "description" : "Completeness of the projection, independent of the filters.",
+        "properties" : {
+          "fullDataReports" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Reports classified from schema 2 snapshots."
+          },
+          "minimalDataReports" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Reports known only from schema 1 events: no locality, sex, size or age."
+          },
+          "unclassifiedReports" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Reports known only from a closure; excluded from every cohort."
+          },
+          "openQuarantine" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Rejected events waiting for repair or discard."
+          },
+          "historyFromBeginning" : {
+            "type" : "boolean",
+            "description" : "True only if every partition was projected from offset 0. Otherwise older history is missing unless Reports republishes snapshots."
+          },
+          "currentIntegrity" : {
+            "type" : "boolean",
+            "description" : "True when no event is waiting for repair."
+          },
+          "lastEventProcessedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "partitions" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/PartitionData"
+            }
+          }
+        }
+      },
+      "DeclaredResolution" : {
+        "type" : "object",
+        "description" : "Closures declared as REUNITED or ADOPTED. Not a verified recovery: a closed report is not the same as a found pet.",
+        "properties" : {
+          "count" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "rate" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "count / totalReports, between 0 and 1; null when withheld."
+          }
+        }
+      },
+      "IndicatorResponseSummaryData" : {
+        "type" : "object",
+        "description" : "Envelope of every indicator response. When privacy.suppressed is true, data is null.",
+        "properties" : {
+          "notice" : {
+            "type" : "string",
+            "description" : "Alcance e interpretación de las cifras."
+          },
+          "filters" : {
+            "$ref" : "#/components/schemas/AppliedFilters"
+          },
+          "generatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "privacy" : {
+            "$ref" : "#/components/schemas/PrivacyData"
+          },
+          "dataStatus" : {
+            "$ref" : "#/components/schemas/DataStatus"
+          },
+          "data" : {
+            "$ref" : "#/components/schemas/SummaryData"
+          }
+        }
+      },
+      "PartitionData" : {
+        "type" : "object",
+        "properties" : {
+          "partition" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "firstOffset" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "lastOffset" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "fromBeginning" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "ResolutionTimeData" : {
+        "type" : "object",
+        "description" : "Hours from creation to a declared resolution, over resolutions with a reliable closure time (schema 2 only). Median and p90 are null below minimumSample.",
+        "properties" : {
+          "sampleSize" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "resolutionsWithoutTime" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "minimumSample" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "medianHours" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "p90Hours" : {
+            "type" : "number",
+            "format" : "double"
+          }
+        }
+      },
+      "StatusBreakdown" : {
+        "type" : "object",
+        "description" : "Where the cohort's reports are now. The published values add up to totalReports.",
+        "properties" : {
+          "active" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Published and still within their validity date."
+          },
+          "expiredWithoutClosure" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Published but past their validity date; the publisher never closed them. Says nothing about what happened to the animal."
+          },
+          "validityUnknown" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Published, known only from schema 1 events without a validity date."
+          },
+          "closed" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "SummaryData" : {
+        "type" : "object",
+        "description" : "Report counts of the cohort. Reports removed by moderation are excluded from totalReports and every rate, and reported apart. A null count was withheld for privacy.",
+        "properties" : {
+          "totalReports" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Reports created in the range that match the filters, excluding removed ones."
+          },
+          "status" : {
+            "$ref" : "#/components/schemas/StatusBreakdown"
+          },
+          "closuresByReason" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "integer",
+              "format" : "int64"
+            },
+            "description" : "Closed reports by the reason declared by the publisher: REUNITED, ADOPTED, EXPIRED or UNKNOWN (the event did not state it)."
+          },
+          "removedByModeration" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Reports of the same selection removed by an administrator."
+          },
+          "declaredResolution" : {
+            "$ref" : "#/components/schemas/DeclaredResolution"
+          },
+          "resolutionTime" : {
+            "$ref" : "#/components/schemas/ResolutionTimeData"
+          },
+          "dataQuality" : {
+            "$ref" : "#/components/schemas/DataQualityData"
+          }
+        }
+      },
+      "BucketData" : {
+        "type" : "object",
+        "properties" : {
+          "key" : {
+            "type" : "string"
+          },
+          "count" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "percentage" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "0 to 100, one decimal."
+          }
+        }
+      },
+      "DistributionData" : {
+        "type" : "object",
+        "description" : "Share of the cohort per value. UNKNOWN holds reports whose events did not carry the value; OTHER_LOCALITIES merges localities below the minimum group size, which are never named. For CLOSURE_REASON the total is the number of closed reports. Withheld counts are null.",
+        "properties" : {
+          "dimension" : {
+            "type" : "string"
+          },
+          "total" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "buckets" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/BucketData"
+            }
+          }
+        }
+      },
+      "IndicatorResponseDistributionData" : {
+        "type" : "object",
+        "description" : "Envelope of every indicator response. When privacy.suppressed is true, data is null.",
+        "properties" : {
+          "notice" : {
+            "type" : "string",
+            "description" : "Alcance e interpretación de las cifras."
+          },
+          "filters" : {
+            "$ref" : "#/components/schemas/AppliedFilters"
+          },
+          "generatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "privacy" : {
+            "$ref" : "#/components/schemas/PrivacyData"
+          },
+          "dataStatus" : {
+            "$ref" : "#/components/schemas/DataStatus"
+          },
+          "data" : {
+            "$ref" : "#/components/schemas/DistributionData"
+          }
+        }
+      },
+      "DashboardData" : {
+        "type" : "object",
+        "description" : "Summary, distributions by TYPE, SPECIES, STATUS and LOCALITY, and trend, read from one consistent snapshot.",
+        "properties" : {
+          "summary" : {
+            "$ref" : "#/components/schemas/SummaryData"
+          },
+          "distributions" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/DistributionData"
+            }
+          },
+          "trend" : {
+            "$ref" : "#/components/schemas/TrendData"
+          }
+        }
+      },
+      "IndicatorResponseDashboardData" : {
+        "type" : "object",
+        "description" : "Envelope of every indicator response. When privacy.suppressed is true, data is null.",
+        "properties" : {
+          "notice" : {
+            "type" : "string",
+            "description" : "Alcance e interpretación de las cifras."
+          },
+          "filters" : {
+            "$ref" : "#/components/schemas/AppliedFilters"
+          },
+          "generatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "privacy" : {
+            "$ref" : "#/components/schemas/PrivacyData"
+          },
+          "dataStatus" : {
+            "$ref" : "#/components/schemas/DataStatus"
+          },
+          "data" : {
+            "$ref" : "#/components/schemas/DashboardData"
+          }
+        }
+      }
+    },
+    "securitySchemes" : {
+      "bearer" : {
+        "type" : "http",
+        "scheme" : "bearer",
+        "bearerFormat" : "JWT"
+      }
+    }
+  }
+}

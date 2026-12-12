@@ -1,0 +1,83 @@
+# Standalone local stack for Analytics (HM-40). It does not touch the root compose.yaml, which
+# Search (HM-39) also changes; the proposal to add Analytics there is in docs/analytics-service.md.
+# Host ports avoid the root stack: database 5436, Kafka 9096, API 8484.
+name: huellamap-analytics-local
+
+services:
+  analytics-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: analytics
+      POSTGRES_USER: analytics
+      POSTGRES_PASSWORD: ${ANALYTICS_DB_PASSWORD:-analytics-local-only}
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - analytics-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U analytics -d analytics"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://127.0.0.1:9096
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "127.0.0.1:9096:9094"
+    volumes:
+      - analytics-kafka-data:/var/lib/kafka/data
+    restart: unless-stopped
+
+  analytics-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      PORT: 8080
+      ANALYTICS_DB_URL: jdbc:postgresql://analytics-db:5432/analytics
+      ANALYTICS_DB_USER: analytics
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD:-analytics-local-only}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REPORTS_KAFKA_TOPIC: reports.events
+      ANALYTICS_CONSUMER_GROUP: analytics-service
+      # On locally, against this stack's own Kafka; QA/PROD keep it off until HM-41 is approved.
+      ANALYTICS_CONSUMER_ENABLED: ${ANALYTICS_CONSUMER_ENABLED:-true}
+      OIDC_ISSUER_URI: ${OIDC_ISSUER_URI:-http://localhost:8180/auth/realms/huellamap}
+      OIDC_JWKS_URI: ${OIDC_JWKS_URI:-http://host.docker.internal:8180/auth/realms/huellamap/protocol/openid-connect/certs}
+      OIDC_AUDIENCES: ${OIDC_AUDIENCES:-analytics-service,reports-service}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8484:8080"
+    depends_on:
+      analytics-db:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/actuator/health/readiness || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    mem_limit: 768m
+    restart: unless-stopped
+
+volumes:
+  analytics-db-data:
+  analytics-kafka-data:
