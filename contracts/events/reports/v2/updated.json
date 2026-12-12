@@ -1,0 +1,38 @@
+{
+  "eventId": "30000000-0000-4000-8000-000000000002",
+  "eventType": "ReportUpdated",
+  "aggregateId": "10000000-0000-4000-8000-000000000001",
+  "occurredAt": "2026-12-01T10:05:00Z",
+  "payload": {
+    "reportId": "10000000-0000-4000-8000-000000000001",
+    "schemaVersion": 2,
+    "aggregateVersion": 1,
+    "report": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "type": "LOST",
+      "species": "DOG",
+      "sex": "UNKNOWN",
+      "colors": [
+        "brown"
+      ],
+      "description": "Synthetic report",
+      "latitude": -0.181,
+      "longitude": -78.468,
+      "locality": "Quito",
+      "status": "PUBLISHED",
+      "createdAt": "2026-12-01T10:00:00Z",
+      "updatedAt": "2026-12-01T10:05:00Z",
+      "validUntil": "2026-12-15T10:00:00Z",
+      "images": [
+        {
+          "id": "20000000-0000-4000-8000-000000000001",
+          "contentType": "image/png",
+          "publicDisplay": true
+        }
+      ],
+      "breed": "Labrador",
+      "size": "Small",
+      "ageRange": "Adult"
+    }
+  }
+}

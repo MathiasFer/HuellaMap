@@ -1,0 +1,33 @@
+{
+  "eventId": "30000000-0000-4000-8000-000000000003",
+  "eventType": "ReportClosed",
+  "aggregateId": "10000000-0000-4000-8000-000000000001",
+  "occurredAt": "2026-12-01T10:15:00Z",
+  "payload": {
+    "reportId": "10000000-0000-4000-8000-000000000001",
+    "schemaVersion": 2,
+    "aggregateVersion": 2,
+    "report": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "type": "LOST",
+      "species": "DOG",
+      "sex": "UNKNOWN",
+      "colors": [
+        "brown"
+      ],
+      "locality": "Quito",
+      "status": "CLOSED",
+      "createdAt": "2026-12-01T10:00:00Z",
+      "updatedAt": "2026-12-01T10:15:00Z",
+      "validUntil": "2026-12-15T10:00:00Z",
+      "images": [],
+      "breed": "Labrador",
+      "closedAt": "2026-12-01T10:15:00Z",
+      "closureReason": "REUNITED",
+      "size": "Small",
+      "ageRange": "Adult"
+    },
+    "reason": "REUNITED",
+    "closedAt": "2026-12-01T10:15:00Z"
+  }
+}
