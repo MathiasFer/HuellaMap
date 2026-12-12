@@ -1,0 +1,373 @@
+{
+  "openapi" : "3.1.0",
+  "info" : {
+    "title" : "HuellaMap Search Service",
+    "description" : "Public search over published HuellaMap reports. Results come from an eventually consistent Elasticsearch projection of Reports events, usually seconds behind Reports.",
+    "license" : {
+      "name" : "Proprietary"
+    },
+    "version" : "v1"
+  },
+  "servers" : [ {
+    "url" : "http://localhost",
+    "description" : "Generated server url"
+  } ],
+  "tags" : [ {
+    "name" : "Search",
+    "description" : "Public search over published reports. Served from the Elasticsearch projection only."
+  } ],
+  "paths" : {
+    "/api/search/reports" : {
+      "get" : {
+        "tags" : [ "Search" ],
+        "summary" : "Search published reports",
+        "description" : "Anonymous access, like the Reports public listing. Only published, unexpired reports are returned; closed, removed and expired reports never appear. A bearer token is optional and, if sent, must be valid.",
+        "operationId" : "searchReports",
+        "parameters" : [ {
+          "name" : "q",
+          "in" : "query",
+          "description" : "Free text over description, breed, colors, locality, size and age range. Tolerates small typos.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "type",
+          "in" : "query",
+          "description" : "Report types; repeat to combine (any of).",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "enum" : [ "LOST", "SIGHTED", "FOUND", "ADOPTION" ]
+            },
+            "uniqueItems" : true
+          }
+        }, {
+          "name" : "species",
+          "in" : "query",
+          "description" : "Species; repeat to combine (any of).",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "enum" : [ "DOG", "CAT", "OTHER" ]
+            },
+            "uniqueItems" : true
+          }
+        }, {
+          "name" : "sex",
+          "in" : "query",
+          "description" : "Sex; repeat to combine (any of).",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "enum" : [ "MALE", "FEMALE", "UNKNOWN" ]
+            },
+            "uniqueItems" : true
+          }
+        }, {
+          "name" : "breed",
+          "in" : "query",
+          "description" : "Exact breed, case and accent insensitive.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "color",
+          "in" : "query",
+          "description" : "Colors; repeat to require several (all of). Case and accent insensitive.",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }, {
+          "name" : "locality",
+          "in" : "query",
+          "description" : "Exact locality name, case and accent insensitive.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "animalSize",
+          "in" : "query",
+          "description" : "Exact animal size as entered in the report (the Reports field `size`).",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "ageRange",
+          "in" : "query",
+          "description" : "Exact age range as entered in the report.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "nearLatitude",
+          "in" : "query",
+          "description" : "Latitude of the search centre. Requires nearLongitude.",
+          "required" : false,
+          "schema" : {
+            "type" : "number",
+            "format" : "double"
+          }
+        }, {
+          "name" : "nearLongitude",
+          "in" : "query",
+          "description" : "Longitude of the search centre. Requires nearLatitude.",
+          "required" : false,
+          "schema" : {
+            "type" : "number",
+            "format" : "double"
+          }
+        }, {
+          "name" : "radiusMeters",
+          "in" : "query",
+          "description" : "Radius in metres around the centre, 1 to 100000. Defaults to 5000.",
+          "required" : false,
+          "schema" : {
+            "type" : "number",
+            "format" : "double"
+          }
+        }, {
+          "name" : "sort",
+          "in" : "query",
+          "description" : "Defaults to RELEVANCE with q, otherwise NEWEST. DISTANCE needs a centre.",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "RELEVANCE", "NEWEST", "OLDEST", "EXPIRING_SOON", "DISTANCE" ]
+          }
+        }, {
+          "name" : "page",
+          "in" : "query",
+          "description" : "Zero-based page number.",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 0
+          }
+        }, {
+          "name" : "size",
+          "in" : "query",
+          "description" : "Page size, 1 to 50.",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 20
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "A page of results.",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SearchPage"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Invalid filter, sort or page.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "A bearer token was sent but is not valid.",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SearchPage"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "The search index is temporarily unavailable.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components" : {
+    "schemas" : {
+      "ProblemDetail" : {
+        "type" : "object",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "format" : "uri"
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "instance" : {
+            "type" : "string",
+            "format" : "uri"
+          },
+          "properties" : {
+            "type" : "object",
+            "additionalProperties" : { }
+          }
+        }
+      },
+      "Image" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "contentType" : {
+            "type" : "string"
+          }
+        }
+      },
+      "ReportSearchItem" : {
+        "type" : "object",
+        "description" : "A published report. Coordinates are approximated to three decimals.",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "LOST", "SIGHTED", "FOUND", "ADOPTION" ]
+          },
+          "species" : {
+            "type" : "string",
+            "enum" : [ "DOG", "CAT", "OTHER" ]
+          },
+          "sex" : {
+            "type" : "string",
+            "enum" : [ "MALE", "FEMALE", "UNKNOWN" ]
+          },
+          "size" : {
+            "type" : "string"
+          },
+          "ageRange" : {
+            "type" : "string"
+          },
+          "breed" : {
+            "type" : "string"
+          },
+          "colors" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "description" : {
+            "type" : "string"
+          },
+          "latitude" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "longitude" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "locality" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string",
+            "enum" : [ "PUBLISHED", "CLOSED", "REMOVED" ]
+          },
+          "validUntil" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "images" : {
+            "type" : "array",
+            "description" : "Images the owner approved for public display. Fetch them through the Reports public image URL endpoint.",
+            "items" : {
+              "$ref" : "#/components/schemas/Image"
+            }
+          },
+          "distanceMeters" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "Distance in metres from the requested centre, when nearLatitude/nearLongitude were given."
+          }
+        }
+      },
+      "SearchPage" : {
+        "type" : "object",
+        "description" : "One page of search results.",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ReportSearchItem"
+            }
+          },
+          "page" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Zero-based page number."
+          },
+          "size" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "totalElements" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalPages" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "sort" : {
+            "type" : "string",
+            "enum" : [ "RELEVANCE", "NEWEST", "OLDEST", "EXPIRING_SOON", "DISTANCE" ]
+          }
+        }
+      }
+    }
+  }
+}

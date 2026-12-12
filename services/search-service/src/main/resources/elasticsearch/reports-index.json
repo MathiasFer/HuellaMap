@@ -1,0 +1,77 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+      "normalizer": {
+        "folded": {
+          "type": "custom",
+          "filter": ["lowercase", "asciifolding"]
+        }
+      },
+      "filter": {
+        "huellamap_es_stop": {
+          "type": "stop",
+          "stopwords": "_spanish_"
+        },
+        "huellamap_es_stemmer": {
+          "type": "stemmer",
+          "language": "light_spanish"
+        }
+      },
+      "analyzer": {
+        "huellamap_es": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": ["lowercase", "huellamap_es_stop", "huellamap_es_stemmer", "asciifolding"]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "_meta": {
+      "mappingVersion": 1,
+      "source": "Reports events, payload schema 2"
+    },
+    "properties": {
+      "id": { "type": "keyword" },
+      "type": { "type": "keyword" },
+      "species": { "type": "keyword" },
+      "sex": { "type": "keyword" },
+      "status": { "type": "keyword" },
+      "size": {
+        "type": "keyword",
+        "normalizer": "folded",
+        "fields": { "text": { "type": "text", "analyzer": "huellamap_es" } }
+      },
+      "ageRange": {
+        "type": "keyword",
+        "normalizer": "folded",
+        "fields": { "text": { "type": "text", "analyzer": "huellamap_es" } }
+      },
+      "breed": {
+        "type": "keyword",
+        "normalizer": "folded",
+        "fields": { "text": { "type": "text", "analyzer": "huellamap_es" } }
+      },
+      "colors": {
+        "type": "keyword",
+        "normalizer": "folded",
+        "fields": { "text": { "type": "text", "analyzer": "huellamap_es" } }
+      },
+      "locality": {
+        "type": "keyword",
+        "normalizer": "folded",
+        "fields": { "text": { "type": "text", "analyzer": "huellamap_es" } }
+      },
+      "description": { "type": "text", "analyzer": "huellamap_es" },
+      "location": { "type": "geo_point" },
+      "validUntil": { "type": "date" },
+      "createdAt": { "type": "date" },
+      "updatedAt": { "type": "date" },
+      "images": { "type": "object", "enabled": false },
+      "aggregateVersion": { "type": "long", "index": false }
+    }
+  }
+}
