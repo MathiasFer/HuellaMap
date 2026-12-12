@@ -22,7 +22,7 @@
       "executor": "nx:run-commands",
       "cache": false,
       "options": {
-        "command": "docker compose --profile automation up -d n8n"
+        "command": "docker compose --profile automation up -d --wait n8n-db n8n"
       },
       "inputs": ["default"]
     },
@@ -31,6 +31,22 @@
       "cache": false,
       "options": {
         "command": "node automation/n8n/import-workflow.mjs"
+      },
+      "inputs": ["default"]
+    },
+    "unit": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node --test automation/n8n/test/event-validation.test.mjs"
+      },
+      "inputs": ["default"]
+    },
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node automation/n8n/build-workflow.mjs"
       },
       "inputs": ["default"]
     },
