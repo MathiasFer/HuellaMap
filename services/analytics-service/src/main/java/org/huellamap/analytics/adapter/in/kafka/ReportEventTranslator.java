@@ -36,11 +36,7 @@ import java.util.UUID;
  *   <li>ReportUpdated: carries no data, so it is skipped.</li>
  *   <li>ReportClosed: reason, without closure time.</li>
  * </ul>
- * Schema 2 (proposed, not yet emitted): Created, Updated and Snapshot carry the public report and
- * an aggregate version; Closed carries the reason and the version.
- *
- * <p>{@code occurredAt} is never used as a business time: Reports sets it when the outbox sends the
- * event, which can be days after the change while publication is paused.
+ * Schema 2 carries versioned report state and explicit business closure time.
  */
 public class ReportEventTranslator {
     public static final int CURRENT_SCHEMA = 2;
@@ -88,8 +84,22 @@ public class ReportEventTranslator {
         }
         if ("ReportClosed".equals(eventType)) {
             Lifecycle closed = Lifecycle.closedFor(enumValue(ClosureReason.class, payload, "reason"));
-            Long version = schema >= 2 ? aggregateVersion(payload) : null;
-            return new ReportEvent(eventId, reportId, eventType, schema, version, null, closed);
+            if (schema == 1) {
+                return new ReportEvent(eventId, reportId, eventType, schema, null, null, closed);
+            }
+            JsonNode report = payload.path("report");
+            Instant closedAt = optionalInstant(payload, "closedAt");
+            if (report.isMissingNode() && closedAt == null) {
+                // Compatibility with the pre-contract proposal used in local integrations.
+                return new ReportEvent(eventId, reportId, eventType, schema, aggregateVersion(payload), null, closed);
+            }
+            Lifecycle state = lifecycle(report);
+            Lifecycle expected = new Lifecycle(closed.status(), closed.reason(), instant(payload, "closedAt"));
+            if (!expected.equals(state)) {
+                throw new InvalidReportEventException("INVALID_FIELD", "Closure fields disagree with report state.");
+            }
+            return new ReportEvent(eventId, reportId, eventType, schema, aggregateVersion(payload),
+                    fullAttributes(report, reportId), state);
         }
         // Unknown event types are tolerated and recorded as skipped.
         return new ReportEvent(eventId, reportId, eventType, schema, null, null, null);
@@ -158,17 +168,24 @@ public class ReportEventTranslator {
         }
     }
 
-    /**
-     * A snapshot of a closed report states the closure time: Reports sets {@code updatedAt} when it
-     * closes a report and never changes a closed report again. It does not state the reason.
-     */
     private static Lifecycle lifecycle(JsonNode report) {
         ReportStatus status = enumValue(ReportStatus.class, report, "status");
-        return switch (status) {
-            case PUBLISHED -> Lifecycle.published();
-            case CLOSED -> new Lifecycle(ReportStatus.CLOSED, null, optionalInstant(report, "updatedAt"));
-            case REMOVED -> new Lifecycle(ReportStatus.REMOVED, ClosureReason.REMOVED, optionalInstant(report, "updatedAt"));
-        };
+        if (status == ReportStatus.PUBLISHED) {
+            if (report.has("closedAt") || report.has("closureReason")) {
+                throw new InvalidReportEventException("INVALID_FIELD", "Published state cannot have closure fields.");
+            }
+            return Lifecycle.published();
+        }
+        if (!report.has("closedAt") && !report.has("closureReason")) {
+            // Older proposal snapshots only carried updatedAt for terminal reports.
+            return new Lifecycle(status, status == ReportStatus.REMOVED ? ClosureReason.REMOVED : null,
+                    optionalInstant(report, "updatedAt"));
+        }
+        ClosureReason reason = enumValue(ClosureReason.class, report, "closureReason");
+        if (Lifecycle.closedFor(reason).status() != status) {
+            throw new InvalidReportEventException("INVALID_FIELD", "Closure reason disagrees with report status.");
+        }
+        return new Lifecycle(status, reason, instant(report, "closedAt"));
     }
 
     private static UUID uuid(JsonNode node, String field) {
