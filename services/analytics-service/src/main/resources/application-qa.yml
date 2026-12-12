@@ -1,0 +1,15 @@
+# QA (not provisioned yet: no task definition, database or SSM parameters exist for Analytics).
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:5}
+
+springdoc:
+  swagger-ui:
+    enabled: false
+
+huellamap:
+  analytics:
+    consumer:
+      # Stays off until the Reports contract and the replay plan are approved (HM-36 handoff).
+      enabled: ${ANALYTICS_CONSUMER_ENABLED:false}

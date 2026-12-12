@@ -1,0 +1,11 @@
+# PROD is not provisioned for Analytics. These are the intended hardened defaults.
+springdoc:
+  api-docs:
+    enabled: ${ANALYTICS_API_DOCS_ENABLED:false}
+  swagger-ui:
+    enabled: false
+
+huellamap:
+  analytics:
+    consumer:
+      enabled: ${ANALYTICS_CONSUMER_ENABLED:false}

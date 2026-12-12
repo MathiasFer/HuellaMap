@@ -1,0 +1,68 @@
+{
+  "name": "analytics-service",
+  "projectType": "application",
+  "sourceRoot": "services/analytics-service/src",
+  "tags": ["scope:analytics", "type:service"],
+  "namedInputs": {
+    "default": [
+      "{projectRoot}/**/*",
+      "!{projectRoot}/.env*",
+      "!{projectRoot}/target/**/*"
+    ]
+  },
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node services/analytics-service/scripts/maven.mjs build"
+      },
+      "inputs": ["default"]
+    },
+    "test-unit": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node services/analytics-service/scripts/maven.mjs test-unit"
+      },
+      "inputs": ["default"]
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node services/analytics-service/scripts/maven.mjs test"
+      },
+      "inputs": ["default"]
+    },
+    "serve": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose -f services/analytics-service/compose.yaml up -d --build --wait"
+      },
+      "inputs": ["default"]
+    },
+    "container-logs": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose -f services/analytics-service/compose.yaml logs -f analytics-service"
+      }
+    },
+    "stop": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose -f services/analytics-service/compose.yaml down"
+      }
+    },
+    "test-load": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node services/analytics-service/scripts/load-test.mjs"
+      }
+    }
+  }
+}
