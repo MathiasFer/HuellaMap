@@ -1,0 +1,75 @@
+{
+  "type": "object",
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "aggregateId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "const": "ReportSnapshot"
+      }
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "reportId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "type": {
+          "type": "string"
+        },
+        "species": {
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "REUNITED",
+            "ADOPTED",
+            "EXPIRED",
+            "REMOVED"
+          ]
+        },
+        "status": {
+          "enum": [
+            "PUBLISHED",
+            "CLOSED",
+            "REMOVED"
+          ]
+        },
+        "closureReason": {
+          "enum": [
+            "REUNITED",
+            "ADOPTED",
+            "EXPIRED",
+            "REMOVED"
+          ]
+        }
+      },
+      "required": [
+        "reportId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "eventId",
+    "aggregateId",
+    "eventType",
+    "occurredAt",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
