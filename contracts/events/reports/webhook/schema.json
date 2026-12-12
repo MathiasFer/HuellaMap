@@ -27,6 +27,12 @@
           "type": "string",
           "format": "uuid"
         },
+        "schemaVersion": {
+          "enum": [
+            1,
+            2
+          ]
+        },
         "type": {
           "type": "string"
         },
@@ -58,7 +64,8 @@
         }
       },
       "required": [
-        "reportId"
+        "reportId",
+        "schemaVersion"
       ],
       "additionalProperties": false
     }

@@ -288,48 +288,58 @@ public class ReportRepository {
         resolveFailedEvent(eventId);
     }
 
-    @Transactional
-    public void recordFailedEvent(UUID eventId, String eventType, String payload, String diagnostic,
-                                  Instant nextAttemptAt) {
-        String error = diagnostic == null ? null : diagnostic.substring(0, Math.min(1000, diagnostic.length()));
-        if (eventId != null) {
-            int updated = jdbc.update("""
-                    UPDATE failed_event
-                       SET event_type = COALESCE(?, event_type), payload = ?, attempts = attempts + 1,
-                           last_error = ?, next_attempt_at = ?, updated_at = now()
-                     WHERE event_id = ? AND resolved_at IS NULL
-                    """, eventType, payload, error, timestamp(nextAttemptAt), eventId);
-            if (updated > 0) return;
-        }
-        jdbc.update("""
-                INSERT INTO failed_event (event_id, event_type, payload, attempts, last_error, next_attempt_at)
-                VALUES (?, ?, ?, 1, ?, ?)
-                """, eventId, eventType, payload, error, timestamp(nextAttemptAt));
+    /** True while a failed delivery for this event is scheduled or dead-lettered. */
+    public boolean hasOpenFailedEvent(UUID eventId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM failed_event WHERE event_id = ? AND resolved_at IS NULL)",
+                Boolean.class, eventId));
     }
 
-    public Optional<FailedEventRecord> claimFailedEvent() {
+    /**
+     * Stores the first failed delivery of an event. {@code nextAttemptAt == null} dead-letters it.
+     * An unresolved row for the same event is left untouched: recovery already owns it.
+     */
+    @Transactional
+    public void recordFailedEvent(UUID eventId, String eventType, String payload, String diagnostic,
+                                  FailureKind kind, int attempts, Instant nextAttemptAt) {
+        jdbc.update("""
+                INSERT INTO failed_event (event_id, event_type, payload, attempts, unavailable_retries,
+                                          last_error, last_failure_kind, next_attempt_at, dead_lettered_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ?::timestamptz IS NULL THEN now() END)
+                ON CONFLICT (event_id) WHERE resolved_at IS NULL AND event_id IS NOT NULL DO NOTHING
+                """, eventId, eventType, payload, attempts, kind == FailureKind.UNAVAILABLE ? 1 : 0,
+                truncate(diagnostic), kind.name(), timestamp(nextAttemptAt), timestamp(nextAttemptAt));
+    }
+
+    /** Claims due retries. The lease prevents a concurrent instance from delivering the same row. */
+    public List<FailedEventRecord> claimFailedEvents(int limit) {
         return jdbc.query("""
                 WITH candidate AS (
                     SELECT id FROM failed_event
                      WHERE resolved_at IS NULL
+                       AND dead_lettered_at IS NULL
                        AND next_attempt_at IS NOT NULL
                        AND next_attempt_at <= now()
                      ORDER BY next_attempt_at
                      FOR UPDATE SKIP LOCKED
-                     LIMIT 1
+                     LIMIT ?
                 )
                 UPDATE failed_event event
                    SET next_attempt_at = now() + interval '2 minutes',
-                       attempts = attempts + 1,
                        updated_at = now()
                   FROM candidate
                  WHERE event.id = candidate.id
-                 RETURNING event.id, event.event_id, event.payload, event.attempts
+                 RETURNING event.id, event.event_id, event.payload, event.attempts, event.unavailable_retries
                 """, (rs, row) -> new FailedEventRecord(
                 rs.getObject("id", UUID.class),
                 rs.getObject("event_id", UUID.class),
                 rs.getString("payload"),
-                rs.getInt("attempts"))).stream().findFirst();
+                rs.getInt("attempts"),
+                rs.getInt("unavailable_retries")), Math.max(1, limit));
+    }
+
+    public Optional<FailedEventRecord> claimFailedEvent() {
+        return claimFailedEvents(1).stream().findFirst();
     }
 
     @Transactional
@@ -350,14 +360,31 @@ public class ReportRepository {
                 """, failedEventId);
     }
 
+    /** Records another failed attempt. {@code nextAttemptAt == null} moves the row to the dead letter. */
     @Transactional
-    public void rescheduleFailedEvent(UUID failedEventId, String diagnostic, Instant nextAttemptAt) {
-        String error = diagnostic == null ? null : diagnostic.substring(0, Math.min(1000, diagnostic.length()));
+    public void recordRetryFailure(UUID failedEventId, String diagnostic, FailureKind kind, int attempts,
+                                   int unavailableRetries, Instant nextAttemptAt) {
         jdbc.update("""
                 UPDATE failed_event
-                   SET last_error = ?, next_attempt_at = ?, updated_at = now()
+                   SET last_error = ?, last_failure_kind = ?, attempts = ?, unavailable_retries = ?,
+                       next_attempt_at = ?,
+                       dead_lettered_at = CASE WHEN ?::timestamptz IS NULL THEN now() END,
+                       updated_at = now()
                  WHERE id = ? AND resolved_at IS NULL
-                """, error, timestamp(nextAttemptAt), failedEventId);
+                """, truncate(diagnostic), kind.name(), attempts, unavailableRetries,
+                timestamp(nextAttemptAt), timestamp(nextAttemptAt), failedEventId);
+    }
+
+    /** Dead-lettered rows: unresolved, unscheduled and waiting for an operator. */
+    public int countDeadLetters() {
+        Integer count = jdbc.queryForObject(
+                "SELECT count(*) FROM failed_event WHERE resolved_at IS NULL AND dead_lettered_at IS NOT NULL",
+                Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    private static String truncate(String diagnostic) {
+        return diagnostic == null ? null : diagnostic.substring(0, Math.min(1000, diagnostic.length()));
     }
 
     public Optional<OutboxRecord> claimOutboxRecord() {
@@ -547,5 +574,7 @@ public class ReportRepository {
     public record ImageObject(UUID publisherId, String key, String contentType, ReportStatus status,
                               Instant validUntil, boolean publicDisplay) {}
     public record OutboxRecord(UUID id, UUID aggregateId, String eventType, String payload, Instant queuedAt) {}
-    public record FailedEventRecord(UUID id, UUID eventId, String payload, int attempts) {}
+    public record FailedEventRecord(UUID id, UUID eventId, String payload, int attempts, int unavailableRetries) {}
+
+    public enum FailureKind { MALFORMED, UNAVAILABLE, TRANSIENT, PERMANENT }
 }
