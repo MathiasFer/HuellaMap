@@ -22,6 +22,24 @@ class ReportEventTranslatorTest {
     private static final String REPORT = "3c9e1f20-7a4b-4c1d-8e2f-5a6b7c8d9e01";
     private final ReportEventTranslator translator = new ReportEventTranslator(new ObjectMapper());
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "v1,created", "v1,updated", "v1,closed",
+            "v2,created", "v2,updated", "v2,closed", "v2,snapshot"
+    })
+    void consumesSharedContractFixtures(String version, String event) throws Exception {
+        var path = java.nio.file.Path.of("../../contracts/events/reports", version, event + ".json");
+        var mapper = new ObjectMapper();
+        var root = mapper.readTree(java.nio.file.Files.readString(path));
+        var translated = new ReportEventTranslator(mapper).translate(root.path("aggregateId").asText(), root.toString());
+        assertThat(translated.change()).isInstanceOf(
+                version.equals("v2") && !event.equals("closed") && !event.equals("snapshot")
+                        ? org.huellamap.search.domain.ReportChange.Upsert.class
+                        : event.equals("closed") || event.equals("snapshot")
+                            ? org.huellamap.search.domain.ReportChange.Remove.class
+                            : org.huellamap.search.domain.ReportChange.Skip.class);
+    }
+
     @Test
     void schema2CreatedBecomesPublicUpsert() {
         ReportEvent event = translator.translate(REPORT, EventFixtures.raw("v2/report-created.json"));
