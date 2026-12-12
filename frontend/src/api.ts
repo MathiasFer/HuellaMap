@@ -149,6 +149,19 @@ export interface ImageAnalysis {
   humanReviewRequired: true
 }
 
+/**
+ * A successful status whose body is not the expected JSON. Behind a host whose SPA fallback answers
+ * unknown paths with index.html (QA today for /api/search and /api/analytics), this means the
+ * route is not deployed there.
+ */
+export const UNREADABLE_RESPONSE_CODE = 'UNREADABLE_RESPONSE'
+
+/** Whether an error means the route is not served by an API on this origin. */
+export function isRouteUnavailable(cause: unknown): boolean {
+  return cause instanceof ApiError
+    && (cause.status === 404 || (cause.status >= 200 && cause.status < 300 && cause.code === UNREADABLE_RESPONSE_CODE))
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly code?: string
@@ -231,7 +244,7 @@ async function request<T>(path: string, init: RequestInit = {}, authMode: AuthMo
   try {
     return (await response.json()) as T
   } catch {
-    throw new ApiError(response.status, 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.')
+    throw new ApiError(response.status, 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.', UNREADABLE_RESPONSE_CODE)
   }
 }
 
@@ -362,7 +375,7 @@ export async function getAnalyticsDashboard(query: URLSearchParams, signal?: Abo
   )
   const dashboard = await request<AnalyticsDashboard>(url, { signal }, 'required')
   if (!dashboard || typeof dashboard !== 'object' || !dashboard.privacy || !dashboard.dataStatus || !dashboard.filters) {
-    throw new ApiError(200, UNREADABLE_RESPONSE)
+    throw new ApiError(200, UNREADABLE_RESPONSE, UNREADABLE_RESPONSE_CODE)
   }
   if (!dashboard.privacy.suppressed && (!dashboard.data || !dashboard.data.summary || !dashboard.data.trend)) {
     throw new ApiError(200, UNREADABLE_RESPONSE)
@@ -379,7 +392,7 @@ export async function searchReports(query: URLSearchParams, signal?: AbortSignal
   const url = serviceUrl(import.meta.env.VITE_SEARCH_API_BASE_URL, `/api/search/reports?${query.toString()}`)
   const page = await request<SearchPage>(url, { signal }, 'none')
   if (!page || !Array.isArray(page.items)) {
-    throw new ApiError(200, 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.')
+    throw new ApiError(200, 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.', UNREADABLE_RESPONSE_CODE)
   }
   return page
 }

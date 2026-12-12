@@ -267,6 +267,15 @@ describe('reports search page', () => {
     expect(screen.queryByText(/No se aplicaron tu búsqueda/)).toBeNull()
   })
 
+  it('falls back when the host answers the Search route with its HTML SPA page', async () => {
+    fetchMock.mockImplementation(async (input) => String(input).startsWith('/api/search/')
+      ? new Response('<!doctype html><html lang="es"></html>', { status: 200, headers: { 'content-type': 'text/html' } })
+      : new Response(JSON.stringify([item('legacy')]), { status: 200 }))
+    renderPage()
+    expect(await screen.findByText(/La búsqueda y los filtros no están disponibles/)).toBeTruthy()
+    expect(await screen.findByText('Descripción legacy')).toBeTruthy()
+  })
+
   it('opens report details from a marker and from the list', async () => {
     fetchMock.mockImplementation(async () => page([item('r1')]))
     renderPage()

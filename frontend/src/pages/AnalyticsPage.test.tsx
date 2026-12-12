@@ -239,6 +239,12 @@ describe('analytics dashboard', () => {
     expect(await screen.findByText('Las estadísticas todavía no están disponibles en este entorno.')).toBeTruthy()
   })
 
+  it('treats an HTML SPA page on the analytics route as not deployed', async () => {
+    fetchMock.mockImplementation(async () => new Response('<!doctype html><html></html>', { status: 200, headers: { 'content-type': 'text/html' } }))
+    renderApp('/analytics', ORGANIZATION_TOKEN)
+    expect(await screen.findByText('Las estadísticas todavía no están disponibles en este entorno.')).toBeTruthy()
+  })
+
   it('shows a tooltip for the hovered period', async () => {
     fetchMock.mockImplementation(async () => json(dashboardFixture()))
     const { container } = renderApp('/analytics', ORGANIZATION_TOKEN)

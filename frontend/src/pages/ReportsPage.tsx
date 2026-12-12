@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ApiError, searchReports, type PublicReport, type SearchPage, type SearchReportItem } from '../api'
+import { ApiError, isRouteUnavailable, searchReports, type PublicReport, type SearchPage, type SearchReportItem } from '../api'
 import { geolocationErrorMessage, getCurrentCoordinates } from '../adapters/geolocation'
 import SearchFilters from '../components/search/SearchFilters'
 import SearchResultsMap from '../components/search/SearchResultsMap'
@@ -32,7 +32,7 @@ type Outcome =
 type LoadState = { status: 'loading' } | Outcome
 
 function errorState(cause: unknown): Outcome {
-  if (cause instanceof ApiError && cause.status === 404) return { status: 'unavailable' }
+  if (isRouteUnavailable(cause)) return { status: 'unavailable' }
   if (cause instanceof ApiError && cause.status === 400) {
     return {
       status: 'error',
