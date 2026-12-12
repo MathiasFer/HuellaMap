@@ -1,0 +1,21 @@
+{
+  "description": "QA environment. Public settings only; no credentials. The QA hostname is kept on purpose.",
+  "web": {
+    "VITE_API_BASE_URL": "",
+    "VITE_OIDC_AUTHORITY": "",
+    "VITE_OIDC_ISSUER": "https://qa.huellamap.dynv6.net/auth/realms/huellamap",
+    "VITE_OIDC_CLIENT_ID": "huellamap-desktop",
+    "VITE_OIDC_REDIRECT_URI": "http://127.0.0.1:49152/oauth/callback",
+    "VITE_OIDC_POST_LOGOUT_REDIRECT_URI": "http://127.0.0.1:49152/oauth/logout",
+    "VITE_SEARCH_API_BASE_URL": "",
+    "VITE_ANALYTICS_API_BASE_URL": "",
+    "VITE_MAP_TILE_URL": "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+  },
+  "main": {
+    "apiOrigin": "https://qa.huellamap.dynv6.net",
+    "issuer": "https://qa.huellamap.dynv6.net/auth/realms/huellamap",
+    "searchBaseUrl": "",
+    "analyticsBaseUrl": "",
+    "loopbackPort": 49152
+  }
+}

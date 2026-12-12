@@ -1,3 +1,4 @@
+import { apiUrl } from '../apiBase'
 export interface AddressSuggestion {
   label: string
   latitude: number
@@ -45,7 +46,7 @@ export async function searchAddresses(
   const params = new URLSearchParams({ q: query.trim(), limit: String(limit) })
   let response: Response
   try {
-    response = await fetch(`/api/geocoding/search?${params.toString()}`, {
+    response = await fetch(apiUrl(`/api/geocoding/search?${params.toString()}`), {
       signal,
       cache: 'no-store',
       headers: { Accept: 'application/json' },
@@ -75,7 +76,7 @@ export async function reverseGeocode(
   })
   let response: Response
   try {
-    response = await fetch(`/api/geocoding/reverse?${params.toString()}`, {
+    response = await fetch(apiUrl(`/api/geocoding/reverse?${params.toString()}`), {
       signal,
       cache: 'no-store',
       headers: { Accept: 'application/json' },

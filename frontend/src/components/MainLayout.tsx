@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { getAccountConsoleUrl, signOut } from '../auth'
 import { useAuth } from '../auth/useAuth'
 import { canViewAnalytics } from '../auth/accessClaims'
+import { IS_NATIVE } from '../platform/platform'
 
 export default function MainLayout() {
   const { user, loading, error, setError, setSigningOut } = useAuth()
@@ -16,7 +17,13 @@ export default function MainLayout() {
   const handleSignOut = () => {
     setSignOutBusy(true)
     setSigningOut(true)
-    void signOut().catch(() => {
+    void signOut().then(() => {
+      if (!IS_NATIVE) return
+      // Native sign-out ends the Keycloak session in the system browser; the app stays open.
+      setSignOutBusy(false)
+      setSigningOut(false)
+      navigate('/', { replace: true })
+    }).catch(() => {
       setSignOutBusy(false)
       setSigningOut(false)
       setError('No se pudo cerrar la sesión. Inténtalo nuevamente.')
