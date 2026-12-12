@@ -691,7 +691,7 @@ jobs:
           cmp dist/runtime.sha256 "$RUNNER_TEMP/runtime-after.sha256"
           jq --arg runtime "$(cat dist/runtime.sha256)" '.runtime_sha256 = $runtime' dist/release.json > dist/release.bound.json
           mv dist/release.bound.json dist/release.json
-          python3 scripts/release-evidence.py seal dist/release.json "$GITHUB_SHA" "$GITHUB_RUN_ID" "$RESULTS"
+          python3 scripts/release-evidence.py seal dist/release.json "$GITHUB_SHA" "$GITHUB_RUN_ID" "$RESULTS" --attempt "$GITHUB_RUN_ATTEMPT"
           manifest_validate dist/release.json qa >/dev/null
 
       - name: Upload immutable QA gate evidence

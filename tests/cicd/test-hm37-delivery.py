@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -77,6 +78,29 @@ class DeliveryTest(unittest.TestCase):
         wrong_env["environment"] = "prod"
         with self.assertRaises(ValueError):
             evidence.verify(wrong_env, wrong_env, self.head, "10", self.now)
+
+    def test_rejects_different_promotion_configuration_and_forged_hash(self):
+        evidence.seal(self.candidate, self.head, "10", self.results, self.now)
+        with patch.object(evidence, "config_hash", side_effect=["f" * 64, "0" * 64]):
+            updated = deepcopy(self.candidate)
+            updated["configuration_sha256"] = "f" * 64
+            updated["quality_gates"]["candidate_sha256"] = evidence.fingerprint(updated)
+            with self.assertRaisesRegex(ValueError, "Promotion configuration"):
+                evidence.verify(updated, updated, self.head, "10", self.now, "target")
+        updated["configuration_sha256"] = "0" * 64
+        updated["quality_gates"]["candidate_sha256"] = evidence.fingerprint(updated)
+        with self.assertRaisesRegex(ValueError, "candidate evidence"):
+            evidence.verify(updated, updated, self.head, "10", self.now)
+
+    def test_actions_job_evidence_must_pass_on_the_same_attempt(self):
+        jobs = [dict(name=name, status="completed", conclusion="success", run_attempt=2)
+                for name in sorted(evidence.ACTIONS_JOBS)]
+        evidence.verify_jobs([{"jobs": jobs}], "2")
+        for invalid in (jobs[1:], jobs + jobs[:1],
+                        [dict(jobs[0], conclusion="skipped"), *jobs[1:]],
+                        [dict(jobs[0], run_attempt=1), *jobs[1:]]):
+            with self.assertRaises(ValueError):
+                evidence.verify_jobs([{"jobs": invalid}], "2")
 
     def test_runtime_rejects_stale_and_partial_tasks(self):
         service = {"desiredCount": 1, "runningCount": 1, "pendingCount": 0, "deployments": [{}],
