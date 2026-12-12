@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Explicit HuellaMap policy: HTTPS only, and only the system certificate authorities. User-installed
+  CAs and debug overrides are not trusted, so an invalid or mismatched certificate fails the request.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
