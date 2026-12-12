@@ -284,6 +284,19 @@ jobs:
           tar -czf "$RUNNER_TEMP/frontend.tgz" -C "$out" .
           echo "Built frontend from $out ($(sha256sum "$RUNNER_TEMP/frontend.tgz" | awk '{print $1}'))."
 
+      - name: Browser regression against mocked APIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/browser-tests"
+          python="$RUNNER_TEMP/browser-tests/bin/python"
+          "$python" -m pip install playwright==1.57.0
+          "$python" -m playwright install --with-deps chromium
+          "$python" tests/e2e/test_search_browser.py
+          if [[ -f tests/e2e/test_analytics_browser.py ]]; then
+            "$python" tests/e2e/test_analytics_browser.py
+          fi
+
       - name: Upload frontend build artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

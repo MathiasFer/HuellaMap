@@ -55,7 +55,7 @@ The manifest retains its compatible outer schema and gains a configuration SHA-2
 
 ## Frontend and packaging handoff
 
-HM-50 and HM-51 change frontend source and browser tests under existing affected paths. The PR runs frontend checks for those paths. The new Search and Analytics browser scenarios need real candidate targets and dedicated QA fixtures before they can count towards promotion. Verify the final merged deltas and HM-49 packaging paths, platform toolchains, signatures and artifact digests before adding a native release gate. The current frontend checksum covers the web archive.
+HM-50 and HM-51 change frontend source and browser tests under existing affected paths. The PR runs frontend checks and the Search browser scenario against a mocked API. The same job runs the Analytics browser scenario when present. These tests provide frontend regression coverage. Real candidate targets and dedicated QA fixtures remain required before either flow can count towards promotion. Verify the final merged deltas and HM-49 packaging paths, platform toolchains, signatures and artifact digests before adding a native release gate. The current frontend checksum covers the web archive.
 
 ## Review and validation inventory
 
