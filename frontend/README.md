@@ -149,6 +149,15 @@ Reports Service supports `LOST`, `SIGHTED`, `FOUND`, and `ADOPTION` as distinct 
 
 The frontend is emitted as static `dist/` content. Existing CI packages it and the existing QA release flow promotes it; the Nginx SPA fallback and `/api` proxy are reused.
 
+## Android and Windows packages (HM-49)
+
+`apps/android` (Capacitor) and `apps/desktop` (Electron) package this same build; see
+`docs/hm-49-native-packaging.md`. Platform code lives in `src/platform/` and is inert in the
+browser (`VITE_PLATFORM` unset). `VITE_API_BASE_URL` prefixes `/api/...` requests for the Android
+build; `VITE_OIDC_ISSUER`, `VITE_OIDC_REDIRECT_URI` and `VITE_OIDC_POST_LOGOUT_REDIRECT_URI` set
+the native Keycloak clients' redirects. A `2xx` HTML answer on the Search or Analytics route (a
+host's SPA fallback) is treated like a `404`: the route is not deployed there.
+
 ## Deferred follow-up findings
 
 These items belong to subsequent Jira tasks and are intentionally not implemented as part of HM-28:

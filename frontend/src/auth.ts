@@ -1,5 +1,6 @@
-import { UserManager, WebStorageStateStore } from 'oidc-client-ts'
+import { UserManager, WebStorageStateStore, type INavigator, type IWindow, type OidcMetadata } from 'oidc-client-ts'
 import { getSafeReturnTo } from './auth/returnDestination'
+import { IS_NATIVE, listenForNativeRedirects, openInSystemBrowser, PLATFORM } from './platform/platform'
 
 const PENDING_SIGN_IN_KEY = 'huellamap.pendingSignIn'
 
@@ -18,21 +19,77 @@ const authority =
     ? 'http://localhost:8180/auth/realms/huellamap'
     : `${window.location.origin}/auth/realms/huellamap`)
 
+/** Public issuer URL for pages opened in a browser, such as the account console. */
+const publicAuthority = import.meta.env.VITE_OIDC_ISSUER || authority
+
+/**
+ * Native builds use the realm's native clients and their registered redirects: a custom scheme on
+ * Android and a loopback address on Windows (RFC 8252). The web build keeps its own origin.
+ */
+const redirectUri = import.meta.env.VITE_OIDC_REDIRECT_URI || `${window.location.origin}/oidc/callback`
+const postLogoutRedirectUri = import.meta.env.VITE_OIDC_POST_LOGOUT_REDIRECT_URI || `${window.location.origin}/`
+
+/**
+ * Native apps survive a trip to the system browser, but Android may stop the process meanwhile,
+ * so the PKCE verifier and pending destination live in localStorage there. Tokens stay in
+ * sessionStorage on every platform.
+ */
+const transientStore = IS_NATIVE ? window.localStorage : window.sessionStorage
+
+/**
+ * Windows: the app origin (app://huellamap) has no CORS access to Keycloak, so discovery and the
+ * back-channel endpoints are requested on the app origin, which the Electron main process forwards
+ * over HTTPS. The authorization and logout endpoints stay absolute and open in the system browser.
+ */
+function backChannelSeed(): Partial<OidcMetadata> | undefined {
+  if (PLATFORM !== 'desktop') return undefined
+  const base = `${window.location.origin}${new URL(authority).pathname.replace(/\/+$/, '')}/protocol/openid-connect`
+  return {
+    token_endpoint: `${base}/token`,
+    userinfo_endpoint: `${base}/userinfo`,
+    jwks_uri: `${base}/certs`,
+    revocation_endpoint: `${base}/revoke`,
+  }
+}
+
+/** Sends authorization and logout requests to the system browser instead of the app WebView. */
+class SystemBrowserNavigator implements INavigator {
+  async prepare(): Promise<IWindow> {
+    return {
+      navigate: async ({ url }) => {
+        await openInSystemBrowser(url)
+        return { url }
+      },
+      close: () => undefined,
+    }
+  }
+
+  async callback(): Promise<void> {
+    return
+  }
+}
+
 export const userManager = new UserManager({
   authority,
   client_id: import.meta.env.VITE_OIDC_CLIENT_ID || 'huellamap-web',
-  redirect_uri: `${window.location.origin}/oidc/callback`,
-  post_logout_redirect_uri: `${window.location.origin}/`,
+  redirect_uri: redirectUri,
+  post_logout_redirect_uri: postLogoutRedirectUri,
   response_type: 'code',
   scope: 'openid profile email reports-service-audience',
   automaticSilentRenew: false,
   accessTokenExpiringNotificationTimeInSeconds: 10,
   userStore: new WebStorageStateStore({ store: window.sessionStorage }),
-  stateStore: new WebStorageStateStore({ store: window.sessionStorage }),
-})
+  stateStore: new WebStorageStateStore({ store: transientStore }),
+  metadataSeed: backChannelSeed(),
+}, IS_NATIVE ? new SystemBrowserNavigator() : undefined)
+
+listenForNativeRedirects(
+  import.meta.env.VITE_OIDC_REDIRECT_URI || '',
+  import.meta.env.VITE_OIDC_POST_LOGOUT_REDIRECT_URI || '',
+)
 
 export function getAccountConsoleUrl(): string {
-  return `${authority.replace(/\/+$/, '')}/account/`
+  return `${publicAuthority.replace(/\/+$/, '')}/account/`
 }
 
 let signInTask: Promise<void> | null = null
@@ -40,7 +97,7 @@ let signingOut = false
 let silentRenewTask: Promise<Awaited<ReturnType<typeof userManager.signinSilent>>> | null = null
 
 export function getPendingSignInState(): SignInRouteState {
-  const stored = window.sessionStorage.getItem(PENDING_SIGN_IN_KEY)
+  const stored = transientStore.getItem(PENDING_SIGN_IN_KEY)
   if (!stored) return {}
   let state: unknown
   try {
@@ -57,7 +114,7 @@ export function getPendingSignInState(): SignInRouteState {
 }
 
 export function clearPendingSignInState(): void {
-  window.sessionStorage.removeItem(PENDING_SIGN_IN_KEY)
+  transientStore.removeItem(PENDING_SIGN_IN_KEY)
 }
 
 function renewSilently(): Promise<Awaited<ReturnType<typeof userManager.signinSilent>>> {
@@ -139,13 +196,15 @@ export function signIn(
       const bytes = new Uint8Array(32)
       window.crypto.getRandomValues(bytes)
       const nonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
-      window.sessionStorage.setItem(PENDING_SIGN_IN_KEY, JSON.stringify({
+      transientStore.setItem(PENDING_SIGN_IN_KEY, JSON.stringify({
         returnTo: safeReturnTo,
         createReport: safeRouteState?.createReport === true,
       }))
       const scopes = extraScopes.filter((scope) => /^[\w.:-]+$/.test(scope))
       const scope = scopes.length ? [userManager.settings.scope, ...scopes].join(' ') : undefined
       await userManager.signinRedirect({ nonce, state, ...(scope ? { scope } : {}) })
+      // A native app keeps running while the system browser is open; allow another attempt.
+      if (IS_NATIVE) signInTask = null
     } catch (cause) {
       signInTask = null
       throw cause
@@ -159,6 +218,8 @@ export async function signOut(): Promise<void> {
   try {
     await silentRenewTask?.catch(() => undefined)
     await userManager.signoutRedirect()
+    // The native navigator returns after opening the browser; the local session is already gone.
+    if (IS_NATIVE) signingOut = false
   } catch (cause) {
     signingOut = false
     throw cause

@@ -1,4 +1,7 @@
 import { getAccessToken, getOptionalAccessToken } from './auth'
+import { apiUrl, serviceUrl } from './apiBase'
+
+export { apiUrl, serviceUrl } from './apiBase'
 
 export type ReportType = 'LOST' | 'SIGHTED' | 'FOUND' | 'ADOPTION'
 export type Species = 'DOG' | 'CAT' | 'OTHER'
@@ -91,20 +94,6 @@ export interface ReportPayload {
 }
 
 export const REPORTS_PAGE_SIZE = 20
-
-/**
- * Base URL of a service route. Empty means same origin (local proxy or path routing on the public
- * host). In QA the new services are reached through the API Gateway stage URL, which is set at
- * build time with VITE_SEARCH_API_BASE_URL and VITE_ANALYTICS_API_BASE_URL.
- */
-export function serviceUrl(baseUrl: string | undefined, path: string): string {
-  const base = (baseUrl ?? '').trim().replace(/\/+$/, '')
-  if (!base) return path
-  if (!/^https:\/\//i.test(base) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(base)) {
-    throw new Error('Service base URLs must use HTTPS outside local development.')
-  }
-  return `${base}${path}`
-}
 
 export interface SearchReportItem {
   id: string
@@ -208,7 +197,7 @@ async function readApiError(response: Response): Promise<ApiError> {
 
 async function fetchResponse(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(input, init)
+    return await fetch(typeof input === 'string' ? apiUrl(input) : input, init)
   } catch (cause) {
     if (cause instanceof Error && cause.name === 'AbortError') throw cause
     throw new ApiError(0, NETWORK_ERROR_MESSAGE)
