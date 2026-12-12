@@ -1094,8 +1094,9 @@ main {
   .main-nav {
     order: 3;
     width: 100%;
+    flex-wrap: wrap;
     margin: 0;
-    gap: 20px;
+    gap: 4px 20px;
   }
 
   .header-actions {
