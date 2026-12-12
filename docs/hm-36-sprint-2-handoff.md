@@ -43,7 +43,7 @@ For rollback, stop ECS writers and verify zero tasks before switching the servic
 
 ### Terraform drift
 
-The last canonical QA plan had zero Reports actions. The parked Identity pilot still proposed replacing `aws_ecs_task_definition.identity_pilot[0]` and updating `aws_ecs_service.identity_pilot[0]`. The plan reported **1 addition, 1 change and 1 destroy** and also displayed a refresh notice for `module.data.aws_instance.this`. Keep the live Identity service separate from this parked-pilot reconciliation. No plan was applied during closure.
+The last canonical QA plan had zero Reports actions. The parked Identity pilot still proposed replacing `aws_ecs_task_definition.identity_pilot[0]` and updating `aws_ecs_service.identity_pilot[0]`. The plan reported **1 addition, 1 change and 1 destroy** and also displayed a refresh notice for `module.data.aws_instance.this`. Keep the live Identity service separate from this parked-pilot reconciliation. No plan was applied during closure. HM-46 resolved the Identity part without a state change; see [HM-46 Identity Terraform reconciliation](hm-46-identity-terraform-reconciliation.md).
 
 ## Reusable ECS deployment interfaces for HM-37
 
