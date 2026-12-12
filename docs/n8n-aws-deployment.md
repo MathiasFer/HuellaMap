@@ -53,10 +53,10 @@ Rules:
 3. **Internal authenticated webhook.** A small reverse proxy on the data host listens on the
    private IP on `8443` with TLS and forwards only `/webhook/` to `127.0.0.1:5678`. The data
    security group allows `8443` only from the application security group. Editor paths are not
-   proxied. Reports keeps sending `X-HuellaMap-Webhook-Secret` and `Idempotency-Key`; the n8n
-   Header Auth credential enforces the secret. The proxy must reject every path other than
-   `/webhook/` and must not forward client-supplied authentication headers other than the shared
-   webhook header.
+   proxied. Since HM-43 Reports sends a short-lived HS256 bearer token in `Authorization` and the
+   `Idempotency-Key`; the n8n `jwtAuth` credential verifies the token before any execution. The
+   proxy must reject every path other than `/webhook/` and must forward `Authorization` unchanged
+   (the HM-36 nginx configuration does).
 4. **Encrypted transport.** Use an internal certificate from ACM Private CA, a private CA managed
    outside the application, or a pinned internal certificate. Publish a private Route 53 name such
    as `automation.<env>.internal.huellamap` so Reports uses
@@ -89,7 +89,7 @@ Use an automation-only SSM prefix, for example `/huellamap/<env>/automation/`:
 | Name | Purpose |
 |---|---|
 | `N8N_ENCRYPTION_KEY` | Encrypts stored n8n credentials. Must be backed up with the n8n volume. |
-| `N8N_WEBHOOK_SECRET` | Shared Header Auth secret between Reports and n8n. |
+| `N8N_WEBHOOK_SECRET` | HS256 key shared by the Reports signer and the n8n `jwtAuth` credential (HM-43). |
 | TLS private key or certificate reference | Internal webhook transport. Keep out of application bundles. |
 
 - The n8n deployment reads only the automation prefix. It must not receive the Identity, Reports

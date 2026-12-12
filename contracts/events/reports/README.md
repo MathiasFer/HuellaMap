@@ -22,15 +22,15 @@ The projection includes coarse public coordinates and published report attribute
 
 | Input | Search | Analytics | n8n transformation |
 |---|---|---|---|
-| Historical v1 create | Skip, no searchable state | Minimal classification and creation time | Flat allowlist |
-| Historical v1 update | Skip | Skip | Flat allowlist |
-| Historical v1 close | Remove using legacy ordering safeguards | Reason and terminal status, closure time unknown | Flat allowlist |
-| Canonical v2 changes | Versioned upsert or removal | Full dimensions and explicit closure time | Reduced flat fields, same event identity |
+| Historical v1 create | Skip, no searchable state | Minimal classification and creation time | Flat allowlist with schemaVersion 1 |
+| Historical v1 update | Skip | Skip | Flat allowlist with schemaVersion 1 |
+| Historical v1 close | Remove using legacy ordering safeguards | Reason and terminal status, closure time unknown | Flat allowlist with schemaVersion 1 |
+| Canonical v2 changes | Versioned upsert or removal | Full dimensions and explicit closure time | Reduced flat fields with schemaVersion 2, same event identity |
 | Canonical v2 snapshot | Upsert published state or remove terminal state | Apply authoritative version and lifecycle | Skip without a webhook, including during failed-event recovery |
-| Unknown type | Skip | Skip | Definitive automation routing remains pending |
-| Invalid or newer schema | Quarantine | Quarantine | Skip unsupported schema versions |
+| Unknown type | Skip | Skip | Forwarded; the workflow answers 422 and Reports dead-letters it |
+| Invalid or newer schema | Quarantine | Quarantine | Dead-lettered by Reports without a webhook |
 
-The projection readers also tolerate draft v2 samples used in earlier local integrations. Draft closure messages missing state and closure time carry less information. Terminal draft snapshots may only provide updatedAt. Canonical schemas reject these omissions. The webhook forwards allowlisted scalar fields, uses aggregateId as reportId and uses eventId as the Idempotency-Key header.
+The projection readers also tolerate draft v2 samples used in earlier local integrations. Draft closure messages missing state and closure time carry less information. Terminal draft snapshots may only provide updatedAt. Canonical schemas reject these omissions. The webhook forwards allowlisted scalar fields plus the declared schemaVersion (1 when the Kafka payload omits it), uses aggregateId as reportId and uses eventId as the Idempotency-Key header. Each delivery carries a short-lived HS256 bearer token bound to the eventId and the SHA-256 of the body (HM-43). See [automation/n8n/README.md](../../../automation/n8n/README.md).
 
 Deploy both compatible consumers before deploying the v2 producer. Keep live publication disabled until readiness, retention and offset position have been checked and automation policy is approved. On rollback, pause publication, preserve consumer offsets and retain readers capable of processing already emitted v2. Expired Kafka history cannot recover complete lifecycle cohorts. Snapshots can reconcile current state with available versions. They cannot reconstruct missing intermediate changes. A backfill needs a reviewed report inventory, bounded batches and a consistent Kafka offset boundary, and belongs to its own delivery.
 

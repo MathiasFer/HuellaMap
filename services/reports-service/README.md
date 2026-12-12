@@ -169,25 +169,35 @@ PostgreSQL's outbox instead of accumulating against Kafka's finite retention. Wh
 enabled, the publisher drains the outbox and the consumer forwards a sanitized envelope to the
 internal webhook.
 
-The consumer retries a failing webhook a bounded number of times (`N8N_MAX_ATTEMPTS`, default 5).
-After exhaustion it stores the full message, event ID, event type, attempt count, and last error in
-PostgreSQL `failed_event`; `FailedEventRecovery` then retries with capped exponential backoff.
-Malformed messages are stored without a retry schedule for inspection, so they cannot loop forever
-or disappear silently. If the database is unavailable after a successful webhook call, the Kafka
-offset is not committed and the broker redelivers the event. Delivery is at-least-once; n8n
-deduplicates the stable event ID, so duplicate delivery does not repeat the automation effect.
+The consumer makes one inline webhook attempt per Kafka record, so n8n never blocks the partition.
+A failure is stored in PostgreSQL `failed_event` (full message, event ID, type, attempts, failure
+kind, last error) and `FailedEventRecovery` retries due rows in batches (HM-43):
 
-The webhook receives the event ID in `Idempotency-Key` and the shared secret in
-`X-HuellaMap-Webhook-Secret`; neither is logged. Only `reportId`, `type`, `species`, `reason`,
-`status`, and `closureReason` are forwarded from the payload. Photographs, object keys, signed
-URLs, access tokens, descriptions, contact data, and precise private coordinates are never sent.
-The n8n installation must store/deduplicate that idempotency key before adding any non-idempotent
-downstream effects.
+- UNAVAILABLE (n8n stopped, starting, unreachable, 404/409/502/503/504): capped exponential backoff,
+  never consumes attempts, never dead-letters.
+- TRANSIENT (500 `action_failed`, other 5xx, 408/425/429, unconfirmed 2xx): consumes one of
+  `N8N_MAX_ATTEMPTS` (5); delays double from `N8N_FAILED_EVENT_RETRY_MS`; the last failure sets
+  `dead_lettered_at`.
+- PERMANENT (other 4xx, unsupported schema version) and MALFORMED records: dead-lettered at once.
+
+Dead letters are re-scheduled by an operator (see the
+[n8n automation runbook](../../docs/n8n-automation-runbook.md)). If the database is unavailable
+after a successful webhook call, the Kafka offset is not committed and the broker redelivers the
+event. Delivery is at-least-once; n8n deduplicates the stable event ID durably, so a redelivery does
+not repeat the automation effect.
+
+The webhook receives the event ID in `Idempotency-Key` and an HS256 bearer token (5 minutes) signed
+with `N8N_WEBHOOK_SECRET` (at least 32 characters) that binds the event ID and the SHA-256 of the
+body. The raw secret is never sent and nothing is logged beyond the event ID and the failure kind.
+Only `reportId`, `schemaVersion`, `type`, `species`, `reason`, `status`, and `closureReason` are
+forwarded. Photographs, object keys, signed URLs, access tokens, descriptions, contact data, and
+precise private coordinates are never sent. A 2xx counts only when n8n confirms `accepted: true`
+for the same event ID.
 
 [`automation/n8n/huellamap-report-webhook.json`](../../automation/n8n/huellamap-report-webhook.json)
-  is the versioned, inactive workflow with a Header Auth production webhook, Spanish summaries,
-  report-type branching, update/closure handling, and idempotent duplicate responses. The reproducible
-import and activation script is
+  is the versioned, inactive workflow with a JWT-authenticated production webhook, PostgreSQL
+  deduplication, Spanish summaries, report-type branching and update/closure handling. The
+  reproducible import and activation script is
 [`automation/n8n/import-workflow.mjs`](../../automation/n8n/import-workflow.mjs). The n8n editor and
 webhook must be private; any non-loopback `N8N_WEBHOOK_URL` must use HTTPS except for the explicit
 local Compose internal-network opt-in. QA and Production deployment remain deferred; no n8n SSM

@@ -94,3 +94,14 @@ Placement constraints:
   stateful services to the data instance requires re-checking this budget.
 - Because n8n holds workflow credentials, its encryption key rotation and
   backup story must be defined before production use (out of scope here).
+
+## Addendum (HM-43, 2026-12-12)
+
+- Decision 5 is resolved for local development: n8n stores its state in a dedicated PostgreSQL
+  database (`n8n-db`), which also holds the `automation` schema used for durable deduplication.
+  QA and Production still run the HM-36 SQLite deployment until HM-37 provisions the database.
+- Decision 7 is refined: one inline delivery per Kafka record, a durable retry schedule in
+  `failed_event`, at most 5 counted attempts with doubling delays and an explicit dead letter.
+  n8n unavailability does not consume attempts.
+- Webhook authentication moves from a static header to a short-lived HS256 token verified natively
+  by n8n and bound to the event and body. See `docs/n8n-automation-runbook.md`.
