@@ -64,6 +64,8 @@ local.properties
 # =========================
 release/
 out/
+# Build output only: Java hexagonal packages named `out` (adapter/out, port/out) are sources.
+!/services/*/src/**/out/
 
 # =========================
 # IDE
