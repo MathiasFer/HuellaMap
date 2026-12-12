@@ -471,10 +471,14 @@ public class ReportRepository {
      */
     @Transactional
     public Optional<UUID> enqueueSnapshot(UUID reportId) {
+        return enqueueSnapshot(reportId, UUID.randomUUID());
+    }
+
+    @Transactional
+    public Optional<UUID> enqueueSnapshot(UUID reportId, UUID eventId) {
         List<UUID> locked = jdbc.query("SELECT id FROM reports WHERE id = ? FOR UPDATE",
                 (rs, row) -> rs.getObject("id", UUID.class), reportId);
         return locked.stream().findFirst().map(id -> {
-            UUID eventId = UUID.randomUUID();
             ReportResponse report = findById(id).orElseThrow();
             enqueue(eventId, id, "ReportSnapshot", eventPayload(report, "ReportSnapshot"));
             return eventId;
