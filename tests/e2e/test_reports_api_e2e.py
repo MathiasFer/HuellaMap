@@ -11,6 +11,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -126,12 +127,59 @@ def get_test_accounts(local_mode):
     )
 
 
+def assert_pilot_photo_lifecycle(api_base, token, report, image):
+    deadline = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=25)
+    public_report = dict(report, publishImage=True, validUntil=deadline.isoformat())
+    multipart, content_type = multipart_report(public_report, image)
+    status, content, _ = request(
+        api_base + "/api/reports", "POST", token, multipart, content_type,
+    )
+    assert_status(status, 201, "Create consented pilot photo")
+    created = json.loads(content)
+    endpoint = api_base + f"/api/reports/{created['id']}/images/{created['images'][0]['id']}/public-url"
+    status, signed = json_request(endpoint)
+    assert_status(status, 200, "Issue a public photo signature")
+    url = signed["url"]
+    parsed = urllib.parse.urlsplit(url)
+    assert parsed.scheme == "http" and parsed.netloc == "127.0.0.1:5000", "Unexpected isolated storage origin"
+    duration = int(urllib.parse.parse_qs(parsed.query)["X-Amz-Expires"][0])
+    assert 0 < duration <= 25, "Photo signature exceeded the report deadline"
+
+    def fetch(url_to_test):
+        try:
+            return request(url_to_test)
+        except OSError:
+            raise AssertionError("Isolated storage request failed") from None
+
+    status, stored, _ = fetch(url)
+    assert_status(status, 200, "Redeem the signed pilot photo without a bearer token")
+    assert stored == image, "The signed photo differed from the uploaded bytes"
+    unsigned = urllib.parse.urlunsplit(parsed._replace(query=""))
+    assert_status(fetch(unsigned)[0], 403, "Reject the unsigned storage request")
+    tampered_query = urllib.parse.parse_qsl(parsed.query)
+    tampered = urllib.parse.urlencode([
+        (key, "0" * 64 if key == "X-Amz-Signature" else value)
+        for key, value in tampered_query
+    ])
+    assert_status(fetch(urllib.parse.urlunsplit(parsed._replace(query=tampered)))[0], 403, "Reject a modified signature")
+    remaining = (deadline - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+    time.sleep(max(0, remaining) + 2)
+    assert_status(fetch(url)[0], 403, "Reject the expired storage signature")
+    assert_status(json_request(endpoint)[0], 404, "Refuse new signatures for the expired report")
+    print("PASS: signed photo, unsigned and tampered rejection, and actual expiry")
+
+
 def run():
     issuer = os.environ.get(
         "IDENTITY_ISSUER", "http://localhost:8180/auth/realms/huellamap"
     ).rstrip("/")
     api_base = os.environ.get("E2E_API_BASE_URL", "http://127.0.0.1:8082").rstrip("/")
     local_mode = urllib.parse.urlsplit(issuer).hostname in ("localhost", "127.0.0.1")
+    if os.environ.get("E2E_HM36_DISPOSABLE_REALM") == "true":
+        expected = "https://identity.fargate-pilot.huellamap.internal:8443/auth/realms/huellamap"
+        if issuer != expected or api_base != "http://127.0.0.1:8080":
+            raise AssertionError("The HM-36 registration mode is restricted to the isolated pilot.")
+        local_mode = True
 
     with urllib.request.urlopen(issuer + "/.well-known/openid-configuration", timeout=20) as response:
         discovery = json.loads(response.read().decode("utf-8"))
@@ -255,6 +303,9 @@ def run():
             if closed.get("status") != "CLOSED":
                 raise AssertionError("Owner report close did not persist the CLOSED status.")
             print("PASS: owner closes the test report")
+
+            if os.environ.get("E2E_HM36_DISPOSABLE_REALM") == "true":
+                assert_pilot_photo_lifecycle(api_base, owner_tokens["access_token"], report, image)
 
             for tokens in (owner_tokens, other_tokens):
                 oidc.logout_and_assert_refresh_revoked(

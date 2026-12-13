@@ -1,0 +1,13 @@
+# PROD is not provisioned for Search. These are the intended hardened defaults.
+springdoc:
+  api-docs:
+    enabled: ${SEARCH_API_DOCS_ENABLED:false}
+  swagger-ui:
+    enabled: false
+
+huellamap:
+  search:
+    consumer:
+      enabled: ${SEARCH_CONSUMER_ENABLED:false}
+    index:
+      bootstrap: ${SEARCH_INDEX_BOOTSTRAP:true}

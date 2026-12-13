@@ -28,7 +28,7 @@ textarea {
 
 button:focus-visible,
 a:focus-visible {
-  outline: 3px solid #93ad7e;
+  outline: 3px solid #527553;
   outline-offset: 3px;
 }
 

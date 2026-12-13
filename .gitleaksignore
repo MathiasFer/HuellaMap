@@ -1,0 +1,9 @@
+# Reviewed false positives (HM-38, 2026-12-13). Exact commit:file:rule:line fingerprints only;
+# every rule stays active for all other content and history.
+# - QuarantineRecovererTest: UUID literal used as a test Kafka record key.
+# - docs/secrets-inventory.md: lists of variable names, no values.
+# - .env.example: local-only object storage placeholder (same as the compose default).
+6d9e63e502d5eaaa4d75ffc1fd6ed537618c0931:services/analytics-service/src/test/java/org/huellamap/analytics/adapter/in/kafka/QuarantineRecovererTest.java:generic-api-key:39
+b5995afc49fb88c04464a40cc040530e157b7e84:docs/secrets-inventory.md:generic-api-key:99
+7abf2b7bfe06b64b3eed8e1959eeb6cfb738dc22:docs/secrets-inventory.md:generic-api-key:96
+0fdb0e26fe36e6debdbbcd3ed7d95e5e2383dda0:.env.example:generic-api-key:11

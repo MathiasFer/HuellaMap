@@ -1,0 +1,5 @@
+# Explicit overlay for the controlled execute-api endpoint.
+reports_http_api = {
+  issuer             = "https://qa.huellamap.dynv6.net/auth/realms/huellamap"
+  origin_server_name = "qa.huellamap.dynv6.net"
+}

@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Disposable HTTPS environment for the exact QA candidate (pre-merge Load and End-to-End Tests).
+#
+#   candidate-stack.sh up <candidate-dir> <work-dir>   load the candidate archives, verify them
+#                                                      against candidate.json, start the stack,
+#                                                      create disposable accounts, write env file
+#   candidate-stack.sh down <work-dir>                 remove the stack and its volumes
+#
+# <candidate-dir> is the qa-candidate artifact: candidate.json, images/<service>.tar, frontend.tgz.
+# The gateway CA, admin password and test accounts exist only for this run; <work-dir>/candidate.env
+# exports them to the test step (mode 0600) and is never uploaded.
+set -euo pipefail
+umask 077
+abs() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }  # -W: Windows shells only
+HERE="$(abs "$(dirname "${BASH_SOURCE[0]}")/..")"
+COMPOSE=(docker compose -f "$HERE/tests/ephemeral/compose.yaml")
+MODE="${1:?usage: candidate-stack.sh up <candidate-dir> <work-dir> | down <work-dir>}"
+PORT="${CANDIDATE_HTTPS_PORT:-19443}"
+ORIGIN="https://localhost:$PORT"
+
+if [[ "$MODE" == down ]]; then
+  export CANDIDATE_WORK="${2:?}" CANDIDATE_ORIGIN="$ORIGIN" CANDIDATE_ADMIN_PASSWORD=unused CANDIDATE_S3_KEK=unused
+  export CANDIDATE_IDENTITY_IMAGE=unused CANDIDATE_REPORTS_IMAGE=unused CANDIDATE_SEARCH_IMAGE=unused CANDIDATE_ANALYTICS_IMAGE=unused
+  "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || :
+  exit 0
+fi
+
+CANDIDATE="$(abs "${2:?}")"
+WORK="${3:?}"; mkdir -p "$WORK"; WORK="$(abs "$WORK")"
+python3 "$HERE/scripts/candidate-evidence.py" verify-archives "$CANDIDATE"
+
+declare -A tag
+for service in identity-service reports-service search-service analytics-service; do
+  # The archive was verified against candidate.json above; run exactly the image it contains.
+  tag[$service]="$(docker load -q -i "$CANDIDATE/images/$service.tar" | sed -n 's/^Loaded image: //p; s/^Loaded image ID: //p' | tail -1)"
+  [[ -n "${tag[$service]}" ]] || { echo "could not load $service"; exit 1; }
+done
+
+mkdir -p "$WORK/tls" "$WORK/web"
+# RFC 5280 profile: strict X.509 verification (Python 3.13+ VERIFY_X509_STRICT) requires key usage
+# on the CA and authority/subject key identifiers on the server certificate.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=hm-candidate-ca" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "subjectKeyIdentifier=hash" \
+  -keyout "$WORK/ca.key" -out "$WORK/tls/ca.pem" >/dev/null 2>&1
+openssl req -new -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout "$WORK/tls/server.key" -out "$WORK/server.csr" >/dev/null 2>&1
+printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature,keyEncipherment" \
+  "extendedKeyUsage=serverAuth" "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+  "subjectKeyIdentifier=hash" "authorityKeyIdentifier=keyid:always" > "$WORK/server.ext"
+openssl x509 -req -in "$WORK/server.csr" -days 1 -CA "$WORK/tls/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial \
+  -extfile "$WORK/server.ext" -out "$WORK/tls/server.pem" >/dev/null 2>&1
+rm -f "$WORK/ca.key" "$WORK/server.csr" "$WORK/server.ext"
+tar -xzf - -C "$WORK/web" < "$CANDIDATE/frontend.tgz"
+chmod -R a+rX "$WORK/tls" "$WORK/web"
+cat > "$WORK/gateway.conf" <<'NGINX'
+server {
+  listen 443 ssl;
+  server_name localhost;
+  ssl_certificate /etc/nginx/tls/server.pem;
+  ssl_certificate_key /etc/nginx/tls/server.key;
+  client_max_body_size 12m;
+  proxy_set_header Host $http_host;
+  proxy_set_header X-Forwarded-Proto https;
+  proxy_set_header X-Forwarded-Host $http_host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  location /auth/ { proxy_pass http://identity-service:8080; }
+  location /api/search/ { proxy_pass http://search-service:8080; }
+  location /api/analytics/ { proxy_pass http://analytics-service:8080; }
+  location /api/ { proxy_pass http://reports-service:8080; }
+  location / { root /usr/share/nginx/html; try_files $uri /index.html; }
+}
+NGINX
+chmod a+r "$WORK/gateway.conf"
+
+admin_password="$(openssl rand -hex 24)"
+export CANDIDATE_WORK="$WORK" CANDIDATE_ORIGIN="$ORIGIN" CANDIDATE_ADMIN_PASSWORD="$admin_password"
+export CANDIDATE_S3_KEK="$(openssl rand -hex 32)"
+export CANDIDATE_IDENTITY_IMAGE="${tag[identity-service]}" CANDIDATE_REPORTS_IMAGE="${tag[reports-service]}"
+export CANDIDATE_SEARCH_IMAGE="${tag[search-service]}" CANDIDATE_ANALYTICS_IMAGE="${tag[analytics-service]}"
+for var in CANDIDATE_WORK CANDIDATE_ORIGIN CANDIDATE_ADMIN_PASSWORD CANDIDATE_S3_KEK CANDIDATE_IDENTITY_IMAGE \
+           CANDIDATE_REPORTS_IMAGE CANDIDATE_SEARCH_IMAGE CANDIDATE_ANALYTICS_IMAGE; do
+  [[ -n "${!var}" ]] || { echo "$var is not set; refusing to start the candidate stack"; exit 1; }
+done
+"${COMPOSE[@]}" up -d --wait --wait-timeout 600 >/dev/null || { "${COMPOSE[@]}" ps; "${COMPOSE[@]}" logs --tail 60; exit 1; }
+
+# Wait for the Spring services through the gateway (they have no container health check).
+for service in reports-service search-service analytics-service; do
+  for _ in $(seq 1 90); do
+    "${COMPOSE[@]}" exec -T "$service" wget -qO- http://127.0.0.1:8080/actuator/health/readiness 2>/dev/null | grep -q UP && break
+    sleep 4
+  done
+  "${COMPOSE[@]}" exec -T "$service" wget -qO- http://127.0.0.1:8080/actuator/health/readiness | grep -q UP \
+    || { "${COMPOSE[@]}" logs --tail 80 "$service"; exit 1; }
+done
+
+CANDIDATE_CA="$WORK/tls/ca.pem" CANDIDATE_ORIGIN="$ORIGIN" ADMIN_PASSWORD="$admin_password" \
+  python3 "$HERE/scripts/candidate-evidence.py" accounts "$WORK/candidate.env"
+echo "candidate stack ready at $ORIGIN"

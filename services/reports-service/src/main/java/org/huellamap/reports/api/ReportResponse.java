@@ -19,6 +19,7 @@ public record ReportResponse(
         Sex sex,
         String size,
         String ageRange,
+        String breed,
         List<String> colors,
         String description,
         Double latitude,

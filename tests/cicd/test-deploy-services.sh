@@ -460,6 +460,13 @@ if [[ -n "$parameter_name" && -n "${AWS_STUB_CALL_LOG:-}" ]]; then
   printf '%s|%s\n' "$parameter_name" "$with_decryption" >>"$AWS_STUB_CALL_LOG"
 fi
 case "$parameter_name" in
+  /huellamap/qa/compute/activation/reports-service)
+    printf '%s\n' "${AWS_STUB_REPORTS_COMPUTE_TARGET:-ec2}"
+    ;;
+  /huellamap/qa/compute/activation/identity-service)
+    [[ "${AWS_STUB_COMPUTE_TARGET:-ec2}" != missing ]] || exit 1
+    printf '%s\n' "${AWS_STUB_COMPUTE_TARGET:-ec2}"
+    ;;
   /huellamap/qa/app/releases/active)
     printf '%s\n' "${AWS_STUB_ACTIVE_RELEASE_ID:-qa-test-multi}"
     ;;
@@ -479,6 +486,10 @@ case "$parameter_name" in
       exit 0
     fi
     cat "$REPORTS_SECRET_FILE"
+    ;;
+  /huellamap/qa/rds/activation/*)
+    printf '%s\n' "An error occurred (ParameterNotFound) when calling the GetParameter operation" >&2
+    exit 254
     ;;
   *)
     exit 2
@@ -784,14 +795,16 @@ fi
 
 if grep -Fq 'payload_deploy="$(gzip -c scripts/deploy-services.sh | base64 -w0)"' \
   "$REPO_ROOT/.github/workflows/deploy-qa.yml" &&
-  grep -Fq '/opt/huellamap/app/deploy-services.sh --environment qa --from-active' \
+  grep -Fq 'payload_baseline="$(base64 -w0 "$baseline")"' \
+    "$REPO_ROOT/.github/workflows/deploy-qa.yml" &&
+  grep -Fq "/opt/huellamap/app/deploy-services.sh --environment qa --manifest-b64 '\$payload_baseline'" \
     "$REPO_ROOT/.github/workflows/deploy-qa.yml"; then
-  pass "QA gate rollback dynamically delivers the current script over SSM"
+  pass "QA gate rollback delivers the current script and recorded baseline over SSM"
 else
-  fail "QA gate rollback dynamically delivers the current script over SSM"
+  fail "QA gate rollback delivers the current script and recorded baseline over SSM"
 fi
 
-if grep -Fq 'deploy_script_gzip_b64 = base64gzip(file("${path.module}/../../../../scripts/deploy-services.sh"))' \
+if grep -Fq '= base64gzip(file("${path.module}/../../../../scripts/deploy-services.sh"))' \
   "$REPO_ROOT/infrastructure/terraform/modules/compute/main.tf" &&
   grep -Fq '/opt/huellamap/app/deploy-services.sh --environment ${environment} --from-active' \
     "$REPO_ROOT/infrastructure/terraform/modules/compute/templates/user-data.sh.tftpl"; then
@@ -872,6 +885,38 @@ if grep -q "VERIFY PASS frontend marker" "$tmp/last-output.log" 2>/dev/null; the
   pass "matching frontend marker passes before the entry check"
 else
   fail "matching frontend marker passes before the entry check"
+fi
+
+for invalid_target in missing unknown; do
+  expect_failure "QA compute marker $invalid_target fails closed" \
+    env AWS_STUB_COMPUTE_TARGET="$invalid_target" PATH="$secret_stub_bin:$PATH" \
+    "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
+    --project-dir "$tmp/compute-$invalid_target" --wait-timeout 1
+  if [[ -e "$tmp/compute-$invalid_target/compose.yaml" ]]; then
+    fail "QA compute marker $invalid_target blocked before Compose generation"
+  fi
+done
+
+compute_project="$tmp/compute-switch"
+expect_success "ECS activation delegates Identity and retains Reports" \
+  env EXPECTED_ECR_REGISTRY="$runtime_registry" HUELLAMAP_WWW_DIR="$tmp/compute-www" AWS_STUB_COMPUTE_TARGET=ecs PATH="$secret_stub_bin:$PATH" \
+  "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
+  --project-dir "$compute_project" --wait-timeout 1
+if ! grep -q '^  identity-service:' "$compute_project/compose.yaml" &&
+    grep -q '^  reports-service:' "$compute_project/compose.yaml"; then
+  pass "ECS activation excludes only Identity from Compose"
+else
+  fail "ECS activation excludes only Identity from Compose"
+fi
+
+expect_success "EC2 rollback re-enables the pinned Identity image" \
+  env EXPECTED_ECR_REGISTRY="$runtime_registry" HUELLAMAP_WWW_DIR="$tmp/compute-www" AWS_STUB_COMPUTE_TARGET=ec2 PATH="$secret_stub_bin:$PATH" \
+  "$DEPLOY" --environment qa --manifest-file "$tmp/multi-qa.json" \
+  --project-dir "$compute_project" --wait-timeout 1
+if grep -q '^  identity-service:' "$compute_project/compose.yaml"; then
+  pass "EC2 rollback restores Identity to Compose"
+else
+  fail "EC2 rollback restores Identity to Compose"
 fi
 
 if ((failures > 0)); then

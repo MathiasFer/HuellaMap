@@ -1,0 +1,10 @@
+# One-off rebuild job: SPRING_PROFILES_ACTIVE=<env>,rebuild and SEARCH_REBUILD_TARGET_INDEX=huellamap-reports-v<N>.
+spring:
+  main:
+    web-application-type: none
+
+huellamap:
+  search:
+    mode: rebuild
+    consumer:
+      enabled: false

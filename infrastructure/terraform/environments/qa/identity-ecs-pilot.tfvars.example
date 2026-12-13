@@ -1,0 +1,5 @@
+identity_ecs_pilot = {
+  identity_digest = "sha256:8223d2afbbdeaa2c9fc0754a594b60e56193fa3da5bf550c17661537c2c5f3b6"
+  postgres_digest = "sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf"
+  desired_count   = 0
+}

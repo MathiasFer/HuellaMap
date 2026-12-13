@@ -1,0 +1,93 @@
+name: Production Promotion Gates
+
+# qa -> prod pull request: four verification gates over the approved QA evidence.
+# Nothing is rebuilt or retested here. The gates read GitHub evidence only (no AWS
+# secrets on pull requests); Deploy Production revalidates it against the SSM
+# release record after the merge and promotes the exact approved artifacts.
+on:
+  pull_request:
+    branches:
+      - prod
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: prod-promotion-gates-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  resolve:
+    name: Resolve approved QA evidence
+    runs-on: ubuntu-latest
+    outputs:
+      candidate_run_id: ${{ steps.resolve.outputs.candidate_run_id }}
+      candidate_attempt: ${{ steps.resolve.outputs.candidate_attempt }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the successful Deploy QA run and sealed evidence for the pull request head
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_REF" == qa && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Only qa can be promoted to prod."; exit 1; }
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-qa.yml/runs?branch=qa&head_sha=$HEAD_SHA&per_page=20" --jq \
+            '[.workflow_runs[] | select(.conclusion == "success" and (.event == "push" or .event == "workflow_dispatch"))]
+             | sort_by(.run_started_at) | last // error("no successful Deploy QA run for the pull request head")')"
+          run_id="$(jq -er .id <<<"$run")"; attempt="$(jq -er .run_attempt <<<"$run")"
+          name="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" --jq \
+            '[.artifacts[] | select(.name | startswith("qa-quality-gates-")) | .name] | if length == 1 then .[0] else error("expected one sealed evidence artifact") end')"
+          evidence="$RUNNER_TEMP/evidence"
+          gh run download "$run_id" --name "$name" --dir "$evidence"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$attempt/jobs" > "$evidence/jobs.json"
+          python3 scripts/release-evidence.py verify "$evidence/release.json" "$HEAD_SHA" "$run_id" "$evidence/release.json" \
+            --attempt "$attempt" --target "$GITHUB_SHA" --jobs "$evidence/jobs.json"
+          candidate_run="$(jq -er .quality_gates.candidate.run_id "$evidence/release.json")"
+          candidate_attempt="$(jq -er .quality_gates.candidate.attempt "$evidence/release.json")"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate_run" | jq -e --arg attempt "$candidate_attempt" \
+            --arg head "$(jq -er .quality_gates.candidate.head_sha "$evidence/release.json")" '
+            .event == "pull_request" and .path == ".github/workflows/qa-candidate.yml" and .head_sha == $head
+            and .status == "completed" and .conclusion == "success" and (.run_attempt | tostring) == $attempt' >/dev/null \
+            || { echo "::error::Pre-merge QA Candidate run $candidate_run is missing or does not match the evidence."; exit 1; }
+          echo "candidate_run_id=$candidate_run" >> "$GITHUB_OUTPUT"
+          echo "candidate_attempt=$candidate_attempt" >> "$GITHUB_OUTPUT"
+          echo "QA evidence: Deploy QA run $run_id attempt $attempt; QA Candidate run $candidate_run attempt $candidate_attempt." >> "$GITHUB_STEP_SUMMARY"
+
+  gates:
+    name: ${{ matrix.name }}
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - category: unit
+            name: Unit Tests Gate
+          - category: functional
+            name: Functional Tests Gate
+          - category: load
+            name: Load Tests Gate
+          - category: e2e
+            name: E2E Tests Gate
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify this category in the pre-merge candidate attempt bound to the QA release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.resolve.outputs.candidate_run_id }}
+          ATTEMPT: ${{ needs.resolve.outputs.candidate_attempt }}
+          CATEGORY: ${{ matrix.category }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[1-9][0-9]*$ && "$ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT/jobs" > "$RUNNER_TEMP/jobs.json"
+          python3 scripts/release-evidence.py verify-category "$CATEGORY" "$ATTEMPT" "$RUNNER_TEMP/jobs.json"

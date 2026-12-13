@@ -1,0 +1,393 @@
+{
+  "type": "object",
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "aggregateId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "enum": [
+        "ReportCreated",
+        "ReportUpdated",
+        "ReportClosed",
+        "ReportSnapshot"
+      ]
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "reportId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "schemaVersion": {
+          "const": 2
+        },
+        "aggregateVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "report": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": {
+              "enum": [
+                "LOST",
+                "FOUND",
+                "SIGHTED",
+                "ADOPTION"
+              ]
+            },
+            "species": {
+              "enum": [
+                "DOG",
+                "CAT",
+                "OTHER"
+              ]
+            },
+            "sex": {
+              "enum": [
+                "MALE",
+                "FEMALE",
+                "UNKNOWN"
+              ]
+            },
+            "size": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "ageRange": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "breed": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "colors": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "minItems": 1,
+              "maxItems": 5
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "latitude": {
+              "type": "number",
+              "minimum": -90,
+              "maximum": 90
+            },
+            "longitude": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            },
+            "locality": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "status": {
+              "enum": [
+                "PUBLISHED",
+                "CLOSED",
+                "REMOVED"
+              ]
+            },
+            "createdAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "updatedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "validUntil": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "closedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "closureReason": {
+              "enum": [
+                "REUNITED",
+                "ADOPTED",
+                "EXPIRED",
+                "REMOVED"
+              ]
+            },
+            "images": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "contentType": {
+                    "enum": [
+                      "image/jpeg",
+                      "image/png",
+                      "image/webp"
+                    ]
+                  },
+                  "publicDisplay": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "id",
+                  "contentType",
+                  "publicDisplay"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "species",
+            "sex",
+            "colors",
+            "status",
+            "createdAt",
+            "updatedAt",
+            "validUntil",
+            "images",
+            "size",
+            "ageRange"
+          ],
+          "additionalProperties": false,
+          "dependentRequired": {
+            "latitude": [
+              "longitude"
+            ],
+            "longitude": [
+              "latitude"
+            ]
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "PUBLISHED"
+                  }
+                }
+              },
+              "then": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "closedAt"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "closureReason"
+                      ]
+                    }
+                  ]
+                },
+                "required": [
+                  "description"
+                ]
+              },
+              "else": {
+                "required": [
+                  "closedAt",
+                  "closureReason"
+                ],
+                "properties": {
+                  "images": {
+                    "maxItems": 0
+                  }
+                },
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "description"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "latitude"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "longitude"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "REMOVED"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "closureReason": {
+                    "const": "REMOVED"
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "closureReason": {
+                    "not": {
+                      "const": "REMOVED"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "reason": {
+          "enum": [
+            "REUNITED",
+            "ADOPTED",
+            "EXPIRED",
+            "REMOVED"
+          ]
+        },
+        "closedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "reportId",
+        "schemaVersion",
+        "aggregateVersion",
+        "report"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "eventId",
+    "aggregateId",
+    "eventType",
+    "occurredAt",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "eventType": {
+            "const": "ReportClosed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": [
+              "reason",
+              "closedAt"
+            ],
+            "properties": {
+              "report": {
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "CLOSED",
+                      "REMOVED"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "payload": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "reason"
+                  ]
+                },
+                {
+                  "required": [
+                    "closedAt"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "eventType": {
+            "enum": [
+              "ReportCreated",
+              "ReportUpdated"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "report": {
+                "properties": {
+                  "status": {
+                    "const": "PUBLISHED"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

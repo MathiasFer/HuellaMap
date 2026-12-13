@@ -87,12 +87,30 @@ Notes:
 The professor requires **four mandatory quality gates** to succeed in CI/CD
 **before production promotion**:
 
-| # | Gate | Required QA workflow job |
-| --- | --- | --- |
-| 1 | Unit tests | `Deploy QA / Required pre-deployment Unit and Functional gates` |
-| 2 | Functional tests | `Deploy QA / Required pre-deployment Unit and Functional gates` |
-| 3 | Load tests | `Deploy QA / Required 20-VU / 60-second Load gate` |
-| 4 | E2E tests | `Deploy QA / Required authenticated Reports API E2E gate` |
+| # | Gate | Required check on the `dev -> qa` PR | Required check on the `qa -> prod` PR |
+| --- | --- | --- | --- |
+| 1 | Unit tests | `Unit Tests` | `Unit Tests Gate` |
+| 2 | Functional tests | `Functional Tests` | `Functional Tests Gate` |
+| 3 | Load tests | `Load Tests` | `Load Tests Gate` |
+| 4 | E2E tests | `End-to-End Tests` | `E2E Tests Gate` |
+
+The tests run once, on the `dev -> qa` PR, against the exact candidate (ADR 0007
+decision 13). Deploy QA verifies that evidence and adds live acceptance. The
+`qa -> prod` gates and Deploy Production verify the sealed evidence again.
+
+Branch protection for `qa` and for `prod`:
+
+- Require a pull request before merging, with 1 approval. Dismiss stale
+  approvals when new commits are pushed.
+- Require status checks to pass. Require branches to be up to date before
+  merging. Do not allow bypass, including for administrators.
+- Required checks on `qa`: `Validate Branch Policy`, `Secret scan`,
+  `Repository validation status`, `Unit Tests`, `Functional Tests`,
+  `Load Tests`, `End-to-End Tests`.
+- Required checks on `prod`: `Validate Branch Policy`, `Secret scan`,
+  `Repository validation status`, `Resolve approved QA evidence`,
+  `Unit Tests Gate`, `Functional Tests Gate`, `Load Tests Gate`,
+  `E2E Tests Gate`.
 
 Rules:
 
@@ -110,8 +128,8 @@ Rules:
   readiness.** Skipped jobs and "not applicable" notices are not passes.
   `deploy-prod.yml` validates all four gates and confirms the matching QA run
   succeeded for the exact approved source commit before copying any artifacts.
-- Add the three listed `Deploy QA` job names as **required status checks on
-  `prod`** (branch protection / ruleset, step 1 above). Promotion also fails
+- Add the check names above as **required status checks** on `qa` and
+  `prod` (branch protection / ruleset, step 1 above). Promotion also fails
   closed in workflow code if the validated QA release/run is missing or fails
   commit binding, so branch protection is an additional control rather than
   the sole quality gate.

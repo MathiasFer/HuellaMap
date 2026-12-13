@@ -1,26 +1,19 @@
 package org.huellamap.reports.config;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
-import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 
 @Configuration
+@EnableConfigurationProperties(ImageAnalysisPolicy.class)
 public class GroqConfig {
-    @Bean
-    RestClient groqRestClient(@Value("${huellamap.ai.groq.api-key:}") String apiKey) {
-        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(Duration.ofSeconds(5));
-        requestFactory.setReadTimeout(Duration.ofSeconds(30));
-        RestClient.Builder builder = RestClient.builder()
-                .baseUrl("https://api.groq.com/openai/v1")
-                .requestFactory(requestFactory);
-        if (apiKey != null && !apiKey.isBlank()) {
-            builder.defaultHeader("Authorization", "Bearer " + apiKey);
-        }
-        return builder.build();
+    @Bean(destroyMethod = "shutdownNow")
+    HttpClient groqHttpClient(@Value("${huellamap.ai.groq.connect-timeout}") Duration connectTimeout) {
+        return HttpClient.newBuilder().connectTimeout(connectTimeout)
+                .followRedirects(HttpClient.Redirect.NEVER).build();
     }
 }

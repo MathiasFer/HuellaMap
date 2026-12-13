@@ -1,0 +1,91 @@
+# Local defaults. Every environment-specific value comes from an environment variable; QA and
+# PROD would inject them from the ECS task definition (secrets from SSM SecureString parameters).
+spring:
+  application:
+    name: analytics-service
+  datasource:
+    url: ${ANALYTICS_DB_URL:jdbc:postgresql://localhost:5436/analytics}
+    username: ${ANALYTICS_DB_USER:analytics}
+    password: ${ANALYTICS_DB_PASSWORD:analytics-local-only}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      connection-timeout: 5000
+      data-source-properties:
+        # PostgreSQL otherwise adds "Detail: Failing row contains (...)" with row values to
+        # exception messages, which reach the logs.
+        logServerErrorDetail: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      enable-auto-commit: false
+      # A new consumer group starts from the oldest retained event, never from "now".
+      auto-offset-reset: earliest
+      max-poll-records: 100
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        max.poll.interval.ms: 600000
+    listener:
+      missing-topics-fatal: false
+
+server:
+  port: ${PORT:8080}
+  forward-headers-strategy: framework
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+        liveness:
+          include: livenessState
+        consumer:
+          include: analyticsConsumer
+          show-details: always
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    enabled: ${ANALYTICS_SWAGGER_UI_ENABLED:true}
+  paths-to-match: /api/**
+
+huellamap:
+  analytics:
+    events:
+      topic: ${REPORTS_KAFKA_TOPIC:reports.events}
+      group-id: ${ANALYTICS_CONSUMER_GROUP:analytics-service}
+    consumer:
+      # Off by default: the real Reports outbox is paused. Enable only with an approved contract.
+      enabled: ${ANALYTICS_CONSUMER_ENABLED:false}
+      concurrency: ${ANALYTICS_CONSUMER_CONCURRENCY:1}
+    indicators:
+      time-zone: ${ANALYTICS_TIME_ZONE:America/Guayaquil}
+      minimum-resolution-sample: ${ANALYTICS_MINIMUM_RESOLUTION_SAMPLE:5}
+    privacy:
+      # k: no figure about fewer reports is published, for any role (docs/analytics-service.md).
+      minimum-group-size: ${ANALYTICS_MINIMUM_GROUP_SIZE:5}
+    security:
+      issuer: ${OIDC_ISSUER_URI:http://localhost:8180/auth/realms/huellamap}
+      jwks-uri: ${OIDC_JWKS_URI:}
+      audiences: ${OIDC_AUDIENCES:analytics-service,reports-service}
+
+logging:
+  level:
+    root: INFO
+    org.huellamap.analytics: INFO

@@ -111,3 +111,23 @@ python3 "$ROOT_DIR/tests/identity/test_oidc_integration.py" \
 python3 "$ROOT_DIR/tests/identity/test_oidc_integration.py" \
     --mode login --state-file "$FRESH_STATE_FILE"
 test ! -e "$FRESH_STATE_FILE"
+
+# Only the disposable realm in this integration project receives short lifetimes.
+update_test_realm() {
+    "${COMPOSE[@]}" exec -T identity-service sh -ec '
+        cfg=$(mktemp)
+        trap '\''rm -f "$cfg"'\'' EXIT
+        k=/opt/keycloak/bin/kcadm.sh
+        "$k" config credentials --config "$cfg" --server http://127.0.0.1:8080/auth --realm master \
+            --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null 2>&1
+        "$k" update realms/huellamap --config "$cfg" -s accessTokenLifespan=4 \
+            -s "ssoSessionIdleTimeout=$1" -s "ssoSessionMaxLifespan=$2" >/dev/null
+    ' -- "$1" "$2"
+}
+
+update_test_realm 60 15
+python3 "$ROOT_DIR/tests/identity/test_oidc_integration.py" \
+    --mode short-session --state-file "$FRESH_STATE_FILE"
+update_test_realm 5 120
+python3 "$ROOT_DIR/tests/identity/test_oidc_integration.py" \
+    --mode idle-session --state-file "$FRESH_STATE_FILE"

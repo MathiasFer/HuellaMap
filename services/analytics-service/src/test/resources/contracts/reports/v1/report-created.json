@@ -1,0 +1,13 @@
+{
+  "eventId": "5e0c6941-1a0d-4c7e-8940-f90a1b2c3d01",
+  "aggregateId": "3c9e1f20-7a4b-4c1d-8e2f-5a6b7c8d9e01",
+  "eventType": "ReportCreated",
+  "occurredAt": "2026-12-01T10:00:05Z",
+  "payload": {
+    "reportId": "3c9e1f20-7a4b-4c1d-8e2f-5a6b7c8d9e01",
+    "publisherId": "0d4b7a8e-1111-4222-8333-944455566601",
+    "type": "LOST",
+    "species": "DOG",
+    "createdAt": "2026-12-01T10:00:00Z"
+  }
+}

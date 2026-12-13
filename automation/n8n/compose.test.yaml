@@ -1,0 +1,24 @@
+# Isolated n8n stack for automated local tests (test-workflow.mjs and the Reports opt-in E2E test).
+# Same service definitions as the local stack, a separate project name and volumes, and a
+# configurable loopback port so it never collides with a running development stack.
+name: huellamap-n8n-test
+
+services:
+  n8n-db:
+    extends:
+      file: ../../services/reports-service/compose.yaml
+      service: n8n-db
+
+  n8n:
+    extends:
+      file: ../../services/reports-service/compose.yaml
+      service: n8n
+    ports: !override
+      - "127.0.0.1:${N8N_TEST_PORT:-5690}:5678"
+    environment:
+      N8N_EDITOR_BASE_URL: http://127.0.0.1:${N8N_TEST_PORT:-5690}/
+      WEBHOOK_URL: http://127.0.0.1:${N8N_TEST_PORT:-5690}/
+
+volumes:
+  n8n-data:
+  n8n-db-data:

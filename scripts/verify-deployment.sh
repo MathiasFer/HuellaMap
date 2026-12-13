@@ -182,6 +182,23 @@ failed=0
 
 for i in "${!services[@]}"; do
   service="${services[$i]}"
+  if [[ "$environment" == "qa" ]]; then
+    target="$(qa_compute_target "$service")" || exit 1
+    if [[ "$target" == "ecs" ]]; then
+      case "$service" in
+        identity-service) path=/auth/realms/huellamap/.well-known/openid-configuration ;;
+        reports-service) path=/api/reports ;;
+        *) exit 1 ;;
+      esac
+      if curl -fsS --max-time 8 -o /dev/null "https://qa.huellamap.dynv6.net$path"; then
+        echo "VERIFY PASS service=$service compute=ecs canonical-route"
+      else
+        echo "VERIFY FAIL service=$service compute=ecs canonical-route"
+        failed=1
+      fi
+      continue
+    fi
+  fi
   url="http://127.0.0.1:${svc_loop[$i]}${svc_health[$i]}"
   status="missing"
   code="000"

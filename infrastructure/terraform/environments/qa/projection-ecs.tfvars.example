@@ -1,0 +1,32 @@
+# Illustrative QA overlay. Replace all placeholder values and review the baseline first.
+# Provision the Analytics ECR repository separately before referencing its digest.
+ecr_repositories = {
+  identity-service  = {}
+  reports-service   = {}
+  search-service    = {}
+  analytics-service = {}
+}
+
+projection_ecs = {
+  search = {
+    image_digest         = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    execution_role_arn   = "arn:aws:iam::123456789012:role/approved-ecs-execution-role"
+    database_user        = "search"
+    database_secret_arn  = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/search/db-password"
+    kafka_bootstrap      = "kafka.qa.example.test:9092"
+    cors_origins         = ["https://frontend.qa.example.test"]
+    elasticsearch_url    = "https://elasticsearch.qa.example.test:9200"
+    elasticsearch_user   = "search"
+    elasticsearch_secret = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/search/elasticsearch-password"
+    expose               = false
+  }
+  analytics = {
+    image_digest        = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    execution_role_arn  = "arn:aws:iam::123456789012:role/approved-ecs-execution-role"
+    database_user       = "analytics"
+    database_secret_arn = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/analytics/db-password"
+    kafka_bootstrap     = "kafka.qa.example.test:9092"
+    cors_origins        = ["https://frontend.qa.example.test"]
+    expose              = false
+  }
+}

@@ -47,7 +47,7 @@ module "compute" {
   public_subnet_ids = module.networking.public_subnet_ids
 
   app_security_group_id = module.security.app_security_group_id
-  target_group_arns     = [module.load_balancer.target_group_arn]
+  target_group_arns     = concat([module.load_balancer.target_group_arn], module.reports_http_api[*].target_group_arn)
 
   instance_type               = var.compute_instance_type
   ami_id                      = var.compute_ami_id

@@ -1,0 +1,9 @@
+.env
+.git
+.idea
+.vscode
+target
+*.log
+README.md
+compose.yaml
+scripts

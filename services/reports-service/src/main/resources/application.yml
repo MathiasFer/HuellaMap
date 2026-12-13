@@ -58,17 +58,42 @@ huellamap:
     issuer: ${OIDC_ISSUER_URI:http://localhost:8180/auth/realms/huellamap}
     jwks-uri: ${OIDC_JWKS_URI:}
     audience: ${OIDC_AUDIENCE:reports-service}
+  reports:
+    default-expiration-days: ${REPORT_DEFAULT_EXPIRATION_DAYS:30}
+  geocoding:
+    enabled: ${GEOCODING_ENABLED:true}
+    base-url: ${GEOCODING_BASE_URL:https://photon.komoot.io}
+    api-key: ${GEOCODING_API_KEY:}
+    timeout-ms: ${GEOCODING_TIMEOUT_MS:4000}
+    cache-ttl-seconds: ${GEOCODING_CACHE_TTL_SECONDS:300}
+    max-results: ${GEOCODING_MAX_RESULTS:5}
+    user-agent: ${GEOCODING_USER_AGENT:HuellaMap/1.0 (+https://huellamap.local)}
   storage:
+    provider: ${REPORTS_STORAGE_PROVIDER:direct}
     bucket: ${REPORTS_S3_BUCKET:huellamap-reports-local}
     region: ${AWS_REGION:us-east-1}
     endpoint: ${S3_ENDPOINT:}
+    signing-endpoint: ${S3_SIGNING_ENDPOINT:}
   ai:
     groq:
       enabled: ${GROQ_ENABLED:false}
       api-key: ${GROQ_API_KEY:}
       model: ${GROQ_MODEL:qwen/qwen3.8-27b}
       max-requests-per-hour: ${GROQ_MAX_REQUESTS_PER_HOUR:10}
+      connect-timeout: ${GROQ_CONNECT_TIMEOUT:3s}
+      resilience:
+        window-size: ${GROQ_WINDOW_SIZE:10}
+        minimum-calls: ${GROQ_MINIMUM_CALLS:5}
+        failure-threshold: ${GROQ_FAILURE_THRESHOLD:50}
+        open-duration: ${GROQ_OPEN_DURATION:30s}
+        half-open-calls: ${GROQ_HALF_OPEN_CALLS:2}
+        attempt-timeout: ${GROQ_ATTEMPT_TIMEOUT:8s}
+        total-timeout: ${GROQ_TOTAL_TIMEOUT:20s}
+        max-attempts: ${GROQ_MAX_ATTEMPTS:2}
+        retry-delay: ${GROQ_RETRY_DELAY:250ms}
+        concurrency: ${GROQ_CONCURRENCY:2}
   events:
+    backfill-enabled: ${REPORTS_BACKFILL_ENABLED:false}
     topic: ${REPORTS_KAFKA_TOPIC:reports.events}
     retention-ms: ${REPORTS_KAFKA_RETENTION_MS:604800000}
     retention-bytes: ${REPORTS_KAFKA_RETENTION_BYTES:1073741824}
@@ -78,6 +103,12 @@ huellamap:
     n8n-enabled: ${N8N_ENABLED:false}
     n8n-webhook-url: ${N8N_WEBHOOK_URL:}
     n8n-webhook-secret: ${N8N_WEBHOOK_SECRET:}
+    n8n-allow-insecure-internal: ${N8N_ALLOW_INSECURE_INTERNAL:false}
+    max-attempts: ${N8N_MAX_ATTEMPTS:5}
+    failed-event-retry-ms: ${N8N_FAILED_EVENT_RETRY_MS:60000}
+    failed-event-max-backoff-ms: ${N8N_FAILED_EVENT_MAX_BACKOFF_MS:900000}
+    recovery-delay-ms: ${N8N_RECOVERY_DELAY_MS:30000}
+    recovery-batch-size: ${N8N_RECOVERY_BATCH_SIZE:20}
 
 logging:
   level:

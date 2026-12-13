@@ -39,6 +39,9 @@ param(
     [ValidateSet("fmt", "init", "validate", "plan", "apply", "output", "destroy")]
     [string]$Action,
 
+    [switch]$RequireNoDrift,
+
+
     [switch]$Json,
 
     [switch]$ConfirmDestroy,
@@ -288,9 +291,18 @@ try {
         }
 
         "plan" {
-            terraform plan "-var-file=$VarFile" "-out=$PlanFile"
-            Assert-LastExit "terraform plan"
-
+            if ($RequireNoDrift) {
+                terraform plan -input=false "-var-file=$VarFile" "-out=$PlanFile" | Out-Null
+                Assert-LastExit "terraform plan"
+                $planJson = terraform show -json $PlanFile
+                Assert-LastExit "terraform show"
+                $planJson | python3 (Join-Path $PSScriptRoot "../../scripts/check-terraform-plan.py")
+                Assert-LastExit "whole-stack drift check"
+            }
+            else {
+                terraform plan "-var-file=$VarFile" "-out=$PlanFile"
+                Assert-LastExit "terraform plan"
+            }
             Write-Host "Plan stored in $PlanFile"
         }
 

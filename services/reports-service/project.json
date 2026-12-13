@@ -1,0 +1,82 @@
+{
+  "name": "reports-service",
+  "projectType": "application",
+  "sourceRoot": "services/reports-service/src",
+  "implicitDependencies": [
+    "identity-service"
+  ],
+  "namedInputs": {
+    "default": [
+      "{projectRoot}/**/*",
+      "!{projectRoot}/.env*",
+      "!{projectRoot}/target/**/*",
+      "{workspaceRoot}/contracts/**/*"
+    ]
+  },
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node scripts/local-task.mjs reports-build"
+      },
+      "inputs": [
+        "default",
+        "{workspaceRoot}/scripts/local-task.mjs"
+      ]
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node scripts/local-task.mjs reports-test"
+      },
+      "inputs": [
+        "default",
+        "{workspaceRoot}/scripts/local-task.mjs"
+      ]
+    },
+    "test-e2e": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node scripts/local-task.mjs reports-e2e"
+      },
+      "inputs": [
+        "default",
+        "localStack",
+        "{workspaceRoot}/tests/e2e/**/*",
+        "{workspaceRoot}/tests/identity/test_oidc_integration.py"
+      ]
+    },
+    "serve": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose up -d --build reports-service"
+      },
+      "inputs": [
+        "default",
+        "localStack"
+      ]
+    },
+    "container-rebuild": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose up -d --no-deps --build reports-service"
+      },
+      "inputs": [
+        "default",
+        "localStack"
+      ]
+    },
+    "container-logs": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose logs -f reports-service"
+      }
+    }
+  }
+}

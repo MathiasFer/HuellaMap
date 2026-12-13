@@ -17,6 +17,11 @@ class RealmConfigurationTests(unittest.TestCase):
         cls.clients = {client["clientId"]: client for client in cls.realm["clients"]}
         cls.scopes = {scope["name"]: scope for scope in cls.realm["clientScopes"]}
 
+    def test_login_pages_use_spanish_by_default(self):
+        self.assertTrue(self.realm["internationalizationEnabled"])
+        self.assertEqual(self.realm["supportedLocales"], ["es"])
+        self.assertEqual(self.realm["defaultLocale"], "es")
+
     def test_self_registration_and_default_user_role(self):
         self.assertEqual(self.realm["realm"], "huellamap")
         self.assertTrue(self.realm["enabled"])
@@ -24,7 +29,16 @@ class RealmConfigurationTests(unittest.TestCase):
         self.assertEqual(self.realm["defaultRole"]["name"], "USER")
         role_names = {role["name"] for role in self.realm["roles"]["realm"]}
         self.assertTrue({"USER", "ADMIN", "ORGANIZATION"}.issubset(role_names))
+        self.assertNotEqual(self.realm["defaultRole"]["name"], "ADMIN")
+        self.assertNotEqual(self.realm["defaultRole"]["name"], "ORGANIZATION")
         self.assertNotIn("users", self.realm)
+
+    def test_token_and_session_policy(self):
+        self.assertEqual(self.realm["accessTokenLifespan"], 300)
+        self.assertEqual(self.realm["ssoSessionIdleTimeout"], 1800)
+        self.assertEqual(self.realm["ssoSessionMaxLifespan"], 86400)
+        self.assertTrue(self.realm["revokeRefreshToken"])
+        self.assertEqual(self.realm["refreshTokenMaxReuse"], 0)
 
     def test_public_native_clients_require_authorization_code_and_pkce(self):
         expected = {
@@ -65,6 +79,12 @@ class RealmConfigurationTests(unittest.TestCase):
                 self.assertNotIn("secret", client)
                 self.assertNotIn("clientSecret", client)
                 self.assertIn("reports-service-audience", client["defaultClientScopes"])
+                self.assertEqual(set(client["optionalClientScopes"]),
+                                 {"search-service-audience", "analytics-service-audience"})
+                self.assertNotIn("search-service-audience", client["defaultClientScopes"])
+                self.assertNotIn("analytics-service-audience", client["defaultClientScopes"])
+                self.assertNotIn("offline_access", client["defaultClientScopes"])
+                self.assertNotIn("offline_access", client["optionalClientScopes"])
                 self.assertFalse(any("*" in uri for uri in client["redirectUris"]))
                 if client_id == "huellamap-web":
                     self.assertEqual(client["redirectUris"], uris["redirects"])
@@ -72,6 +92,15 @@ class RealmConfigurationTests(unittest.TestCase):
                 else:
                     self.assertEqual(client["redirectUris"], [uris["callback"]])
                     self.assertFalse(client["webOrigins"])
+
+    def test_projection_audiences_are_access_token_only(self):
+        for service in ("search-service", "analytics-service"):
+            with self.subTest(service=service):
+                mapper, = self.scopes[f"{service}-audience"]["protocolMappers"]
+                self.assertEqual(mapper["protocolMapper"], "oidc-audience-mapper")
+                self.assertEqual(mapper["config"]["included.custom.audience"], service)
+                self.assertEqual(mapper["config"]["access.token.claim"], "true")
+                self.assertEqual(mapper["config"]["id.token.claim"], "false")
 
     def test_reports_audience_is_added_only_to_access_tokens(self):
         scope = self.scopes["reports-service-audience"]

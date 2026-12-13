@@ -45,6 +45,7 @@ target/
 # Node.js / Frontend
 # =========================
 node_modules/
+/.nx/
 dist/
 build/
 coverage/
@@ -63,6 +64,8 @@ local.properties
 # =========================
 release/
 out/
+# Build output only: Java hexagonal packages named `out` (adapter/out, port/out) are sources.
+!/services/*/src/**/out/
 
 # =========================
 # IDE
@@ -84,3 +87,7 @@ Thumbs.db
 *.log
 *.tmp
 *.bak
+artifacts/
+
+# Python test cache
+__pycache__/

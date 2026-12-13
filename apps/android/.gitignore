@@ -1,0 +1,4 @@
+# Web bundle copied in by build:web / cap sync
+www/
+# The Gradle wrapper jar is source (checksum pinned in gradle-wrapper.properties)
+!android/gradle/wrapper/gradle-wrapper.jar

@@ -1,0 +1,66 @@
+{
+  "name": "frontend",
+  "projectType": "application",
+  "sourceRoot": "frontend/src",
+  "implicitDependencies": [
+    "reports-service",
+    "identity-service"
+  ],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "npm --prefix frontend run build"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "npm --prefix frontend test"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "command": "npm --prefix frontend run lint"
+      },
+      "inputs": [
+        "default",
+        {
+          "runtime": "node --version"
+        },
+        {
+          "runtime": "npm --version"
+        }
+      ]
+    },
+    "serve": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose up -d --build frontend"
+      },
+      "inputs": [
+        "default",
+        "localStack"
+      ]
+    },
+    "container-restart": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose restart frontend"
+      }
+    },
+    "container-logs": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose logs -f frontend"
+      }
+    }
+  }
+}

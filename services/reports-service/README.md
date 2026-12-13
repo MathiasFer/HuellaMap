@@ -36,12 +36,33 @@ Keycloak realm role claim, never from request data.
 | `POST /api/reports/{id}/close` | Owner or `ADMIN` | Closes as reunited, adopted, or expired; only `ADMIN` can remove a report. |
 | `GET /api/reports/{id}/images/{imageId}` | Owner or `ADMIN` | Streams the private image with `nosniff` and `no-store` headers. |
 | `POST /api/reports/analyze-image` | Authenticated | Returns non-binding image suggestions; user confirmation is required to publish them. |
+| `GET /api/geocoding/search?q=...&limit=...` | Public | Returns address suggestions from the configured geocoding provider biased toward Ecuador. |
+| `GET /api/geocoding/reverse?latitude=...&longitude=...` | Public | Returns the nearest address for a point, or `404` when none is available. |
 
 Supported controlled values are `type`: `LOST`, `SIGHTED`, `FOUND`, `ADOPTION`; `species`: `DOG`,
 `CAT`, `OTHER`; `sex`: `MALE`, `FEMALE`, `UNKNOWN`; and close reason: `REUNITED`, `ADOPTED`,
-`EXPIRED`, `REMOVED`. Reports require size, age range, colors, factual description, coordinates,
-accuracy, and future expiration. Contact information, ownership, status, organization, image
-object keys, and privileged roles cannot be assigned by clients.
+`EXPIRED`, `REMOVED`. Reports require size, age range, colors, and a factual description.
+Coordinates and accuracy are optional. `validUntil` is optional on creation and defaults to
+`REPORT_DEFAULT_EXPIRATION_DAYS` (30 days); an explicit value must be in the future. Contact
+information, ownership, status, organization, image object keys, and privileged roles cannot be
+assigned by clients.
+
+## Location and address search
+
+Reports accept manual localities without coordinates. When coordinates are supplied, the service
+rounds them to roughly 100 m and never stores an accuracy below 50 m, protecting the public
+location. Updates can set `clearCoordinates=true` to remove a previous point when the owner edits
+the address without selecting a new location; combining it with new coordinates is rejected.
+
+Address autocomplete and map reverse geocoding are proxied through this service so provider
+credentials and CORS requirements stay server-side. The default provider is Photon
+(`https://photon.komoot.io`). The public Komoot demo endpoint is best-effort: it has no availability
+guarantee and may throttle or ban extensive use. For QA or production traffic, point
+`GEOCODING_BASE_URL` at a self-hosted or contracted Photon-compatible service and set
+`GEOCODING_API_KEY` when the provider requires it. Configure `GEOCODING_ENABLED`,
+`GEOCODING_BASE_URL`, `GEOCODING_API_KEY`, `GEOCODING_TIMEOUT_MS`,
+`GEOCODING_CACHE_TTL_SECONDS`, `GEOCODING_MAX_RESULTS`, `GEOCODING_USER_AGENT`, and
+`REPORT_DEFAULT_EXPIRATION_DAYS` as needed.
 
 ## Authentication
 
@@ -59,35 +80,128 @@ application instance.
 
 ## Images and optional Groq vision
 
-Uploads accept JPEG, PNG, or WebP only; the maximum is 5 MiB and 20 megapixels. The service
-validates file signatures and dimensions, removes JPEG EXIF/XMP/comment segments, PNG EXIF/text
-metadata, and WebP EXIF/XMP chunks, and only then stores or sends image bytes to Groq. `POST
-/api/reports/analyze-image` returns suggestions only, always marks them for human review, and is
-limited per authenticated subject using PostgreSQL (default 10 requests/hour). Image analysis is
-off unless `GROQ_ENABLED=true` and `GROQ_API_KEY` is configured. The model defaults to
-`qwen/qwen3.8-27b`; verify the model is enabled for the selected Groq account before enabling it.
-Manual report creation never depends on Groq.
+The report upload still accepts JPEG, PNG, and WebP up to 5 MiB and 20 megapixels. An explicit
+action in the Spanish report form starts optional analysis. This is independent of consent to
+publish the photograph. Manual report creation and readiness do not depend on Groq.
+
+POST /api/reports/analyze-image requires a Reports access token. Reports validates the multipart
+file and removes metadata before the analysis path checks decoded dimensions (up to 8192 per
+side). The analysis copy is converted to metadata-free JPEG, at most 1024 pixels per side.
+Groq receives only the in-memory image copy, with no S3 URLs, report metadata, or user identity.
+
+The existing default model is qwen/qwen3.8-27b. Its Groq Chat Completions request uses strict JSON
+Schema and disables reasoning. Other configured models use JSON Object mode and must support
+image inputs and JSON mode. The adapter validates the result regardless of mode. Suggestions
+are requested in Spanish, with existing enum identifiers, bounded values, and human review
+required. Unknown descriptions and size can be null, age is left for manual entry, and sex
+remains UNKNOWN. Breed is optional and is suggested only when supported by visible characteristics.
+A clear mixed-breed suggestion can be Mestizo; Sin identificar and inapplicable results become null.
+The user must choose to apply a breed suggestion. A no-animal result carries no suggestions.
+Flyway V5 adds a nullable breed column. Existing reports keep their current data. To clear a
+previously recorded breed, send an empty breed string in PATCH; omitting it preserves the value.
+ Review the [Groq vision guide](https://console.groq.com/docs/vision) and [structured output guide](https://console.groq.com/docs/structured-outputs).
+
+### Local configuration
+
+Set LOCAL_GROQ_ENABLED=true and LOCAL_GROQ_API_KEY in the ignored root .env for root Compose.
+LOCAL_GROQ_MODEL is optional. The standalone Reports Compose uses GROQ_ENABLED, GROQ_API_KEY,
+and GROQ_MODEL. Recreate the Reports container after local configuration changes.
+
+```powershell
+docker compose up -d --no-deps --build reports-service
+```
+
+Keep API keys server-side. For QA keep the existing Reports SecureString bundle and its existing
+GROQ_ENABLED, GROQ_API_KEY, GROQ_MODEL, and GROQ_MAX_REQUESTS_PER_HOUR names. Deployment does not
+require secret rotation. Confirm the model and schema support in that account with one
+controlled inference after deploying. Do not include credentials, photo data, or provider
+response bodies in logs.
+
+### Resilience and telemetry
+
+| Environment variable | Default | Behavior |
+|---|---|---|
+| GROQ_MAX_REQUESTS_PER_HOUR | 10 | PostgreSQL limit per authenticated subject |
+| GROQ_CONNECT_TIMEOUT | 3s | Transport connection timeout |
+| GROQ_ATTEMPT_TIMEOUT | 8s | Timeout including reading the response body, then cancel the exchange |
+| GROQ_TOTAL_TIMEOUT | 20s | Deadline shared by preparation, attempts and retry delay |
+| GROQ_MAX_ATTEMPTS | 2 | At most one additional attempt |
+| GROQ_RETRY_DELAY | 250ms | Delay for eligible transient errors without provider guidance |
+| GROQ_CONCURRENCY | 2 | Zero-queue semaphore per instance |
+| GROQ_WINDOW_SIZE | 10 | Request-attempt window |
+| GROQ_MINIMUM_CALLS | 5 | Minimum recorded attempts before opening |
+| GROQ_FAILURE_THRESHOLD | 50 | Percent failed |
+| GROQ_OPEN_DURATION | 30s | Wait before the next request can probe |
+| GROQ_HALF_OPEN_CALLS | 2 | Maximum probes before the next state decision |
+
+Transport failures, timeouts, and selected HTTP 5xx statuses may be retried within the remaining
+budget. HTTP 429 may be retried only with valid Retry-After guidance that fits the deadline.
+Invalid credentials, invalid output and other non-transient rejections are not retried. Local
+validation, local limits and bulkhead refusals do not affect circuit health. An unavailable
+provider returns a safe 503 so the user can continue manually.
+
+Micrometer instruments are under reports.image.analysis: requests by outcome, provider.latency
+by outcome, circuit.state, circuit.transitions, retries, rate.rejected, and fallback by reason
+(including timeout and bulkhead). The existing Actuator health and readiness exposure is
+unchanged. Collect these measurements internally through the configured registry; for local
+inspection the standard Actuator metrics endpoint can be opted in behind existing authentication.
+
+### Validation
+
+Run Reports tests with Maven Wrapper or Nx. The provider suite uses loopback HTTP and a
+simulated connection timeout, while the resilience burst holds two mock calls and submits 100
+additional callers. The browser regression requires the default root stack with image analysis
+disabled and the Playwright setup in docs/reports-photo-validation.md.
+
+```powershell
+npx.cmd nx run reports-service:test --skip-nx-cache
+npx.cmd nx run-many -p frontend -t test lint build --skip-nx-cache
+py tests/e2e/test_optional_image_analysis_browser.py
+```
 
 ## Kafka and n8n
 
 `ReportCreated`, `ReportUpdated`, and `ReportClosed` events are written to `outbox_event` in the
 same transaction as the report mutation. The publisher claims events with a database lease and
-retries failures without blocking the user request. The event publisher and n8n consumer are disabled by default (`N8N_ENABLED=false`), so new events
-remain durable and unpublished in PostgreSQL's outbox instead of accumulating against Kafka's
-finite retention. When deliberately enabled, the publisher drains the outbox and the consumer
-retries delivery until the internal HTTPS webhook succeeds, then records the event ID. Existing
-Kafka records are not marked in `processed_event` until n8n handles them. The webhook receives the
-event ID in `Idempotency-Key` and the shared secret in
-`X-HuellaMap-Webhook-Secret`; neither is logged. The n8n installation must store/deduplicate that
-idempotency key before adding any non-idempotent downstream effects.
+retries failures without blocking the user request. The event publisher and n8n consumer are
+disabled by default (`N8N_ENABLED=false`), so new events remain durable and unpublished in
+PostgreSQL's outbox instead of accumulating against Kafka's finite retention. When deliberately
+enabled, the publisher drains the outbox and the consumer forwards a sanitized envelope to the
+internal webhook.
 
-[`n8n/huellamap-report-webhook.json`](./n8n/huellamap-report-webhook.json) is a versioned,
-inactive workflow with a Header Auth webhook and a 202 acknowledgement. Before activation, import
-it in the private n8n instance, create an n8n Header Auth credential with the exact header name,
-bind it to the webhook node, and provide the matching secret from
-The n8n editor and webhook must be private; any non-loopback `N8N_WEBHOOK_URL` must use HTTPS.
-QA and Production deployment remain deferred; no n8n SSM secret bundle or security-group rule is
-created by the Reports provisioning script.
+The consumer makes one inline webhook attempt per Kafka record, so n8n never blocks the partition.
+A failure is stored in PostgreSQL `failed_event` (full message, event ID, type, attempts, failure
+kind, last error) and `FailedEventRecovery` retries due rows in batches (HM-43):
+
+- UNAVAILABLE (n8n stopped, starting, unreachable, 404/409/502/503/504): capped exponential backoff,
+  never consumes attempts, never dead-letters.
+- TRANSIENT (500 `action_failed`, other 5xx, 408/425/429, unconfirmed 2xx): consumes one of
+  `N8N_MAX_ATTEMPTS` (5); delays double from `N8N_FAILED_EVENT_RETRY_MS`; the last failure sets
+  `dead_lettered_at`.
+- PERMANENT (other 4xx, unsupported schema version) and MALFORMED records: dead-lettered at once.
+
+Dead letters are re-scheduled by an operator (see the
+[n8n automation runbook](../../docs/n8n-automation-runbook.md)). If the database is unavailable
+after a successful webhook call, the Kafka offset is not committed and the broker redelivers the
+event. Delivery is at-least-once; n8n deduplicates the stable event ID durably, so a redelivery does
+not repeat the automation effect.
+
+The webhook receives the event ID in `Idempotency-Key` and an HS256 bearer token (5 minutes) signed
+with `N8N_WEBHOOK_SECRET` (at least 32 characters) that binds the event ID and the SHA-256 of the
+body. The raw secret is never sent and nothing is logged beyond the event ID and the failure kind.
+Only `reportId`, `schemaVersion`, `type`, `species`, `reason`, `status`, and `closureReason` are
+forwarded. Photographs, object keys, signed URLs, access tokens, descriptions, contact data, and
+precise private coordinates are never sent. A 2xx counts only when n8n confirms `accepted: true`
+for the same event ID.
+
+[`automation/n8n/huellamap-report-webhook.json`](../../automation/n8n/huellamap-report-webhook.json)
+  is the versioned, inactive workflow with a JWT-authenticated production webhook, PostgreSQL
+  deduplication, Spanish summaries, report-type branching and update/closure handling. The
+  reproducible import and activation script is
+[`automation/n8n/import-workflow.mjs`](../../automation/n8n/import-workflow.mjs). The n8n editor and
+webhook must be private; any non-loopback `N8N_WEBHOOK_URL` must use HTTPS except for the explicit
+local Compose internal-network opt-in. QA and Production deployment remain deferred; no n8n SSM
+secret bundle or security-group rule is created by the Reports provisioning script.
 
 ## Local environment
 

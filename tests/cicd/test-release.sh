@@ -291,6 +291,19 @@ else
   pass "conflicting content bindings for one commit fails closed"
 fi
 
+# --- Interrupted recovery ----------------------------------------------------
+if release_recovery_guard qa-old qa-new qa-old && release_recovery_guard qa-old qa-new qa-new; then
+  pass "recovery accepts the captured baseline or this candidate"
+else
+  fail "recovery accepts the captured baseline or this candidate"
+fi
+if release_recovery_guard qa-old qa-new qa-other >/dev/null 2>&1 ||
+   release_recovery_guard qa-old qa-new None >/dev/null 2>&1; then
+  fail "recovery refuses unrelated and missing active pointers"
+else
+  pass "recovery refuses unrelated and missing active pointers"
+fi
+
 # --- release_pointer_plan -----------------------------------------------------
 plan="$(release_pointer_plan "qa-new" "")"
 if [[ "$plan" == "active qa-new" ]]; then

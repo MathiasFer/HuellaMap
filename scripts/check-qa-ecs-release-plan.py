@@ -1,0 +1,180 @@
+"""Allow only exact QA image rollouts through the canonical Terraform stack."""
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+ACCOUNT = "485209667102"
+REGISTRY = f"{ACCOUNT}.dkr.ecr.us-east-1.amazonaws.com"
+BINDINGS = {
+    "identity-service": (
+        'aws_ecs_task_definition.qa_identity["live"]',
+        'aws_ecs_service.qa_identity["live"]', "identity",
+    ),
+    "reports-service": (
+        "module.reports_ecs_intermediary[0].aws_ecs_task_definition.this",
+        "module.reports_ecs_intermediary[0].aws_ecs_service.this", "reports",
+    ),
+}
+TASK_METADATA = {"arn", "arn_without_revision", "id", "revision", "tags_all"}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def images(manifest):
+    require(manifest.get("environment") == "qa", "Expected a QA manifest")
+    entries = manifest["services"]
+    require(isinstance(entries, list) and len(entries) == len(BINDINGS), "Expected both live QA services")
+    result = {}
+    for entry in entries:
+        service, digest = entry["name"], entry["digest"]
+        require(service in BINDINGS and service not in result, "Unexpected or duplicate QA service")
+        require(entry["repository"] == f"huellamap/{service}", "Unexpected ECR repository")
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "Invalid ECR image digest")
+        result[service] = f"{REGISTRY}/{entry['repository']}@{digest}"
+    return result
+
+
+def container_settings(entries):
+    provider_empty_lists = {"environment", "portMappings", "systemControls", "volumesFrom"}
+    return [{key: value for key, value in entry.items()
+             if key not in provider_empty_lists or value != []} for entry in entries]
+
+
+def validate(plan, manifest):
+    require(plan.get("complete") is True and not plan.get("errored"), "Incomplete Terraform plan")
+    expected = images(manifest)
+    managed = {row["address"]: row["change"] for row in plan["resource_changes"] if row["mode"] == "managed"}
+    allowed = set()
+    for service, (task, ecs, container) in BINDINGS.items():
+        require(task in managed and ecs in managed, f"Missing canonical resources for {service}")
+        change = managed[task]
+        after = change["after"]
+        containers = json.loads(after["container_definitions"])
+        before = json.loads(change["before"]["container_definitions"])
+        old = next((entry for entry in before if entry["name"] == container), None)
+        require(old is not None, f"Missing previous application container for {service}")
+        application = [entry for entry in containers if entry["name"] == container]
+        require(len(application) == 1 and application[0]["image"] == expected[service],
+                f"Canonical inputs do not match the manifest for {service}")
+        if old["image"] == expected[service]:
+            require(change["actions"] == ["no-op"] and managed[ecs]["actions"] == ["no-op"],
+                    f"Unexpected change to unaffected {service}")
+            continue
+        require(old["image"].startswith(f"{REGISTRY}/huellamap/{service}@sha256:"), "Invalid previous image")
+        old["image"] = expected[service]
+        require(container_settings(before) == container_settings(containers), f"Unexpected container configuration change for {service}")
+        require(change["actions"] == ["create", "delete"], f"Expected a new task revision for {service}")
+        check_fields(change, TASK_METADATA | {"container_definitions"}, task)
+        service_change = managed[ecs]
+        require(service_change["actions"] == ["update"], f"Expected ECS service update for {service}")
+        require(service_change.get("after_unknown", {}).get("task_definition") is True,
+                f"Expected references to the new revision for {service}")
+        check_fields(service_change, {"task_definition"}, ecs)
+        allowed.update({task, ecs})
+    allowed.update(kafka_tls_changes(managed, projection_images(manifest)))
+    for address, change in managed.items():
+        require(change["actions"] == ["no-op"] or address in allowed,
+                f"Unexpected planned resource action: {address}")
+    return sorted(allowed)
+
+
+KAFKA_TLS_PORT = 9094
+KAFKA_TLS_ENVIRONMENT = {"KAFKA_BOOTSTRAP_SERVERS": f"10.10.10.10:{KAFKA_TLS_PORT}",
+                         "SPRING_KAFKA_SECURITY_PROTOCOL": "SSL",
+                         "SPRING_KAFKA_SSL_TRUST_STORE_TYPE": "PEM", "SPRING_KAFKA_SSL_KEY_STORE_TYPE": "PEM"}
+RULE_FIELDS = {"arn", "id", "security_group_rule_id", "tags_all", "from_port", "to_port"}
+
+
+def kafka_tls_secrets(service):
+    prefix = f"arn:aws:ssm:us-east-1:{ACCOUNT}:parameter/huellamap/qa/kafka"
+    return {"SPRING_KAFKA_SSL_TRUST_STORE_CERTIFICATES": f"{prefix}/ca-pem",
+            "SPRING_KAFKA_SSL_KEY_STORE_CERTIFICATE_CHAIN": f"{prefix}/{service}/certificate-pem",
+            "SPRING_KAFKA_SSL_KEY_STORE_KEY": f"{prefix}/{service}/key-pem"}
+
+
+def projection_images(manifest):
+    """Projection images Deploy QA pushed after checking them against the tested candidate."""
+    result = {}
+    for entry in manifest.get("projections", []):
+        service = entry["name"]
+        require(service in ("search-service", "analytics-service") and entry["repository"] == f"huellamap/{service}",
+                "Unexpected projection image")
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", entry["digest"]), "Invalid ECR image digest")
+        result[service.removesuffix("-service")] = f"{REGISTRY}/{entry['repository']}@{entry['digest']}"
+    return result
+
+
+def kafka_tls_changes(managed, images=None):
+    """HM-38: approved projection changes are the move of a paused consumer to Kafka mutual TLS and
+    a new image only when it is the candidate-verified digest of this release."""
+    images = images or {}
+    allowed = set()
+    for service in ("search", "analytics"):
+        module = f'module.projection_ecs["{service}"].'
+        task, ecs = module + "aws_ecs_task_definition.this", module + "aws_ecs_service.this"
+        if task not in managed or managed[task]["actions"] == ["no-op"]:
+            continue
+        change = managed[task]
+        require(change["actions"] == ["create", "delete"], f"Expected a new task revision for {service}")
+        check_fields(change, TASK_METADATA | {"container_definitions"}, task)
+        before = json.loads(change["before"]["container_definitions"])
+        after = json.loads(change["after"]["container_definitions"])
+        require(len(before) == len(after) == 1, f"Unexpected containers for {service}")
+        old, new = before[0], after[0]
+        old_env = {item["name"]: item["value"] for item in old.pop("environment", [])}
+        new_env = {item["name"]: item["value"] for item in new.pop("environment", [])}
+        old_secrets = {item["name"]: item["valueFrom"] for item in old.pop("secrets", [])}
+        new_secrets = {item["name"]: item["valueFrom"] for item in new.pop("secrets", [])}
+        if new.get("image") != old.get("image"):
+            require(new.get("image") == images.get(service), f"{service} image is not this release's tested candidate")
+            old["image"] = new["image"]
+        require(old == new, f"Unexpected container configuration change for {service}")
+        require(new_env.get(f"{service.upper()}_CONSUMER_ENABLED") == "false", f"{service} consumer must stay paused")
+        require(new_env == {**old_env, **KAFKA_TLS_ENVIRONMENT}, f"Unexpected environment change for {service}")
+        require(new_secrets == {**old_secrets, **kafka_tls_secrets(service)}, f"Unexpected secret change for {service}")
+        service_change = managed[ecs]
+        require(service_change["actions"] == ["update"], f"Expected ECS service update for {service}")
+        check_fields(service_change, {"task_definition"}, ecs)
+        allowed.update({task, ecs})
+        for rule in ('aws_vpc_security_group_egress_rule.task_to_data["kafka"]',
+                     'aws_vpc_security_group_ingress_rule.data_from_task["kafka"]'):
+            address = module + rule
+            if address not in managed or managed[address]["actions"] == ["no-op"]:
+                continue
+            rule_change = managed[address]
+            require(sorted(rule_change["actions"]) in (["update"], ["create", "delete"]), f"Unexpected action on {address}")
+            require(rule_change["after"].get("from_port") == rule_change["after"].get("to_port") == KAFKA_TLS_PORT,
+                    f"Kafka rule must open only the TLS port: {address}")
+            check_fields(rule_change, RULE_FIELDS, address)
+            allowed.add(address)
+    return allowed
+
+
+def check_fields(change, allowed, address):
+    before, after = change["before"], change["after"]
+    unknown = change.get("after_unknown", {})
+    for key in set(before) | set(after) | set(unknown):
+        require(key in allowed or (before.get(key) == after.get(key) and not unknown.get(key)),
+                f"Unapproved field change in {address}: {key}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    args = parser.parse_args()
+    try:
+        plan = json.load(sys.stdin)
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        changes = validate(plan, manifest)
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        parser.exit(1, f"QA release plan rejected: {error}\n")
+    print("\n".join(changes) or "No ECS changes required.")
+
+
+if __name__ == "__main__":
+    main()

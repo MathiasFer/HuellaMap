@@ -11,6 +11,11 @@ on:
         description: AWS account id the environment credentials must resolve to
         required: true
         type: string
+      manifest_artifact:
+        description: Name of the release manifest artifact from this workflow run.
+        type: string
+        required: false
+        default: release-manifest
       public_url:
         description: Public base URL of the environment entry point, injected as HUELLAMAP_PUBLIC_URL. Empty until the environment domain exists.
         required: false
@@ -50,7 +55,7 @@ jobs:
       - name: Download release manifest
         uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
         with:
-          name: release-manifest
+          name: ${{ inputs.manifest_artifact }}
           path: dist
 
       - name: Discover healthy ASG instances

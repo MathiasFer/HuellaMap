@@ -1,0 +1,112 @@
+name: Validate deployed QA Reports V3
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-qa
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate the existing Reports artifact
+    if: github.ref == 'refs/heads/qa'
+    environment: qa
+    runs-on: ubuntu-24.04
+    env:
+      QA_URL: https://qa.huellamap.dynv6.net
+      REPORTS_DIGEST: sha256:fd6bdada2472b5aeae0089e7bce300070eb2d228487d46bc25a9baafcb4033d4
+      SOURCE_REVISION: df6182fed0f79a24bf3be5f9e51b4df7949d7b4f
+      STAGING_REVISION: 5508e8d0db44396e4c8e84edc63a7d0aef15a927
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # QA-only AWS Academy exception approved by the owner: sts:AssumeRole is unavailable, so the
+      # existing temporary QA credentials are used directly, only in the two verification steps and
+      # only through a strict read-command allowlist. This is NOT IAM-enforced read-only access.
+      # It must never be copied to PROD workflows.
+      - name: Install the QA read-command allowlist
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aws-allowlist"
+          install -m 0755 scripts/qa-aws-read-allowlist.sh "$RUNNER_TEMP/aws-allowlist/aws"
+          echo "QA_REAL_AWS=$(command -v aws)" >> "$GITHUB_ENV"
+      - name: Verify the current Reports digest and serving routes
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: PATH="$RUNNER_TEMP/aws-allowlist:$PATH" python3 scripts/verify-qa-reports-v3.py "$RUNNER_TEMP/reports-before.sha256"
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Stage the recorded V3 source without building a deployment artifact
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/reports-backport" "$STAGING_REVISION"
+          python3 "$RUNNER_TEMP/reports-backport/scripts/stage-reports-v3-broker.py" "$RUNNER_TEMP/reports-v3"
+      - name: Unit Tests
+        id: unit
+        run: |
+          cd "$RUNNER_TEMP/reports-v3/services/reports-service"
+          mvn -B '-Dtest=*Test,!*IntegrationTest,!S3ObjectStorageTest' test
+      - name: Functional Tests
+        id: functional
+        run: |
+          cd "$RUNNER_TEMP/reports-v3/services/reports-service"
+          mvn -B '-Dtest=ReportsServiceIntegrationTest,S3ObjectStorageTest' test
+      - name: Load Tests
+        id: load
+        run: |
+          docker run --rm -e BASE_URL="$QA_URL" -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
+            grafana/k6:0.54.0 run tests/load/reports-api.js
+      - name: End-to-End (E2E) Tests
+        id: e2e
+        env:
+          E2E_API_BASE_URL: ${{ env.QA_URL }}
+          IDENTITY_ISSUER: ${{ env.QA_URL }}/auth/realms/huellamap
+          IDENTITY_CLIENT_ID: huellamap-web
+          IDENTITY_REDIRECT_URI: http://localhost:5173/oidc/callback
+          IDENTITY_FORWARD_HEADERS: "false"
+          QA_E2E_USER_A_USERNAME: ${{ secrets.QA_E2E_USER_A_USERNAME }}
+          QA_E2E_USER_A_PASSWORD: ${{ secrets.QA_E2E_USER_A_PASSWORD }}
+          QA_E2E_USER_B_USERNAME: ${{ secrets.QA_E2E_USER_B_USERNAME }}
+          QA_E2E_USER_B_PASSWORD: ${{ secrets.QA_E2E_USER_B_PASSWORD }}
+        run: python3 tests/e2e/test_reports_api_e2e.py
+      - name: Bind successful checks to the unchanged serving deployment
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_DEFAULT_REGION: us-east-1
+          UNIT: ${{ steps.unit.outcome }}
+          FUNCTIONAL: ${{ steps.functional.outcome }}
+          LOAD: ${{ steps.load.outcome }}
+          E2E: ${{ steps.e2e.outcome }}
+        run: |
+          set -euo pipefail
+          for outcome in "$UNIT" "$FUNCTIONAL" "$LOAD" "$E2E"; do
+            [[ "$outcome" == success ]]
+          done
+          PATH="$RUNNER_TEMP/aws-allowlist:$PATH" python3 scripts/verify-qa-reports-v3.py "$RUNNER_TEMP/reports-after.sha256"
+          cmp "$RUNNER_TEMP/reports-before.sha256" "$RUNNER_TEMP/reports-after.sha256"
+          jq -n --arg source "$SOURCE_REVISION" --arg backport "$STAGING_REVISION" \
+            --arg digest "$REPORTS_DIGEST" --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
+            --arg attempt "$GITHUB_RUN_ATTEMPT" --arg runtime "$(cat "$RUNNER_TEMP/reports-after.sha256")" \
+            '{kind:"qa-reports-v3-validation", source_revision:$source, staging_revision:$backport,
+              digest:$digest, validation_commit:$commit, aws_access:"qa-academy-temporary-credentials-command-allowlist", run_id:$run, attempt:$attempt, serving_sha256:$runtime,
+              jobs:{unit:"success",functional:"success",load:"success",e2e:"success"}}' \
+            > "$RUNNER_TEMP/reports-validation.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-reports-v3-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reports-validation.json
+          if-no-files-found: error
+          retention-days: 90
