@@ -111,9 +111,9 @@ jobs:
           fi
           printf '%s  %s\n' "$MANIFEST_SHA" "$manifest" | sha256sum -c -
           manifest_validate "$manifest" qa >/dev/null
-          entries="$(jq -er '.services[] | [.repository, .digest] | @tsv' "$manifest")"
+          entries="$(jq -er '(.services + (.projections // []))[] | [.repository, .digest] | @tsv' "$manifest")"
           while IFS=$'\t' read -r repository digest; do
-            [[ "$repository" =~ ^huellamap/(identity-service|reports-service)$ ]]
+            [[ "$repository" =~ ^huellamap/(identity-service|reports-service|search-service|analytics-service)$ ]]
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
             resolved="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageDigest=$digest" --query 'imageDetails[0].imageDigest' --output text)"
             [[ "$resolved" == "$digest" ]]

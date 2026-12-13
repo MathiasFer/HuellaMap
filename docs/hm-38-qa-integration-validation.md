@@ -109,6 +109,12 @@ not served by the QA origin; `QA_PROPAGATION_TIMEOUT_SECONDS` (default 180).
 3. `qa-ecs-terraform-release` accepts the projection Kafka TLS change only with the image
    unchanged and the consumer paused (`scripts/check-qa-ecs-release-plan.py`). It still needs a
    successful release-mode `Deploy QA` run, so item 7 must be resolved first.
+   A changed Search or Analytics image follows the same tested image: the QA Candidate builds
+   it once and records its `image_id`. `Deploy QA` pushes that archive, checks that the ECR
+   config digest equals the `image_id`, and records the digest under `projections` in
+   `release.json`. The `image_digest` pinned in `environments/qa/env.tfvars` is then set to that
+   digest by a reviewed PR. The release plan accepts a projection image only when it equals that
+   manifest digest.
 4. After the apply, check that the Search and Analytics tasks connect to 9094 with their
    identities. Then, separately approved: route exposure (`expose = true`), consumer activation,
    and the outbox.
