@@ -169,6 +169,28 @@ def realm_roles(admin, user_id):
     return {role["name"] for role in admin.ok("GET", admin.realm(f"/users/{user_id}/role-mappings/realm/composite"))}
 
 
+# USER comes from the realm default role (defaultRole USER in the canonical realm), so every
+# account holds it. The ORGANIZATION account may hold only these effective realm roles.
+ORG_ALLOWED_REALM_ROLES = {"ORGANIZATION", "USER", f"default-roles-{REALM}"}
+
+
+def org_role_problems(realm_role_names):
+    problems = []
+    if "ORGANIZATION" not in realm_role_names:
+        problems.append("ORGANIZATION missing")
+    if "ADMIN" in realm_role_names:
+        problems.append("ADMIN present")
+    extra = sorted(set(realm_role_names) - ORG_ALLOWED_REALM_ROLES - {"ADMIN"})
+    if extra:
+        problems.append(f"unexpected realm roles {extra}")
+    return problems
+
+
+def client_role_problems(admin, user_id):
+    mappings = admin.ok("GET", admin.realm(f"/users/{user_id}/role-mappings")).get("clientMappings") or {}
+    return [f"client roles in {sorted(mappings)}"] if mappings else []
+
+
 def realm_requires_verified_email(admin):
     return bool(admin.ok("GET", admin.realm("")).get("verifyEmail"))
 
@@ -273,9 +295,12 @@ def validate_client(oidc, discovery, client_id, callback, username, password):
     id_aud = [id_aud] if isinstance(id_aud, str) else id_aud or []
     aud = access.get("aud")
     aud = sorted([aud] if isinstance(aud, str) else aud or [])
-    roles = sorted(set(access.get("realm_access", {}).get("roles", [])) & APP_ROLES)
+    token_roles = set(access.get("realm_access", {}).get("roles", []))
+    roles = sorted(token_roles & APP_ROLES)
     assert "analytics-service" not in id_aud, f"{client_id}: the ID token carries the analytics audience"
-    assert roles == ["ORGANIZATION"], f"{client_id}: application roles {roles}"
+    problems = org_role_problems(token_roles)
+    assert not problems, f"{client_id}: {', '.join(problems)}"
+    assert not access.get("resource_access", {}).get("realm-management"), f"{client_id}: realm-management roles"
     assert access.get("azp") == client_id and access.get("sub") == id_claims.get("sub"), f"{client_id}: azp/sub"
     oidc.CLIENT_ID = client_id
     oidc.logout_and_assert_refresh_revoked(discovery, tokens["refresh_token"])
@@ -304,11 +329,13 @@ def existing_org_account(admin):
     if len(found) != 1:
         raise SystemExit(f"Expected exactly one hm38-e2e-org-* account, found {len(found)}.")
     user = found[0]
-    roles = realm_roles(admin, user["id"]) & APP_ROLES
-    if roles != {"ORGANIZATION"} or not user.get("enabled") or user.get("requiredActions"):
-        raise SystemExit(f"The ORGANIZATION account is not ready: roles {sorted(roles)}, "
+    effective = realm_roles(admin, user["id"])
+    problems = org_role_problems(effective) + client_role_problems(admin, user["id"])
+    if problems or not user.get("enabled") or user.get("requiredActions"):
+        raise SystemExit(f"The ORGANIZATION account is not ready: {', '.join(problems) or 'roles ok'}, "
                          f"enabled {user.get('enabled')}, actions {user.get('requiredActions')}")
-    print(f"OK existing ORGANIZATION account: enabled, roles {sorted(roles)}, no pending action")
+    print(f"OK existing ORGANIZATION account: enabled, application roles {sorted(effective & APP_ROLES)} "
+          "(USER from the realm default role), no ADMIN, no client roles, no pending action")
     return user
 
 
