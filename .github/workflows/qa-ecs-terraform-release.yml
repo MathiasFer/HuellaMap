@@ -57,7 +57,7 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/environments/qa-terraform-apply" |
             jq -e '
-              (.can_admins_bypass != true) and
+              (.can_admins_bypass == false) and
               any(.protection_rules[]; .type == "required_reviewers" and
                 any(.reviewers[]; .type == "User" and (.reviewer.login | ascii_downcase) == "mathiasfer"))
             ' >/dev/null
