@@ -72,6 +72,9 @@ reports_real_pilot = {
 }
 
 # Private migration target. Existing application connection settings stay in place.
+# Private n8n migration access from the QA data host.
+postgres_rds_rehearsal_from_data_host = true
+
 postgres_rds = {
   engine_version = "16.16"
   instance_class = "db.t4g.small"

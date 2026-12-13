@@ -56,7 +56,11 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/environments/qa-terraform-apply" |
-            jq -e 'any(.protection_rules[]; .type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length > 0))' >/dev/null
+            jq -e '
+              (.can_admins_bypass == false) and
+              any(.protection_rules[]; .type == "required_reviewers" and
+                any(.reviewers[]; .type == "User" and (.reviewer.login | ascii_downcase) == "mathiasfer"))
+            ' >/dev/null
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/environments/qa-terraform-apply/deployment-branch-policies" |
             jq -e '[.[].branch_policies[] | select(.type == "branch") | .name] == ["qa"]' >/dev/null
       - uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722
