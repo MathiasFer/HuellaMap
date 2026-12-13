@@ -19,19 +19,29 @@ Credentials are read with hidden prompts or from the environment (QA_KEYCLOAK_AD
 QA_KEYCLOAK_ADMIN_PASSWORD) and no password, token or secret value is printed. It changes only
 the realm objects listed above. Use --check to change nothing and only report.
 
+The token check needs no local HTTP listener: the Keycloak redirect to each client's registered
+callback is captured without being followed and the code is exchanged directly, so a busy
+loopback port (for example 5173 held by a local stack) does not matter.
+
 Usage:
     python scripts/hm38-qa-keycloak-setup.py [--check] [--user-a NAME --user-b NAME]
+    python scripts/hm38-qa-keycloak-setup.py --validate-only [--user-a NAME --user-b NAME]
+        [--rotate-org-password]
+
+--validate-only changes nothing: it reports the scope, clients and accounts, finds the existing
+hm38-e2e-org-* account and signs it in through the web, Android and desktop clients. The
+ORGANIZATION password is read from QA_E2E_ORG_PASSWORD or a hidden prompt; only when it is not
+known any more, --rotate-org-password resets that same account's password and updates only the
+QA_E2E_ORG_PASSWORD secret.
 """
 import argparse
-import base64
+import hashlib
 import getpass
-import http.server
 import json
 import os
 import secrets
 import subprocess
 import sys
-import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -159,7 +169,11 @@ def realm_roles(admin, user_id):
     return {role["name"] for role in admin.ok("GET", admin.realm(f"/users/{user_id}/role-mappings/realm/composite"))}
 
 
-def check_user(admin, label, username, expected):
+def realm_requires_verified_email(admin):
+    return bool(admin.ok("GET", admin.realm("")).get("verifyEmail"))
+
+
+def check_user(admin, label, username, expected, verify_email=False):
     found = admin.ok("GET", admin.realm("/users?" + urllib.parse.urlencode({"username": username, "exact": "true"})))
     if not found:
         print(f"MISSING {label}: account not found")
@@ -169,13 +183,14 @@ def check_user(admin, label, username, expected):
     problems = []
     if not user.get("enabled"):
         problems.append("disabled")
-    if not user.get("emailVerified"):
-        problems.append("email not verified")
+    if not user.get("emailVerified") and verify_email:
+        problems.append("email not verified and the realm requires it")
     if user.get("requiredActions"):
         problems.append(f"pending actions {user['requiredActions']}")
     if roles != expected:
         problems.append(f"application roles {sorted(roles)} (expected {sorted(expected)})")
-    print(f"{'OK' if not problems else 'CHECK'} {label}: {', '.join(problems) or 'enabled, verified, roles ' + str(sorted(roles))}")
+    email = "verified" if user.get("emailVerified") else "unverified (allowed: realm verifyEmail is off)"
+    print(f"{'OK' if not problems else 'CHECK'} {label}: {', '.join(problems) or f'enabled, email {email}, roles {sorted(roles)}'}")
     return not problems
 
 
@@ -204,37 +219,107 @@ def store_secrets(username, password):
         print(f"SET GitHub qa environment secret {name}")
 
 
-def validate_tokens(username, password):
-    os.environ.setdefault("IDENTITY_CLIENT_ID", "huellamap-web")
-    os.environ.setdefault("IDENTITY_REDIRECT_URI", CLIENTS["huellamap-web"])
+class _Redirected(Exception):
+    def __init__(self, url):
+        super().__init__("redirected")
+        self.url = url
+
+
+def _stop_at(callback):
+    class Handler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if newurl.startswith(callback + "?"):
+                raise _Redirected(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return Handler
+
+
+def _oidc():
     os.environ.setdefault("IDENTITY_FORWARD_HEADERS", "false")
     sys.path.insert(0, str(ROOT / "tests" / "identity"))
     import test_oidc_integration as oidc
+    return oidc
 
+
+def validate_client(oidc, discovery, client_id, callback, username, password):
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64url(hashlib.sha256(verifier.encode("ascii")).digest())
+    state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+    url = discovery["authorization_endpoint"] + "?" + urllib.parse.urlencode({
+        "client_id": client_id, "redirect_uri": callback, "response_type": "code",
+        "scope": f"openid profile email {SCOPE}", "code_challenge": challenge,
+        "code_challenge_method": "S256", "state": state, "nonce": nonce})
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(), _stop_at(callback))
+    with opener.open(url, timeout=30) as response:
+        page_url, html = response.geturl(), response.read().decode("utf-8", errors="replace")
+    form_url, fields = oidc.get_form(page_url, html, {"username", "password"})
+    fields.update({"username": username, "password": password})
+    try:
+        with opener.open(urllib.request.Request(form_url, data=urllib.parse.urlencode(fields).encode()), timeout=30) as response:
+            raise SystemExit(f"{client_id}: {oidc.authorization_failure(response.geturl(), response.read().decode('utf-8', 'replace'))}")
+    except _Redirected as redirected:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(redirected.url).query)
+    if query.get("error"):
+        raise SystemExit(f"{client_id}: Keycloak returned {query['error'][0]}")
+    assert query.get("state") == [state], f"{client_id}: state mismatch"
+    with urllib.request.urlopen(urllib.request.Request(discovery["token_endpoint"], data=urllib.parse.urlencode({
+            "grant_type": "authorization_code", "client_id": client_id, "code": query["code"][0],
+            "redirect_uri": callback, "code_verifier": verifier}).encode()), timeout=30) as response:
+        tokens = json.load(response)
+    access = oidc.assert_token(tokens["access_token"], discovery, "analytics-service")
+    oidc.assert_token(tokens["access_token"], discovery, "reports-service")
+    id_claims = oidc.assert_token(tokens["id_token"], discovery, client_id, nonce)
+    id_aud = id_claims.get("aud")
+    id_aud = [id_aud] if isinstance(id_aud, str) else id_aud or []
+    aud = access.get("aud")
+    aud = sorted([aud] if isinstance(aud, str) else aud or [])
+    roles = sorted(set(access.get("realm_access", {}).get("roles", [])) & APP_ROLES)
+    assert "analytics-service" not in id_aud, f"{client_id}: the ID token carries the analytics audience"
+    assert roles == ["ORGANIZATION"], f"{client_id}: application roles {roles}"
+    assert access.get("azp") == client_id and access.get("sub") == id_claims.get("sub"), f"{client_id}: azp/sub"
+    oidc.CLIENT_ID = client_id
+    oidc.logout_and_assert_refresh_revoked(discovery, tokens["refresh_token"])
+    print(f"OK {client_id}: PKCE S256 sign-in, access aud={aud}, ID aud={sorted(id_aud)}, roles={roles}, "
+          "signature/issuer/expiry/nonce valid, refresh revoked at logout")
+
+
+def base64url(raw):
+    import base64
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def validate_tokens(username, password):
+    oidc = _oidc()
     issuer = f"{BASE}/realms/{REALM}"
     with urllib.request.urlopen(issuer + "/.well-known/openid-configuration", timeout=20) as response:
         discovery = json.load(response)
-    server = http.server.HTTPServer(("127.0.0.1", 5173), oidc.CallbackHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        tokens, claims = oidc.submit_authorization("login", discovery, issuer, username, password, None,
-                                                   extra_scopes=(SCOPE,))
-        id_claims = json.loads(base64.urlsafe_b64decode(tokens["id_token"].split(".")[1] + "==="))
-        audiences = claims.get("aud")
-        audiences = sorted([audiences] if isinstance(audiences, str) else audiences or [])
-        id_audiences = id_claims.get("aud")
-        id_audiences = sorted([id_audiences] if isinstance(id_audiences, str) else id_audiences or [])
-        roles = sorted(set(claims.get("realm_access", {}).get("roles", [])) & APP_ROLES)
-        print(f"TOKEN access aud={audiences} roles={roles} scope_has_{SCOPE}={SCOPE in claims.get('scope', '').split()}")
-        print(f"TOKEN id aud={id_audiences}")
-        assert "analytics-service" in audiences and "reports-service" in audiences, "access token audiences"
-        assert "analytics-service" not in id_audiences, "the ID token must not carry the analytics audience"
-        assert roles == ["ORGANIZATION"], "ORGANIZATION only"
-        oidc.logout_and_assert_refresh_revoked(discovery, tokens["refresh_token"])
-        print("OK PKCE sign-in, audiences, roles and refresh revocation at logout")
-    finally:
-        server.shutdown()
-        server.server_close()
+    assert discovery["issuer"] == issuer, "issuer mismatch"
+    for client_id, callback in CLIENTS.items():
+        validate_client(oidc, discovery, client_id, callback, username, password)
+
+
+def existing_org_account(admin):
+    found = [user for user in admin.ok("GET", admin.realm("/users?" + urllib.parse.urlencode(
+        {"search": "hm38-e2e-org-", "max": "10"}))) if user["username"].startswith("hm38-e2e-org-")]
+    if len(found) != 1:
+        raise SystemExit(f"Expected exactly one hm38-e2e-org-* account, found {len(found)}.")
+    user = found[0]
+    roles = realm_roles(admin, user["id"]) & APP_ROLES
+    if roles != {"ORGANIZATION"} or not user.get("enabled") or user.get("requiredActions"):
+        raise SystemExit(f"The ORGANIZATION account is not ready: roles {sorted(roles)}, "
+                         f"enabled {user.get('enabled')}, actions {user.get('requiredActions')}")
+    print(f"OK existing ORGANIZATION account: enabled, roles {sorted(roles)}, no pending action")
+    return user
+
+
+def rotate_org_password(admin, user):
+    password = secrets.token_urlsafe(30) + "!A1"
+    admin.ok("PUT", admin.realm(f"/users/{user['id']}/reset-password"),
+             {"type": "password", "value": password, "temporary": False})
+    subprocess.run(["gh", "secret", "set", "QA_E2E_ORG_PASSWORD", "--env", "qa"], input=password, text=True,
+                   check=True, stdout=subprocess.DEVNULL)
+    print("ROTATED the existing ORGANIZATION password and updated only QA_E2E_ORG_PASSWORD")
+    return password
 
 
 def main():
@@ -243,19 +328,35 @@ def main():
     parser.add_argument("--user-a", help="username of QA_E2E_USER_A (checked, not changed)")
     parser.add_argument("--user-b", help="username of QA_E2E_USER_B (checked, not changed)")
     parser.add_argument("--skip-org", action="store_true", help="do not create the ORGANIZATION account")
+    parser.add_argument("--validate-only", action="store_true",
+                        help="change nothing; validate the existing ORGANIZATION account through all clients")
+    parser.add_argument("--rotate-org-password", action="store_true",
+                        help="with --validate-only: reset the existing account's password and its secret")
     args = parser.parse_args()
     username = os.environ.get("QA_KEYCLOAK_ADMIN_USERNAME") or input("QA Keycloak admin username: ")
     password = os.environ.get("QA_KEYCLOAK_ADMIN_PASSWORD") or getpass.getpass("QA Keycloak admin password: ")
     admin = Admin(username, password)
     del password
 
-    scope_id = reconcile_scope(admin, args.check)
-    reconcile_clients(admin, scope_id, args.check)
+    report_only = args.check or args.validate_only
+    scope_id = reconcile_scope(admin, report_only)
+    reconcile_clients(admin, scope_id, report_only)
+    verify_email = realm_requires_verified_email(admin)
+    print(f"INFO realm verifyEmail={verify_email}")
     for label, name in (("QA_E2E_USER_A", args.user_a), ("QA_E2E_USER_B", args.user_b)):
         if name:
-            check_user(admin, label, name, {"USER"})
+            check_user(admin, label, name, {"USER"}, verify_email)
         else:
             print(f"NOT CHECKED {label} (pass --user-a/--user-b)")
+    if args.validate_only:
+        user = existing_org_account(admin)
+        if args.rotate_org_password:
+            org_password = rotate_org_password(admin, user)
+        else:
+            org_password = os.environ.get("QA_E2E_ORG_PASSWORD") or getpass.getpass("QA_E2E_ORG password: ")
+        validate_tokens(user["username"], org_password)
+        print("OK Keycloak prerequisite for HM-38")
+        return
     if args.check or args.skip_org:
         return
     org_username, org_password = create_org_account(admin)

@@ -105,6 +105,19 @@ The second command:
   and `analytics-service`; ID token: no `analytics-service`), its roles, and refresh revocation at
   logout.
 
+To revalidate later without creating anything, run:
+
+```sh
+python scripts/hm38-qa-keycloak-setup.py --validate-only --user-a <A> --user-b <B>
+```
+
+This finds the existing `hm38-e2e-org-*` account and signs it in through the three clients. It
+binds no local port: the redirect is captured and not followed. Only if the account's password
+is no longer known, `--rotate-org-password` resets it and replaces only `QA_E2E_ORG_PASSWORD`.
+USER accounts with an unverified email are valid as long as the realm keeps `verifyEmail` off,
+as the canonical realm does, and they have no `VERIFY_EMAIL` required action. No HuellaMap
+component reads `email_verified`.
+
 To retire the disposable account after HM-38, delete the user in Keycloak and both secrets.
 
 ## Commands
