@@ -37,7 +37,7 @@ def affected(paths):
             continue
         if path.startswith(("apps/android/", "apps/desktop/")) or path in {
             "apps/build-web.mjs", "tests/native/android_smoke.py", "tests/native/windows_smoke.py",
-            NATIVE_WORKFLOW, ".gitignore", ".gitattributes",
+            NATIVE_WORKFLOW, ".gitignore", ".gitattributes", ".gitleaksignore",
         }:
             continue
         if len(parts) > 2 and parts[0] == "services" and parts[1] in SERVICES:
