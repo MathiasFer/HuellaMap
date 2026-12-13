@@ -286,6 +286,24 @@ class DeliveryTest(unittest.TestCase):
                 self.assertNotEqual(qa_release.container_settings([live]),
                                     qa_release.container_settings([{**rendered, **change}]))
 
+    def test_unset_optional_fields_are_not_changes(self):
+        change = {"before": {"ipc_mode": "", "pid_mode": None, "track_latest": False, "tags": {}, "cpu": "1024"},
+                  "after": {"ipc_mode": None, "pid_mode": "", "track_latest": None, "tags": None, "cpu": "1024"}}
+        qa_release.check_fields(change, set(), "task")
+        for key, before, after, unknown in (("ipc_mode", "", "task", False), ("pid_mode", "host", None, False),
+                                            ("track_latest", False, True, False), ("cpu", "1024", "2048", False),
+                                            ("ipc_mode", None, None, True)):
+            altered = deepcopy(change)
+            altered["before"][key], altered["after"][key] = before, after
+            if unknown:
+                altered["after_unknown"] = {key: True}
+            with self.subTest(key=key, before=before, after=after), self.assertRaisesRegex(ValueError, key):
+                qa_release.check_fields(altered, set(), "task")
+        both = deepcopy(change)
+        both["after"].update(ipc_mode="task", cpu="2048")
+        with self.assertRaisesRegex(ValueError, "cpu, ipc_mode"):
+            qa_release.check_fields(both, set(), "task")
+
     def test_projection_kafka_tls_is_the_only_approved_projection_change(self):
         manifest = {"environment": "qa", "services": [
             {"name": service, "repository": f"huellamap/{service}", "digest": "sha256:" + "a" * 64}

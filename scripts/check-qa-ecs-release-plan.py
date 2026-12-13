@@ -168,12 +168,18 @@ def kafka_tls_changes(managed, images=None):
     return allowed
 
 
+def unset(value):
+    """An optional field the state stores empty ("", false, [], {}) and the configuration as null."""
+    return value is None or value is False or value in ("", [], {})
+
+
 def check_fields(change, allowed, address):
     before, after = change["before"], change["after"]
     unknown = change.get("after_unknown", {})
-    for key in set(before) | set(after) | set(unknown):
-        require(key in allowed or (before.get(key) == after.get(key) and not unknown.get(key)),
-                f"Unapproved field change in {address}: {key}")
+    changed = sorted(key for key in set(before) | set(after) | set(unknown)
+                     if key not in allowed and (unknown.get(key) or not (
+                         before.get(key) == after.get(key) or (unset(before.get(key)) and unset(after.get(key))))))
+    require(not changed, f"Unapproved field change in {address}: {', '.join(changed)}")
 
 
 def main():
