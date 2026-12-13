@@ -35,7 +35,10 @@ def affected(paths):
         parts = path.split("/")
         if path.startswith("docs/") or path.lower().endswith(".md"):
             continue
-        if path.startswith(("apps/", "tests/native/")) or path in {NATIVE_WORKFLOW, ".gitignore", ".gitattributes"}:
+        if path.startswith(("apps/android/", "apps/desktop/")) or path in {
+            "apps/build-web.mjs", "tests/native/android_smoke.py", "tests/native/windows_smoke.py",
+            NATIVE_WORKFLOW, ".gitignore", ".gitattributes",
+        }:
             continue
         if len(parts) > 2 and parts[0] == "services" and parts[1] in SERVICES:
             result.add(parts[1])
