@@ -20,8 +20,8 @@ The sole selector uses explicit dependency rules. Nx is insufficient as an autho
 |---|---|
 | Unit | Keycloak configuration, Reports unit subset, Search and Analytics Maven unit suites, n8n unit, frontend and desktop routing unit tests |
 | Functional | Reports API, isolated PostgreSQL/Kafka/Elasticsearch, Reports-to-consumers canonical E2E as complementary integration evidence, isolated signed n8n workflow and recovery, local Keycloak PKCE |
-| Load | Current QA Reports k6 thresholds and exported measurements |
-| End-to-end | Authenticated Reports/Identity API flow and a read-only browser handoff to the QA OIDC login |
+| Load | Pre-merge: Reports and Analytics k6 profiles against the disposable candidate. Live: current QA Reports k6. No Search load profile exists, so Search load is not claimed. |
+| End-to-end | Pre-merge: Reports/Identity PKCE API flow plus HM-38 Reports -> Kafka -> Search/Analytics propagation and web UI on the candidate. Live: authenticated Reports API and the QA browser OIDC handoff. Live Search/Analytics acceptance remains pending until their QA routes are exposed. |
 
 An isolated integration is complementary. Search, Analytics, private automation and new frontend flows require their own candidate-bound QA load and E2E evidence before they can be promoted. The pipeline refuses live QA promotion when affected runtime artifacts require these capabilities. Existing Analytics and photo k6 profiles need approved QA fixtures and credentials. Do not reuse results across different candidate inputs or mark unsupported flows as passed.
 
@@ -65,9 +65,11 @@ The separate native workflow selects affected wrappers. Android uses Capacitor a
 
 | Branch / event | Execution |
 |---|---|
-| Pull requests targeting dev, qa or prod | Branch policy, affected paths, static validation, secret scan, workflow/tooling regression and mocked Terraform checks. Affected native packages build as separate QA artifacts. No application acceptance evidence. |
-| QA push or authorized QA dispatch | Unit Tests and Functional Tests cover the complete candidate. Build only changed artifacts. Stage-only stops after packaging. Deploy requires the exact ECS digests already applied through approved canonical infrastructure. Then verify serving ECS targets, run Load Tests and End-to-End (E2E) Tests on the deployed candidate, and seal evidence before activating the manifest. |
-| Approved QA to PROD promotion | Resolve the exact QA manifest and attempt. Unit Tests Gate, Functional Tests Gate, Load Tests Gate and E2E Tests Gate verify distinct GitHub job results without running the suites again. Every gate must pass before production promotion can start. |
+| Pull requests targeting dev, qa or prod | Branch policy, affected paths, static validation, secret scan, workflow/tooling regression and mocked Terraform checks (lightweight; feature -> dev runs only this). |
+| dev -> qa pull request (`qa-candidate.yml`) | Build the candidate once. **Unit Tests**, **Functional Tests**, **Load Tests** and **End-to-End Tests** are separate required jobs. Load and End-to-End use the exact candidate images and web bundle in a disposable environment: Reports k6, Analytics k6, the Reports API E2E, and the HM-38 Reports -> Kafka -> Search/Analytics propagation with web UI. |
+| QA push or authorized QA dispatch | **Verify approved candidate evidence** (merged PR, same tree, same attempt). Load the tested archives without rebuilding and push only changed artifacts with matching config digests. Reuse the tested web bundle. Deploy requires the exact ECS digests already applied through approved canonical infrastructure. Verify serving ECS targets, run **Live Load Acceptance** and **Live E2E Acceptance**, roll back on failure, and seal candidate and live evidence before activating the manifest. |
+| qa -> prod pull request (`prod-promotion-gates.yml`) | Unit Tests Gate, Functional Tests Gate, Load Tests Gate and E2E Tests Gate verify the sealed QA evidence and the bound candidate attempt. No suites run again. |
+| push to prod | Revalidate the SSM manifest, Deploy QA run and candidate run, rerun the four gates, and promote the exact QA digests. |
 
 Unchanged services retain their previous digests. Partial failed-job reruns cannot supply evidence from the same attempt. Use GitHub's Re-run all jobs after confirming the current baseline and resolving any interrupted deployment. QA intermediate artifact names and final release IDs include the attempt. Do not reuse artifacts or evidence across attempts. The report records which scopes were validated live and which were validated only in isolated integration.
 

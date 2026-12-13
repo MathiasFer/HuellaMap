@@ -12,6 +12,7 @@ on:
         description: "Build candidate artifacts only. Never deploy or approve this run."
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -45,70 +46,40 @@ jobs:
           [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
           python3 scripts/affected-components.py "$BASE" "$GITHUB_SHA" --qa >> "$GITHUB_OUTPUT"
 
-  unit:
-    name: Unit Tests
+  candidate-evidence:
+    name: Verify approved candidate evidence
     needs: detect-changes
     if: needs.detect-changes.outputs.has_services == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.verify.outputs.run_id }}
+      attempt: ${{ steps.verify.outputs.attempt }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
         with:
-          distribution: temurin
-          java-version: "21"
-          cache: maven
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: "24"
-      - name: Run candidate unit suites
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the merged dev -> qa pull request and its successful QA Candidate attempt
+        id: verify
         env:
-          JAVA_SERVICES: ${{ needs.detect-changes.outputs.java_services }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 tests/identity/test_realm_config.py
-          python3 scripts/qa-java-tests.py unit "$JAVA_SERVICES"
-          node --test automation/n8n/test/*.test.mjs
-          (cd frontend; npm ci; npm test)
-          npm test --prefix apps/desktop
-
-  predeploy-tests:
-    name: Functional Tests
-    needs: detect-changes
-    if: needs.detect-changes.outputs.has_services == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Set up Java 21
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: maven
-
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-      - name: Run the signed webhook, Reports API and projection integration
-        env:
-          JAVA_SERVICES: ${{ needs.detect-changes.outputs.java_services }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -m pip install jsonschema
-          python3 contracts/events/reports/validate.py
-          python3 scripts/qa-java-tests.py functional "$JAVA_SERVICES"
-          (cd services/reports-service; mvn -B '-Dtest=ReportsServiceIntegrationTest#publishesActualReportsEventsToSearchAndAnalytics' -Dhm41.e2e=true test)
-          bash tests/identity/run-integration.sh
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: "24"
-      - name: Exercise Reports to n8n with disposable PostgreSQL
-        working-directory: services/reports-service
-        run: mvn -B -Dtest=N8nAutomationEndToEndTest -Dhm43.e2e=true test
-
+          [[ "$GITHUB_REF" == refs/heads/qa ]]
+          # The qa head must be the merge commit of an approved dev -> qa pull request.
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq \
+            "[.[] | select(.base.ref == \"qa\" and .head.ref == \"dev\" and .merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\")] | if length == 1 then .[0] else error(\"no unique merged pull request\") end")"
+          head="$(jq -er .head.sha <<<"$pr")"
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/qa-candidate.yml/runs?event=pull_request&head_sha=$head&per_page=20" --jq \
+            '[.workflow_runs[] | select(.conclusion == "success")] | sort_by(.run_started_at) | last // error("no successful QA Candidate run")')"
+          run_id="$(jq -er .id <<<"$run")"; attempt="$(jq -er .run_attempt <<<"$run")"
+          gh run download "$run_id" --name "qa-candidate-$attempt" --dir "$RUNNER_TEMP/candidate"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$attempt/jobs" > "$RUNNER_TEMP/candidate-jobs.json"
+          python3 scripts/candidate-evidence.py verify-run "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/candidate-jobs.json" \
+            "$attempt" "$(git rev-parse "$GITHUB_SHA^{tree}")" "$head"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
+          echo "Pre-merge evidence: QA Candidate run $run_id attempt $attempt (PR head $head)." >> "$GITHUB_STEP_SUMMARY"
 
   report-no-services:
     name: No services to deploy
@@ -123,7 +94,7 @@ jobs:
 
   build:
     name: Build and push images
-    needs: [detect-changes, unit, predeploy-tests]
+    needs: [detect-changes, candidate-evidence]
     if: needs.detect-changes.outputs.has_services == 'true'
     runs-on: ubuntu-latest
     environment: qa
@@ -207,56 +178,30 @@ jobs:
             echo "frontend=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Set up Node.js
-        if: steps.plan.outputs.frontend == 'true'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
+      - name: Download the approved candidate artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN: ${{ needs.candidate-evidence.outputs.run_id }}
+          CANDIDATE_ATTEMPT: ${{ needs.candidate-evidence.outputs.attempt }}
+        run: |
+          set -euo pipefail
+          gh run download "$CANDIDATE_RUN" --name "qa-candidate-$CANDIDATE_ATTEMPT" --dir "$RUNNER_TEMP/candidate"
+          python3 scripts/candidate-evidence.py verify-archives "$RUNNER_TEMP/candidate"
+          jq -n --slurpfile c "$RUNNER_TEMP/candidate/candidate.json" --arg run "$CANDIDATE_RUN" --arg attempt "$CANDIDATE_ATTEMPT" \
+            --arg sha "$(sha256sum "$RUNNER_TEMP/candidate/candidate.json" | awk '{print $1}')" \
+            '{run_id: $run, attempt: $attempt, tree: $c[0].tree, head_sha: $c[0].head_sha, sha256: $sha,
+              frontend_sha256: $c[0].frontend.sha256, images: ($c[0].images | map_values(.image_id))}' \
+            > "$RUNNER_TEMP/candidate-binding.json"
 
-      - name: Build frontend, upload to S3 and bind the manifest
+      - name: Publish the tested web bundle to S3 and bind the manifest
         id: frontend_build
         if: steps.plan.outputs.frontend == 'true'
         shell: bash
-        env:
-          FRONTEND_MANAGER: npm
         run: |
           set -euo pipefail
           source scripts/lib/release.sh
-
-          cd frontend
-          case "$FRONTEND_MANAGER" in
-            npm)
-              npm ci
-              npm run build
-              ;;
-            yarn)
-              yarn install --frozen-lockfile
-              yarn build
-              ;;
-            pnpm)
-              pnpm install --frozen-lockfile
-              pnpm build
-              ;;
-            *)
-              echo "::error::Unsupported frontend package manager: $FRONTEND_MANAGER"
-              exit 1
-              ;;
-          esac
-
-          out=""
-          if [[ -d dist ]]; then
-            out=dist
-          elif [[ -d build ]]; then
-            out=build
-          fi
-          if [[ -z "$out" || ! -f "$out/index.html" ]]; then
-            echo "::error::Frontend build produced no index.html in dist/ or build/."
-            exit 1
-          fi
-          cd ..
-
           mkdir -p dist
-          tar -czf dist/frontend.tgz -C "frontend/$out" .
+          cp "$RUNNER_TEMP/candidate/frontend.tgz" dist/frontend.tgz
           sha256="$(sha256sum dist/frontend.tgz | awk '{print $1}')"
           frontend_verify_checksum dist/frontend.tgz "$sha256" > /dev/null
 
@@ -307,15 +252,12 @@ jobs:
 
             digest="$(aws ecr describe-images --repository-name "$repository" \
               --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+            tested="$(jq -er --arg s "$service" '.images[$s]' "$RUNNER_TEMP/candidate-binding.json")"
             if [[ "$digest" == sha256:* ]]; then
               echo "Reusing immutable image $repository:$GITHUB_SHA -> $digest"
             else
-              build_args=()
-              if [[ "$service" == "search-service" || "$service" == "analytics-service" ]]; then
-                [[ "$PROJECTION_RDS_CA_SHA256" =~ ^[0-9a-f]{64}$ ]]
-                build_args+=(--build-arg "RDS_CA_SHA256=$PROJECTION_RDS_CA_SHA256")
-              fi
-              docker build "${build_args[@]}" -t "$image_ref" "services/$service"
+              loaded="$(docker load -q -i "$RUNNER_TEMP/candidate/images/$service.tar" | sed -n 's/^Loaded image: //p' | tail -1)"
+              docker tag "$loaded" "$image_ref"
               docker push "$image_ref" > /dev/null
               digest="$(aws ecr describe-images --repository-name "$repository" \
                 --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
@@ -323,6 +265,13 @@ jobs:
                 echo "::error::Could not resolve the pushed digest for $repository:$GITHUB_SHA."
                 exit 1
               fi
+            fi
+            config="$(aws ecr batch-get-image --repository-name "$repository" --image-ids "imageDigest=$digest" \
+              --accepted-media-types application/vnd.docker.distribution.manifest.v2+json application/vnd.oci.image.manifest.v1+json \
+              --query 'images[0].imageManifest' --output text | jq -er .config.digest)"
+            if [[ "$config" != "$tested" ]]; then
+              echo "::error::$repository:$GITHUB_SHA is not the image tested before the merge."
+              exit 1
             fi
 
             entries+=("$(jq -cn \
@@ -371,6 +320,7 @@ jobs:
             > dist/release.json
 
           manifest_validate dist/release.json qa > /dev/null
+          cp "$RUNNER_TEMP/candidate-binding.json" dist/candidate-binding.json
           jq . dist/release.json
           echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
 
@@ -378,7 +328,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-manifest-${{ github.run_attempt }}
-          path: dist/release.json
+          path: |
+            dist/release.json
+            dist/candidate-binding.json
           if-no-files-found: error
 
   deploy:
@@ -443,7 +395,7 @@ jobs:
           if-no-files-found: error
 
   load-test:
-    name: Load Tests
+    name: Live Load Acceptance
     needs: [detect-changes, deploy, serving]
     if: needs.detect-changes.outputs.has_services == 'true' && inputs.stage_only != true
     runs-on: ubuntu-latest
@@ -474,7 +426,7 @@ jobs:
           if-no-files-found: error
 
   e2e-test:
-    name: End-to-End (E2E) Tests
+    name: Live E2E Acceptance
     needs: [detect-changes, deploy, load-test]
     if: needs.detect-changes.outputs.has_services == 'true' && inputs.stage_only != true
     runs-on: ubuntu-24.04
@@ -687,7 +639,7 @@ jobs:
 
   finalize:
     name: Validate and activate release
-    needs: [detect-changes, unit, predeploy-tests, build, runtime, deploy, serving, load-test, e2e-test]
+    needs: [detect-changes, candidate-evidence, build, runtime, deploy, serving, load-test, e2e-test]
     if: needs.detect-changes.outputs.has_services == 'true' && inputs.stage_only != true
     runs-on: ubuntu-latest
     environment: qa
@@ -727,9 +679,11 @@ jobs:
           RELEASE_ID: ${{ needs.build.outputs.release_id }}
           QA_ECS_BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
           RESULTS: >-
-            {"unit":"${{ needs.unit.result }}","functional":"${{ needs.predeploy-tests.result }}",
-            "load":"${{ needs.load-test.result }}","e2e":"${{ needs.e2e-test.result }}",
-            "runtime":"${{ needs.runtime.result }}","serving":"${{ needs.serving.result }}","deploy":"${{ needs.deploy.result }}"}
+            {"unit":"${{ needs.candidate-evidence.result }}","functional":"${{ needs.candidate-evidence.result }}",
+            "load":"${{ needs.candidate-evidence.result }}","e2e":"${{ needs.candidate-evidence.result }}",
+            "candidate":"${{ needs.candidate-evidence.result }}","live_load":"${{ needs.load-test.result }}",
+            "live_e2e":"${{ needs.e2e-test.result }}","runtime":"${{ needs.runtime.result }}",
+            "serving":"${{ needs.serving.result }}","deploy":"${{ needs.deploy.result }}"}
         run: |
           set -euo pipefail
           source scripts/lib/release.sh
@@ -738,7 +692,8 @@ jobs:
           cmp dist/runtime.sha256 "$RUNNER_TEMP/runtime-after.sha256"
           jq --arg runtime "$(cat dist/runtime.sha256)" '.runtime_sha256 = $runtime' dist/release.json > dist/release.bound.json
           mv dist/release.bound.json dist/release.json
-          python3 scripts/release-evidence.py seal dist/release.json "$GITHUB_SHA" "$GITHUB_RUN_ID" "$RESULTS" --attempt "$GITHUB_RUN_ATTEMPT"
+          python3 scripts/release-evidence.py seal dist/release.json "$GITHUB_SHA" "$GITHUB_RUN_ID" "$RESULTS" \
+            --attempt "$GITHUB_RUN_ATTEMPT" --candidate dist/candidate-binding.json
           manifest_validate dist/release.json qa >/dev/null
 
       - name: Upload immutable QA gate evidence
@@ -785,7 +740,7 @@ jobs:
           {
             echo "## QA release $release_id"
             echo ""
-            echo "- Unit, Functional, Load, and E2E gates passed for commit $(jq -r .source_commit dist/release.json)."
+            echo "- Pre-merge Unit, Functional, Load and End-to-End evidence verified for commit $(jq -r .source_commit dist/release.json); live load and E2E acceptance passed."
             echo "- Evidence is attached as workflow artifact \`qa-quality-gates-$release_id\`."
             echo "- Activated in SSM Parameter Store ($base/active)."
             echo "- Previous active release: ${old_active:-<none>}"

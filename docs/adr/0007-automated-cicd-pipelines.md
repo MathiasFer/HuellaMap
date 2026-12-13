@@ -238,6 +238,30 @@ CI/CD must satisfy the following hard constraints:
     passes; branch protection should also require the QA gate jobs (see
     `docs/github-settings-production-gate.md`).
 
+    *Amended by decision 13 (HM-38): the four categories now run before the
+    `dev -> qa` merge, not inside Deploy QA.*
+
+13. **Test placement correction (HM-38): pre-merge candidate tests, post-merge
+    consumption.** The four categories ran inside Deploy QA after the merge, so
+    a `dev -> qa` pull request showed no Unit/Functional/Load/End-to-End checks
+    and could not be protected by them. Corrected flow:
+
+    | Stage | Workflow | What runs |
+    | --- | --- | --- |
+    | feature -> `dev` PR | `ci.yml`, `branch-policy.yml` | Lightweight static checks only. |
+    | `dev -> qa` PR | `qa-candidate.yml` | Builds the release candidate once (four service images saved as archives, web bundle, `candidate.json` with tree, head SHA, image config digests and archive/bundle SHA-256). Four separately required jobs: **Unit Tests**, **Functional Tests**, **Load Tests** and **End-to-End Tests**. Load and End-to-End run against that exact candidate in a disposable environment (`tests/ephemeral/compose.yaml`, `scripts/candidate-stack.sh`): Keycloak, Reports, Search, Analytics, Kafka, PostgreSQL, Elasticsearch, S3-compatible storage and the web bundle behind a TLS gateway, with disposable accounts. No AWS credentials. |
+    | push to `qa` | `deploy-qa.yml` | **Verify approved candidate evidence**: the `qa` head must be the merge commit of one merged `dev -> qa` PR; its successful QA Candidate attempt must cover that PR head, the merge tree, and all four jobs in the same attempt. Then it loads the tested archives (no rebuild), pushes the changed ones, and checks that each ECR image config digest equals the tested one. It reuses the tested web bundle, deploys, verifies health and serving tasks, runs **Live Load Acceptance** and **Live E2E Acceptance**, and rolls back on failure. The seal binds `quality_gates.candidate` (run, attempt, tree, head, `candidate.json` SHA-256, image config digests and web bundle SHA-256) and the live acceptance results. |
+    | `qa -> prod` PR | `prod-promotion-gates.yml` | **Unit Tests Gate**, **Functional Tests Gate**, **Load Tests Gate** and **E2E Tests Gate** verify the sealed QA evidence of the PR head and the matching candidate attempt. Nothing is rebuilt or rerun. |
+    | push to `prod` | `deploy-prod.yml` | Revalidates the SSM manifest against the sealed artifact, the Deploy QA run and the candidate run (`scripts/select-qa-release.sh`), reruns the four gates, then promotes the exact QA digests. |
+
+    Evidence is rejected when the candidate attempt, PR head, merge tree,
+    image config digest or web bundle checksum does not match, when the
+    successful jobs come from a different attempt, or when the 30-day window
+    has passed. Pre-merge results are reported separately from live QA
+    acceptance. A Search or Analytics digest changes only through the
+    protected QA ECS Terraform release. Deploy QA checks the candidate binding
+    but never activates those services itself.
+
 ## Consequences
 
 - The stack must be re-applied (QA first) before any deploy can succeed:

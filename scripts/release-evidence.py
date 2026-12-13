@@ -9,20 +9,25 @@ import subprocess
 import sys
 
 CATEGORIES = ("unit", "functional", "load", "e2e")
-JOBS = (*CATEGORIES, "runtime", "serving", "deploy")
-POLICY = 3
+JOBS = (*CATEGORIES, "candidate", "runtime", "serving", "deploy", "live_load", "live_e2e")
+POLICY = 4
+# Pre-merge categories run in the QA Candidate workflow of the dev -> qa pull request.
 CATEGORY_JOBS = {
-    "unit": "Unit Tests", "functional": "Functional Tests", "load": "Load Tests",
-    "e2e": "End-to-End (E2E) Tests",
+    "unit": "Unit Tests", "functional": "Functional Tests", "load": "Load Tests", "e2e": "End-to-End Tests",
 }
-ACTIONS_JOBS = set(CATEGORY_JOBS.values()) | {
-    "Verify QA candidate ECS readiness", "Verify QA candidate serving tasks", "Validate and activate release",
+# Deploy QA consumes that evidence, deploys and runs live acceptance.
+ACTIONS_JOBS = {
+    "Verify approved candidate evidence", "Verify QA candidate ECS readiness", "Verify QA candidate serving tasks",
+    "Live Load Acceptance", "Live E2E Acceptance", "Validate and activate release",
 }
+CANDIDATE_KEYS = {"run_id", "attempt", "tree", "head_sha", "sha256", "images", "frontend_sha256"}
 BASE_SCOPES = {
     "unit": ["keycloak-config", "java", "n8n", "web", "desktop-routing"],
     "functional": ["isolated-reports", "isolated-keycloak", "isolated-kafka-projections", "isolated-n8n"],
-    "load": ["live-reports-listing"],
-    "e2e": ["live-oidc-pkce", "live-reports-lifecycle", "live-web-smoke"],
+    "load": ["candidate-reports-listing", "candidate-analytics-summary"],
+    "e2e": ["candidate-oidc-pkce", "candidate-reports-lifecycle", "candidate-search-analytics-propagation",
+            "candidate-web-search-and-dashboard"],
+    "live_acceptance": ["live-reports-listing", "live-oidc-pkce", "live-reports-lifecycle", "live-web-smoke"],
     "unverified_live": ["search-api-and-browser", "analytics-api-and-dashboard", "kafka-propagation",
                         "n8n-delivery", "consumer-recovery-and-deduplication"],
 }
@@ -51,7 +56,28 @@ def config_hash(commit):
     return hashlib.sha256(tree).hexdigest()
 
 
-def seal(manifest, commit, run_id, results, now, attempt="1"):
+def tree_of(commit):
+    return subprocess.check_output(["git", "rev-parse", f"{commit}^{{tree}}"], text=True).strip()
+
+
+def check_candidate(candidate):
+    if (not isinstance(candidate, dict) or set(candidate) != CANDIDATE_KEYS
+            or not re.fullmatch(r"[1-9][0-9]*", str(candidate["run_id"]))
+            or not re.fullmatch(r"[1-9][0-9]*", str(candidate["attempt"]))
+            or not all(re.fullmatch(r"[0-9a-f]{40}", candidate[key]) for key in ("tree", "head_sha"))
+            or not all(re.fullmatch(r"[0-9a-f]{64}", candidate[key]) for key in ("sha256", "frontend_sha256"))
+            or not all(re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in candidate["images"].values())):
+        raise ValueError("Missing or malformed pre-merge candidate evidence")
+
+
+def check_bundle(manifest, commit, candidate):
+    """A web bundle published by this revision must be the bundle tested before the merge."""
+    frontend = manifest.get("frontend") or {}
+    if f"releases/{commit}/" in frontend.get("key", "") and frontend.get("sha256") != candidate["frontend_sha256"]:
+        raise ValueError("Released web bundle is not the tested candidate bundle")
+
+
+def seal(manifest, commit, run_id, results, now, attempt="1", candidate=None):
     if set(results) != set(JOBS) or any(results[job] != "success" for job in JOBS):
         raise ValueError("Missing, skipped or unsuccessful candidate job")
     if manifest.get("environment") != "qa" or manifest.get("source_commit") != commit:
@@ -64,6 +90,8 @@ def seal(manifest, commit, run_id, results, now, attempt="1"):
         raise ValueError("Missing QA runtime fingerprint")
     if not re.fullmatch(r"[1-9][0-9]*", attempt):
         raise ValueError("Invalid workflow attempt")
+    check_candidate(candidate)
+    check_bundle(manifest, commit, candidate)
     validate_scope(manifest)
     manifest["coverage"] = BASE_SCOPES
     manifest["configuration_sha256"] = config_hash(commit)
@@ -71,6 +99,7 @@ def seal(manifest, commit, run_id, results, now, attempt="1"):
         **dict.fromkeys(CATEGORIES, "passed"),
         "source_commit": commit, "release_id": manifest["release_id"], "workflow_run_id": run_id,
         "workflow_run_attempt": attempt, "policy": POLICY, "candidate_sha256": fingerprint(manifest), "jobs": results,
+        "candidate": candidate,
     }
     manifest["validated"] = True
     manifest["validated_at"] = now.isoformat()
@@ -91,6 +120,10 @@ def verify(manifest, attested, commit, run_id, now, target=None):
             or any(gates.get(gate) != "passed" for gate in CATEGORIES)
             or gates.get("jobs") != dict.fromkeys(JOBS, "success")):
         raise ValueError("Required exact candidate evidence is missing or invalid")
+    check_candidate(gates.get("candidate"))
+    if gates["candidate"]["tree"] != tree_of(commit):
+        raise ValueError("Pre-merge candidate evidence was produced for a different tree")
+    check_bundle(manifest, commit, gates["candidate"])
     if target and manifest["configuration_sha256"] != config_hash(target):
         raise ValueError("Promotion configuration or tests differ from validated QA")
     validated = datetime.fromisoformat(manifest["validated_at"])
@@ -127,12 +160,14 @@ def main():
     parser.add_argument("--attempt", required=True)
     parser.add_argument("--target")
     parser.add_argument("--jobs", type=Path)
+    parser.add_argument("--candidate", type=Path)
     args = parser.parse_args()
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
         now = datetime.now(timezone.utc)
         if args.mode == "seal":
-            seal(manifest, args.commit, args.run_id, json.loads(args.evidence), now, args.attempt)
+            candidate = json.loads(args.candidate.read_text(encoding="utf-8")) if args.candidate else None
+            seal(manifest, args.commit, args.run_id, json.loads(args.evidence), now, args.attempt, candidate)
             args.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         else:
             attested = json.loads(Path(args.evidence).read_text(encoding="utf-8"))
