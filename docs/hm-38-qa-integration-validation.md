@@ -1,0 +1,127 @@
+# HM-38 QA integration validation
+
+Readiness of the final integration test (issue #52) against the deployed QA environment. It
+states which test proves each acceptance criterion, in which of the four mandatory QA jobs it
+runs, what must exist before it can pass, and how to run it.
+
+Rules that apply to every row:
+
+* Only a run against the deployed QA services is QA evidence. Mocked browsers
+  (`tests/e2e/test_*_browser.py`) and isolated Testcontainers or Compose stacks prove code
+  behaviour, not the QA environment, and are labelled **isolated** below.
+* The live suites fail when an account, scope, route or service is missing; none of them passes
+  by skipping a check.
+* The live suites use only public HTTPS APIs and provisioned test accounts. They create reports
+  with an `HM38-…` or `HM26-E2E` locality and close them before they finish. They change no AWS,
+  Keycloak, DNS or Terraform state, and they do not start the outbox.
+
+## Criteria and evidence
+
+| Criterion | Live QA evidence | QA job | Isolated evidence (job) |
+|---|---|---|---|
+| Identity authentication and authorization | `tests/e2e/test_reports_api_e2e.py`: PKCE sign-in for two users, USER role, ownership 403, refresh revocation at logout. `test_qa_integration_e2e.py`: ORGANIZATION role, the `analytics-service-audience` scope, Analytics 401/403/200. | E2E | `tests/identity/test_realm_config.py` (Unit), `tests/identity/run-integration.sh` (Functional) |
+| Reports lifecycle | `test_reports_api_e2e.py`: create with an image, private image, public listing, `/mine`, update, close | E2E | `qa-java-tests.py` Reports (Unit, Functional) |
+| Reports read capacity | `tests/load/reports-api.js` | Load | — |
+| Search API | `test_qa_integration_e2e.py`: anonymous search finds exactly the run's five reports, two updates leave one document with the newest version, closed reports leave Search | E2E | Search unit and `SearchServiceIT` (Unit, Functional) |
+| Search frontend | `test_qa_integration_e2e.py`: `/reports?q=<nonce>` in the deployed web app shows the five results, not the Reports fallback | E2E | `test_search_browser.py` (mocked, not run in QA) |
+| Analytics API | `test_qa_integration_e2e.py`: 401 anonymous, 403 USER, 200 ORGANIZATION; exactly five reports counted, all five closed after the closures | E2E | Analytics unit and ITs (Unit, Functional) |
+| Analytics dashboard | `test_qa_integration_e2e.py`: ORGANIZATION signs in on the Keycloak form; `/analytics` filtered to the run's locality shows 5 reports | E2E | `test_analytics_browser.py` (mocked, not run in QA) |
+| Kafka event propagation | `test_qa_integration_e2e.py`: a write in Reports reaches Search and Analytics only through the outbox and `reports.events` | E2E | `ReportsServiceIntegrationTest#publishesActualReportsEventsToSearchAndAnalytics` (Functional) |
+| Consumer deduplication | `test_qa_integration_e2e.py`, aggregate only: after 12 events (5 created, 2 updates, 5 closures), Search holds one document per report and Analytics still counts 5, with no new quarantined event. Redelivering one event ID needs Kafka producer access, which QA does not expose. | E2E (aggregate) | `ReportProjectionServiceTest.duplicateEventIdIsNotAppliedTwice`, `SearchServiceIT.duplicatesIdenticalVersionsAndConflictsAreToldApart`, Analytics `ReportProjectionIT.duplicatesAndOlderVersionsDoNotChangeAnyFigure`, `N8nWebhookClientTest` (Unit, Functional) |
+| n8n integration | Not observable from outside the private network. The live suite prints the report IDs and time window; an operator checks the receipts (below) and attaches the result. | Manual (after E2E) | `N8nAutomationEndToEndTest -Dhm43.e2e=true` (Functional), n8n `node --test` (Unit) |
+| Android authenticated use | `tests/native/android_smoke.py --real-login` on a device or emulator | Manual: no device runner in QA | — |
+| Windows authenticated use | `tests/native/windows_smoke.py --real-login` on Windows | Manual: no Windows runner in QA | `npm test --prefix apps/desktop` (Unit) |
+
+Analytics publishes no cohort smaller than five reports (`privacy.minimumGroupSize`, for every
+role), so the suite creates exactly five reports under a unique locality and asserts exact
+figures. A suppressed answer fails the run after the propagation timeout.
+
+## Accounts, roles and secrets
+
+GitHub environment `qa` (secrets, never in the repository or the logs):
+
+| Secret | Account | Realm roles | Used by |
+|---|---|---|---|
+| `QA_E2E_USER_A_USERNAME`, `QA_E2E_USER_A_PASSWORD` | report owner | USER only | both live suites, native `--real-login` |
+| `QA_E2E_USER_B_USERNAME`, `QA_E2E_USER_B_PASSWORD` | second citizen | USER only (the 403 checks fail if it holds ORGANIZATION or ADMIN) | both live suites |
+| `QA_E2E_ORG_USERNAME`, `QA_E2E_ORG_PASSWORD` | **new**: organization analyst | ORGANIZATION, **not** ADMIN (least privilege; the suite rejects ADMIN) | `test_qa_integration_e2e.py` |
+
+All three accounts are distinct, enabled, have a verified email and no pending required action
+(otherwise the Keycloak form does not redirect back). An administrator creates them and assigns
+the roles in the QA realm. The tests never create accounts or roles in QA.
+
+Optional variables: `QA_SEARCH_API_BASE_URL` and `QA_ANALYTICS_API_BASE_URL` if those APIs are
+not served by the QA origin; `QA_PROPAGATION_TIMEOUT_SECONDS` (default 180).
+
+## Prerequisites still missing in QA (observed 2026-12-13, read-only)
+
+1. **Search and Analytics routes.** `GET /api/search/reports` and
+   `GET /api/analytics/reports/summary` on `https://qa.huellamap.dynv6.net` answer `200 text/html`
+   (the web app), so neither service is routed. Both services must be deployed in QA behind the
+   gateway with their Kafka consumer groups.
+2. **`analytics-service-audience` in the QA realm.** QA answers `invalid_scope` for it.
+   `services/identity-service/realm/huellamap-realm.json` declares it as an optional scope of
+   `huellamap-web`, `huellamap-android` and `huellamap-desktop`; the QA realm must be reconciled
+   with it by its owner (HM-46 path), not by these tests.
+3. **Outbox publishing in QA.** It is paused. Without it no event reaches Kafka and the Search
+   and Analytics checks time out. Starting it is an operator decision outside HM-38.
+4. **Reports on its live topology.** `env.tfvars` still keeps `reports_ecs` synthetic with
+   `desired_count = 0`, and `QA_ECS_BINDINGS` / `PROJECTION_RDS_CA_SHA256` are not visible. The
+   E2E job checks the serving tasks first.
+5. **n8n in QA**, with the workflow imported and active and the Reports n8n adapter consuming,
+   for the receipts check.
+6. **The `QA_E2E_ORG_*` account and secrets** (above).
+7. **Candidate admission.** `deploy-qa.yml` keeps rejecting candidates that build Search,
+   Analytics, n8n or the web app until this coverage runs, and `scripts/release-evidence.py`
+   lists it as `unverified_live`. Once items 1–6 exist, the owner of HM-37 adds
+   `test_qa_integration_e2e.py` to the E2E job (same environment as the Reports suite plus the
+   two `QA_E2E_ORG_*` secrets), moves the five scopes from `unverified_live` to `e2e` and lifts
+   the admission check. This branch does not change that workflow: the suite would fail every QA
+   attempt until the prerequisites exist.
+
+## Commands
+
+Live QA (from a workstation or the E2E job; Python 3.12 and Playwright 1.57 with Chromium):
+
+```sh
+export E2E_API_BASE_URL=https://qa.huellamap.dynv6.net
+export IDENTITY_ISSUER=https://qa.huellamap.dynv6.net/auth/realms/huellamap
+export IDENTITY_CLIENT_ID=huellamap-web IDENTITY_REDIRECT_URI=http://localhost:5173/oidc/callback
+export IDENTITY_FORWARD_HEADERS=false
+# plus QA_E2E_USER_A_*, QA_E2E_USER_B_* and QA_E2E_ORG_* from the qa environment
+python3 tests/e2e/test_reports_api_e2e.py
+python3 tests/e2e/test_qa_integration_e2e.py
+k6 run -e BASE_URL=https://qa.huellamap.dynv6.net tests/load/reports-api.js
+```
+
+Both suites listen on `localhost:5173` for the PKCE callback; run them one after the other.
+
+Native (manual; real packages, QA compiled in):
+
+```sh
+python tests/native/windows_smoke.py --installer apps/desktop/dist/HuellaMap-Setup-0.1.0-x64.exe --real-login
+python tests/native/android_smoke.py --serial emulator-5554 \
+    --apk apps/android/android/app/build/outputs/apk/debug/app-debug.apk --real-login
+```
+
+They read `QA_NATIVE_USERNAME`/`QA_NATIVE_PASSWORD`, or else `QA_E2E_USER_A_*`. The app builds
+the PKCE request; the Keycloak form is filled in a host Chromium and the redirect is delivered
+the way the operating system would (loopback request or Android intent).
+
+n8n receipts, read-only, by an operator with access to the private QA n8n database, using the
+report IDs the live suite prints:
+
+```sql
+SELECT r.aggregate_id, r.event_type, r.status, r.attempts, r.outcome, count(n.action) AS notifications
+FROM automation.event_receipt r
+LEFT JOIN automation.notification n USING (event_id)
+WHERE r.aggregate_id IN (<report ids>)
+GROUP BY r.event_id
+ORDER BY r.occurred_at;
+```
+
+Expected: 12 rows (5 created, 2 updated, 5 closed), every one `COMPLETED` with one
+notification. `event_id` is the receipt's primary key, so a redelivered event cannot add a row.
+
+Isolated (Unit and Functional jobs; already wired in `deploy-qa.yml`, listed in
+[hm-37-selective-delivery.md](hm-37-selective-delivery.md)).
