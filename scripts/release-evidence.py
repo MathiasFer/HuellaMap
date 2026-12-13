@@ -60,6 +60,14 @@ def tree_of(commit):
     return subprocess.check_output(["git", "rev-parse", f"{commit}^{{tree}}"], text=True).strip()
 
 
+# A digest-pin promotion changes only this file and deploys the images tested for its parent.
+PIN_FILE = "infrastructure/terraform/environments/qa/env.tfvars"
+
+
+def changed_paths(tree, commit):
+    return subprocess.check_output(["git", "diff", "--name-only", tree, commit], text=True).split()
+
+
 def check_candidate(candidate):
     if (not isinstance(candidate, dict) or set(candidate) != CANDIDATE_KEYS
             or not re.fullmatch(r"[1-9][0-9]*", str(candidate["run_id"]))
@@ -121,7 +129,7 @@ def verify(manifest, attested, commit, run_id, now, target=None):
             or gates.get("jobs") != dict.fromkeys(JOBS, "success")):
         raise ValueError("Required exact candidate evidence is missing or invalid")
     check_candidate(gates.get("candidate"))
-    if gates["candidate"]["tree"] != tree_of(commit):
+    if gates["candidate"]["tree"] != tree_of(commit) and changed_paths(gates["candidate"]["tree"], commit) != [PIN_FILE]:
         raise ValueError("Pre-merge candidate evidence was produced for a different tree")
     check_bundle(manifest, commit, gates["candidate"])
     if target and manifest["configuration_sha256"] != config_hash(target):

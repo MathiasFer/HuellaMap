@@ -115,6 +115,16 @@ not served by the QA origin; `QA_PROPAGATION_TIMEOUT_SECONDS` (default 180).
    `release.json`. The `image_digest` pinned in `environments/qa/env.tfvars` is then set to that
    digest by a reviewed PR. The release plan accepts a projection image only when it equals that
    manifest digest.
+
+   Rollout order. Image builds are not reproducible, so a rebuild never matches the pins:
+   1. Dispatch `Deploy QA` with `stage_only=true` on the promoted commit X. It pushes and records
+      the tested digests.
+   2. Open a digest-pin PR that changes only `environments/qa/env.tfvars`, and promote it as Y.
+      `Deploy QA` treats Y as a digest-pin promotion. It verifies the candidate evidence of its
+      parent X and reuses X's immutable image tags. The PROD gate accepts that evidence only when
+      the pin file is the sole difference.
+   3. Run the protected `qa-ecs-terraform-release` with the stage-only run of X.
+   4. Dispatch `Deploy QA` on Y. Its ECS readiness check then matches the running digests.
 4. After the apply, check that the Search and Analytics tasks connect to 9094 with their
    identities. Then, separately approved: route exposure (`expose = true`), consumer activation,
    and the outbox.

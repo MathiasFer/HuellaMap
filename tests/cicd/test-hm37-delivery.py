@@ -132,7 +132,12 @@ class DeliveryTest(unittest.TestCase):
         evidence.seal(self.candidate, self.head, "10", self.results, self.now, candidate=self.pre)
         evidence.verify(self.candidate, deepcopy(self.candidate), self.head, "10", self.now)
         with patch.object(evidence, "tree_of", return_value="0" * 40):
-            with self.assertRaisesRegex(ValueError, "different tree"):
+            # Only a digest-pin promotion (just the QA Terraform inputs) may deploy its parent's candidate.
+            for paths in ([], ["services/analytics-service/pom.xml"], [evidence.PIN_FILE, "scripts/x.py"]):
+                with self.subTest(paths=paths), patch.object(evidence, "changed_paths", return_value=paths):
+                    with self.assertRaisesRegex(ValueError, "different tree"):
+                        evidence.verify(self.candidate, deepcopy(self.candidate), self.head, "10", self.now)
+            with patch.object(evidence, "changed_paths", return_value=[evidence.PIN_FILE]):
                 evidence.verify(self.candidate, deepcopy(self.candidate), self.head, "10", self.now)
 
     def test_actions_job_evidence_must_pass_on_the_same_attempt(self):
