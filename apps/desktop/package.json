@@ -1,0 +1,48 @@
+{
+  "name": "huellamap-desktop",
+  "productName": "HuellaMap",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Windows (Electron) packaging of the HuellaMap web frontend.",
+  "author": "HuellaMap",
+  "main": "src/main.cjs",
+  "scripts": {
+    "prepare:qa": "node scripts/prepare.mjs qa",
+    "test": "node --test \"test/**/*.test.cjs\"",
+    "start": "electron .",
+    "dist:win": "npm run prepare:qa && electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.huellamap.desktop",
+    "productName": "HuellaMap",
+    "artifactName": "HuellaMap-Setup-${version}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "files": [
+      "src/**/*",
+      "build/web/**/*",
+      "build/runtime-config.json",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "HuellaMap"
+    }
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

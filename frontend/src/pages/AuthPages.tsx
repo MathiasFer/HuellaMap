@@ -4,6 +4,7 @@ import type { User } from 'oidc-client-ts'
 import { clearPendingSignInState, getPendingSignInState, signIn, userManager } from '../auth'
 import { getSafeReturnTo } from '../auth/returnDestination'
 import { useAuth } from '../auth/useAuth'
+import { IS_NATIVE } from '../platform/platform'
 
 let signinCallbackTask: Promise<User | undefined> | null = null
 
@@ -32,12 +33,19 @@ export function LoginPage() {
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const [browserOpened, setBrowserOpened] = useState(false)
   const { returnTo, createReport } = readSignInState(location.state)
 
   useEffect(() => {
     if (loading || user) return
     let active = true
     void signIn(returnTo, createReport ? { createReport: true } : undefined)
+      .then(() => {
+        if (active && IS_NATIVE) {
+          setBusy(false)
+          setBrowserOpened(true)
+        }
+      })
       .catch(() => {
         if (active) {
           setBusy(false)
@@ -73,7 +81,14 @@ export function LoginPage() {
         {error && <p className="message message-error" role="alert">{error}</p>}
         {error
           ? <button className="button button-primary" disabled={busy} onClick={handleRetry}>Reintentar</button>
-          : <p className="empty-state" role="status">Redirigiendo al inicio de sesión seguro…</p>}
+          : browserOpened
+            ? <>
+              <p className="message message-info" role="status">
+                Completa el inicio de sesión en el navegador. Al terminar volverás a HuellaMap automáticamente.
+              </p>
+              <button className="button button-light" disabled={busy} onClick={handleRetry}>Abrir el navegador de nuevo</button>
+            </>
+            : <p className="empty-state" role="status">Redirigiendo al inicio de sesión seguro…</p>}
       </div>
     </section>
   )

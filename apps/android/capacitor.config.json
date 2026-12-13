@@ -1,0 +1,17 @@
+{
+  "appId": "com.huellamap.app",
+  "appName": "HuellaMap",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

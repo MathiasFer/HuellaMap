@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
-import { ApiError, getAnalyticsDashboard, type AnalyticsDashboard } from '../api'
+import { ApiError, getAnalyticsDashboard, isRouteUnavailable, type AnalyticsDashboard } from '../api'
 import { signIn } from '../auth'
 import { ANALYTICS_SCOPE, canViewAnalytics, hasAnalyticsAudience } from '../auth/accessClaims'
 import { useAuth } from '../auth/useAuth'
@@ -30,10 +30,10 @@ type Failure =
 type Outcome = { status: 'ready'; dashboard: AnalyticsDashboard } | { status: 'error'; failure: Failure }
 
 function classify(cause: unknown, token: string | undefined): Failure {
+  if (isRouteUnavailable(cause)) return { kind: 'not-deployed' }
   if (cause instanceof ApiError) {
     if (cause.status === 400) return { kind: 'invalid' }
     if (cause.status === 403) return { kind: 'forbidden' }
-    if (cause.status === 404) return { kind: 'not-deployed' }
     // A gateway may reject a token without the analytics audience before CORS headers are added,
     // which the browser reports as a network error.
     if ((cause.status === 401 || cause.status === 0) && !hasAnalyticsAudience(token)) return { kind: 'audience' }
