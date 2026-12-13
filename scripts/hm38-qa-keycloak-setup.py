@@ -169,26 +169,74 @@ def realm_roles(admin, user_id):
     return {role["name"] for role in admin.ok("GET", admin.realm(f"/users/{user_id}/role-mappings/realm/composite"))}
 
 
-# USER comes from the realm default role (defaultRole USER in the canonical realm), so every
-# account holds it. The ORGANIZATION account may hold only these effective realm roles.
-ORG_ALLOWED_REALM_ROLES = {"ORGANIZATION", "USER", f"default-roles-{REALM}"}
+# Policy for the ORGANIZATION test account, applied alike to its effective role mappings and to
+# its access tokens. Keycloak gives every account the realm default role (canonical defaultRole
+# USER; Keycloak also creates default-roles-<realm>, offline_access and uma_authorization), and
+# the default role usually carries the account console's self-service client roles. These are
+# accepted after verify_inherited_roles() has checked what they grant; anything else is elevated.
+KEYCLOAK_BUILTIN_REALM_ROLES = {"offline_access", "uma_authorization", f"default-roles-{REALM}"}
+ORG_ALLOWED_REALM_ROLES = {"ORGANIZATION", "USER"} | KEYCLOAK_BUILTIN_REALM_ROLES
+SELF_SERVICE_CLIENT_ROLES = {"account": {"view-profile", "manage-account", "manage-account-links",
+                                         "view-applications", "view-consent", "manage-consent",
+                                         "view-groups", "delete-account"}}
 
 
-def org_role_problems(realm_role_names):
+def org_access_problems(realm_role_names, client_roles):
+    """client_roles: {clientId: set of role names}, effective."""
+    realm_role_names = set(realm_role_names)
     problems = []
     if "ORGANIZATION" not in realm_role_names:
         problems.append("ORGANIZATION missing")
     if "ADMIN" in realm_role_names:
         problems.append("ADMIN present")
-    extra = sorted(set(realm_role_names) - ORG_ALLOWED_REALM_ROLES - {"ADMIN"})
+    extra = sorted(realm_role_names - ORG_ALLOWED_REALM_ROLES - {"ADMIN"})
     if extra:
         problems.append(f"unexpected realm roles {extra}")
+    for client, roles in sorted(client_roles.items()):
+        unexpected = sorted(set(roles) - SELF_SERVICE_CLIENT_ROLES.get(client, set()))
+        if unexpected:
+            label = "administrative" if client == "realm-management" else "unexpected"
+            problems.append(f"{label} client roles {client}:{unexpected}")
     return problems
 
 
-def client_role_problems(admin, user_id):
-    mappings = admin.ok("GET", admin.realm(f"/users/{user_id}/role-mappings")).get("clientMappings") or {}
-    return [f"client roles in {sorted(mappings)}"] if mappings else []
+def client_ids(admin):
+    return {client["id"]: client["clientId"] for client in admin.ok("GET", admin.realm("/clients?max=500"))}
+
+
+def effective_client_roles(admin, user_id, clients):
+    result = {}
+    for uuid, client_id in clients.items():
+        roles = admin.ok("GET", admin.realm(f"/users/{user_id}/role-mappings/clients/{uuid}/composite"))
+        if roles:
+            result[client_id] = {role["name"] for role in roles}
+    return result
+
+
+def verify_inherited_roles(admin, clients):
+    """What the accepted roles grant: plain roles must not be composite, and the default role may
+    contain only accepted realm roles and self-service client roles."""
+    problems = []
+    default_role = (admin.ok("GET", admin.realm("")).get("defaultRole") or {}).get("name", f"default-roles-{REALM}")
+    print(f"INFO realm default role: {default_role}")
+    if default_role in {"ORGANIZATION", "ADMIN"}:
+        problems.append(f"the realm default role is {default_role}")
+    for name in sorted(ORG_ALLOWED_REALM_ROLES - {default_role}):
+        status, role = admin.call("GET", admin.realm(f"/roles/{urllib.parse.quote(name)}"))
+        if status == 200 and role.get("composite"):
+            problems.append(f"realm role {name} is composite")
+    status, composites = admin.call("GET", admin.realm(f"/roles/{urllib.parse.quote(default_role)}/composites"))
+    if status == 200:
+        realm = {role["name"] for role in composites if not role.get("clientRole")}
+        client = {}
+        for role in composites:
+            if role.get("clientRole"):
+                client.setdefault(clients.get(role["containerId"], role["containerId"]), set()).add(role["name"])
+        extra = sorted(realm - (ORG_ALLOWED_REALM_ROLES - {"ORGANIZATION"}))
+        if extra:
+            problems.append(f"default role grants realm roles {extra}")
+        problems += [f"default role: {problem}" for problem in org_access_problems({"ORGANIZATION"}, client)]
+    return problems
 
 
 def realm_requires_verified_email(admin):
@@ -298,9 +346,9 @@ def validate_client(oidc, discovery, client_id, callback, username, password):
     token_roles = set(access.get("realm_access", {}).get("roles", []))
     roles = sorted(token_roles & APP_ROLES)
     assert "analytics-service" not in id_aud, f"{client_id}: the ID token carries the analytics audience"
-    problems = org_role_problems(token_roles)
+    token_clients = {client: set(value.get("roles", [])) for client, value in (access.get("resource_access") or {}).items()}
+    problems = org_access_problems(token_roles, token_clients)
     assert not problems, f"{client_id}: {', '.join(problems)}"
-    assert not access.get("resource_access", {}).get("realm-management"), f"{client_id}: realm-management roles"
     assert access.get("azp") == client_id and access.get("sub") == id_claims.get("sub"), f"{client_id}: azp/sub"
     oidc.CLIENT_ID = client_id
     oidc.logout_and_assert_refresh_revoked(discovery, tokens["refresh_token"])
@@ -330,12 +378,14 @@ def existing_org_account(admin):
         raise SystemExit(f"Expected exactly one hm38-e2e-org-* account, found {len(found)}.")
     user = found[0]
     effective = realm_roles(admin, user["id"])
-    problems = org_role_problems(effective) + client_role_problems(admin, user["id"])
+    clients = client_ids(admin)
+    problems = (org_access_problems(effective, effective_client_roles(admin, user["id"], clients))
+                + verify_inherited_roles(admin, clients))
     if problems or not user.get("enabled") or user.get("requiredActions"):
         raise SystemExit(f"The ORGANIZATION account is not ready: {', '.join(problems) or 'roles ok'}, "
                          f"enabled {user.get('enabled')}, actions {user.get('requiredActions')}")
     print(f"OK existing ORGANIZATION account: enabled, application roles {sorted(effective & APP_ROLES)} "
-          "(USER from the realm default role), no ADMIN, no client roles, no pending action")
+          "plus verified default roles, no ADMIN or elevated client roles, no pending action")
     return user
 
 
