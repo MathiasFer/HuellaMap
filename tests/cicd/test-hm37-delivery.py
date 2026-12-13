@@ -286,6 +286,133 @@ class DeliveryTest(unittest.TestCase):
                 self.assertNotEqual(qa_release.container_settings([live]),
                                     qa_release.container_settings([{**rendered, **change}]))
 
+    def test_unset_optional_fields_are_not_changes(self):
+        change = {"before": {"ipc_mode": "", "pid_mode": None, "track_latest": False, "tags": {}, "cpu": "1024"},
+                  "after": {"ipc_mode": None, "pid_mode": "", "track_latest": None, "tags": None, "cpu": "1024"}}
+        qa_release.check_fields(change, set(), "task")
+        for key, before, after, unknown in (("ipc_mode", "", "task", False), ("pid_mode", "host", None, False),
+                                            ("track_latest", False, True, False), ("cpu", "1024", "2048", False),
+                                            ("ipc_mode", None, None, True)):
+            altered = deepcopy(change)
+            altered["before"][key], altered["after"][key] = before, after
+            if unknown:
+                altered["after_unknown"] = {key: True}
+            with self.subTest(key=key, before=before, after=after), self.assertRaisesRegex(ValueError, key):
+                qa_release.check_fields(altered, set(), "task")
+        both = deepcopy(change)
+        both["after"].update(ipc_mode="task", cpu="2048")
+        with self.assertRaisesRegex(ValueError, "cpu, ipc_mode"):
+            qa_release.check_fields(both, set(), "task")
+
+    def test_observed_qa_release_plan_shape_is_accepted(self):
+        """Mirrors the provider output of the local QA plan diagnosis (2026-12-13), values masked."""
+        digest = {name: "sha256:" + char * 64 for name, char in
+                  (("identity-service", "1"), ("reports-service", "2"), ("search-service", "3"), ("analytics-service", "4"))}
+        manifest = {"environment": "qa",
+                    "services": [{"name": n, "repository": f"huellamap/{n}", "digest": digest[n]}
+                                 for n in ("identity-service", "reports-service")],
+                    "projections": [{"name": n, "repository": f"huellamap/{n}", "digest": digest[n]}
+                                    for n in ("search-service", "analytics-service")]}
+        image = lambda name, value: f"{qa_release.REGISTRY}/huellamap/{name}@{value}"
+        nested = {"docker_volume_configuration": [], "efs_volume_configuration": [],
+                  "fsx_windows_file_server_volume_configuration": [], "s3files_volume_configuration": []}
+        service_unknown = {"task_definition": True, "deployment_circuit_breaker": [{}],
+                           "deployment_controller": [{}], "load_balancer": [{"advanced_configuration": []}],
+                           "deployment_configuration": [{"canary_configuration": [], "lifecycle_hook": [],
+                                                         "linear_configuration": []}],
+                           "network_configuration": [{"security_groups": [False], "subnets": [False, False]}]}
+        service_state = {"task_definition": "previous", "desired_count": 1,
+                         "deployment_circuit_breaker": [{"enable": True, "rollback": True}],
+                         "deployment_controller": [{"type": "ECS"}],
+                         "network_configuration": [{"assign_public_ip": True, "security_groups": ["sg-1"],
+                                                    "subnets": ["subnet-1", "subnet-2"]}]}
+
+        def task(before_containers, after_containers, volume=None):
+            state = {"cpu": "512", "requires_compatibilities": ["FARGATE"], "enable_fault_injection": False,
+                     "runtime_platform": [{"cpu_architecture": "X86_64", "operating_system_family": "LINUX"}],
+                     "arn": "arn:1", "revision": 1}
+            unknown = {"arn": True, "arn_without_revision": True, "id": True, "revision": True,
+                       "enable_fault_injection": True, "requires_compatibilities": [False], "runtime_platform": [{}]}
+            before = {**state, "container_definitions": qa_release.json.dumps(before_containers)}
+            after = {**state, "container_definitions": qa_release.json.dumps(after_containers),
+                     "enable_fault_injection": None, "arn": None, "revision": None}
+            if volume:
+                before["volume"] = [{**nested, "configure_at_launch": False, "host_path": "", "name": volume}]
+                after["volume"] = [{**nested, "host_path": "", "name": volume}]
+                unknown["volume"] = [{**nested, "configure_at_launch": True}]
+            return {"actions": ["create", "delete"], "before": before, "after": after, "after_unknown": unknown}
+
+        def service():
+            return {"actions": ["update"], "before": deepcopy(service_state),
+                    "after": {**deepcopy(service_state), "task_definition": None},
+                    "after_unknown": deepcopy(service_unknown)}
+
+        live = lambda name, value, **extra: {"name": name, "image": image(name, value), "cpu": 0, "systemControls": [],
+                                             "volumesFrom": [], **extra}
+        rendered = lambda name, value, **extra: {"name": name, "image": image(name, value), **extra}
+        port = {"portMappings": [{"containerPort": 8080, "hostPort": 8080, "protocol": "tcp"}]}
+        rows = {
+            'aws_ecs_task_definition.qa_identity["live"]': task(
+                [live("identity-service", "sha256:" + "a" * 64, **port) | {"name": "identity"}],
+                [rendered("identity-service", digest["identity-service"],
+                          portMappings=[{"containerPort": 8080, "protocol": "tcp"}]) | {"name": "identity"}], "rds-ca"),
+            'aws_ecs_service.qa_identity["live"]': service(),
+            "module.reports_ecs_intermediary[0].aws_ecs_task_definition.this": task(
+                [live("reports-service", "sha256:" + "b" * 64) | {"name": "reports"}],
+                [rendered("reports-service", digest["reports-service"]) | {"name": "reports"}], "storage-identity"),
+            "module.reports_ecs_intermediary[0].aws_ecs_service.this": service(),
+        }
+        for name in ("search", "analytics"):
+            env = [{"name": f"{name.upper()}_CONSUMER_ENABLED", "value": "false"},
+                   {"name": "KAFKA_BOOTSTRAP_SERVERS", "value": "10.10.10.10:9092"}]
+            tls_env = [{"name": key, "value": value} for key, value in
+                       {f"{name.upper()}_CONSUMER_ENABLED": "false", **qa_release.KAFKA_TLS_ENVIRONMENT}.items()]
+            secrets = [{"name": key, "valueFrom": value} for key, value in qa_release.kafka_tls_secrets(name).items()]
+            module = f'module.projection_ecs["{name}"].'
+            rows[module + "aws_ecs_task_definition.this"] = task(
+                [{"name": name, "image": image(f"{name}-service", "sha256:" + "c" * 64), "environment": env,
+                  "mountPoints": []}],
+                [{"name": name, "image": image(f"{name}-service", digest[f"{name}-service"]), "environment": tls_env,
+                  "secrets": secrets}])
+            rows[module + "aws_ecs_service.this"] = service()
+            for rule in ('aws_vpc_security_group_egress_rule.task_to_data["kafka"]',
+                         'aws_vpc_security_group_ingress_rule.data_from_task["kafka"]'):
+                rows[module + rule] = {"actions": ["update"], "before": {"from_port": 9092, "to_port": 9092},
+                                       "after": {"from_port": 9094, "to_port": 9094}, "after_unknown": {}}
+        plan = {"complete": True, "errored": False,
+                "resource_changes": [{"address": a, "mode": "managed", "change": c} for a, c in rows.items()]}
+        self.assertEqual(len(qa_release.validate(deepcopy(plan), manifest)), len(rows))
+
+        identity = 'aws_ecs_task_definition.qa_identity["live"]'
+        mutations = {
+            "fault injection was on": lambda r: r[identity]["before"].update(enable_fault_injection=True),
+            "fault injection configured": lambda r: r[identity]["after"].update(enable_fault_injection=True),
+            "volume configured at launch": lambda r: r[identity]["before"]["volume"][0].update(configure_at_launch=True),
+            "volume host path": lambda r: r[identity]["after"]["volume"][0].update(host_path="/data"),
+            "volume renamed": lambda r: r[identity]["after"]["volume"][0].update(name="other"),
+            "volume added": lambda r: r[identity]["after"]["volume"].append({**nested, "host_path": "", "name": "x"}),
+            "compatibilities unknown": lambda r: r[identity]["after_unknown"].update(requires_compatibilities=[True]),
+            "compatibilities": lambda r: r[identity]["after"].update(requires_compatibilities=["EC2"]),
+            "runtime platform": lambda r: r[identity]["after"].update(runtime_platform=[{"cpu_architecture": "ARM64"}]),
+            "subnet unknown": lambda r: r['aws_ecs_service.qa_identity["live"]']["after_unknown"].update(
+                network_configuration=[{"security_groups": [False], "subnets": [True, False]}]),
+            "public ip": lambda r: r['aws_ecs_service.qa_identity["live"]']["after"]["network_configuration"][0].update(
+                assign_public_ip=False),
+            "projection mount": lambda r: r['module.projection_ecs["search"].aws_ecs_task_definition.this']["after"].update(
+                container_definitions=r['module.projection_ecs["search"].aws_ecs_task_definition.this']["after"]
+                ["container_definitions"].replace('"secrets"', '"mountPoints": [{"sourceVolume": "x"}], "secrets"')),
+            "kafka plaintext port": lambda r: r['module.projection_ecs["search"].'
+                                                'aws_vpc_security_group_ingress_rule.data_from_task["kafka"]']["after"].update(
+                from_port=9092, to_port=9094),
+        }
+        for label, mutate in mutations.items():
+            altered = deepcopy(rows)
+            mutate(altered)
+            broken = {**plan, "resource_changes": [{"address": a, "mode": "managed", "change": c}
+                                                   for a, c in altered.items()]}
+            with self.subTest(label), self.assertRaises(ValueError):
+                qa_release.validate(broken, manifest)
+
     def test_projection_kafka_tls_is_the_only_approved_projection_change(self):
         manifest = {"environment": "qa", "services": [
             {"name": service, "repository": f"huellamap/{service}", "digest": "sha256:" + "a" * 64}
