@@ -152,9 +152,38 @@ jobs:
             sleep 5
           done
           (( projected >= 5000 )) || { echo "::error::Analytics projected $projected of 5000 fixture reports."; exit 1; }
+
+          # Isolated Analytics measurement (original HM-40 profile: Analytics, its database, Kafka and
+          # the identity provider only). This measures isolated Analytics performance, not the capacity
+          # of the combined system on one runner. Every consumer must first drain the fixture.
+          compose=(docker compose -f tests/ephemeral/compose.yaml)
+          groups() {
+            "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+              --describe --group search-service --group analytics-service 2>/dev/null
+          }
+          drained=false
+          for _ in $(seq 1 120); do
+            if groups | awk '$1 ~ /-service$/ { seen[$1] = 1; if ($6 != "0") busy = 1 }
+                             END { exit !(seen["search-service"] && seen["analytics-service"] && !busy) }'; then
+              drained=true; break
+            fi
+            sleep 5
+          done
+          { echo "### Consumer lag before the isolated Analytics measurement"; echo '```'; groups; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$drained" == true ]] || { echo "::error::Consumers did not drain the fixture; the measurement would not be isolated."; exit 1; }
+          "${compose[@]}" stop search-service elasticsearch reports-service postgres s3mock
+          stats() { docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'; }
+          { echo "### Containers during the isolated Analytics measurement"; echo '```'; stats; } > "$RUNNER_TEMP/stats.md"
+          ( while sleep 20; do echo "--- $(date -u +%T)"; stats; done ) >> "$RUNNER_TEMP/stats.md" &
+          sampler=$!
+          status=0
           docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
             -e TOKEN="$(python3 scripts/candidate-evidence.py token "$RUNNER_TEMP/stack/candidate.env")" -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" \
-            -w /workspace grafana/k6:0.54.0 run tests/load/analytics-api.js
+            -w /workspace grafana/k6:0.54.0 run tests/load/analytics-api.js || status=$?
+          kill "$sampler" 2>/dev/null || :
+          echo '```' >> "$RUNNER_TEMP/stats.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/stats.md"
+          exit "$status"
       - name: Remove the disposable environment
         if: always()
         run: bash scripts/candidate-stack.sh down "$RUNNER_TEMP/stack"
