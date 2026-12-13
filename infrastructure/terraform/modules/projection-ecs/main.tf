@@ -18,14 +18,23 @@ locals {
     SEARCH_INDEX_INITIAL          = "huellamap-reports-${trimprefix(var.name, "huellamap-")}-v1"
     } : {}, local.search && var.config.elasticsearch_ca_arn != null ? {
     SPRING_ELASTICSEARCH_RESTCLIENT_SSL_BUNDLE = "qasearch"
+    } : {}, var.config.kafka_tls != null ? {
+    SPRING_KAFKA_SECURITY_PROTOCOL    = "SSL"
+    SPRING_KAFKA_SSL_TRUST_STORE_TYPE = "PEM"
+    SPRING_KAFKA_SSL_KEY_STORE_TYPE   = "PEM"
   } : {})
   secrets = merge({
     format("%s_DB_PASSWORD", local.prefix) = var.config.database_secret_arn
     }, local.search ? { SEARCH_ELASTICSEARCH_PASSWORD = var.config.elasticsearch_secret } : {},
     local.search && var.config.elasticsearch_ca_arn != null ? {
       SPRING_SSL_BUNDLE_PEM_QASEARCH_TRUSTSTORE_CERTIFICATE = var.config.elasticsearch_ca_arn
+      } : {}, var.config.kafka_tls != null ? {
+      SPRING_KAFKA_SSL_TRUST_STORE_CERTIFICATES    = var.config.kafka_tls.ca_arn
+      SPRING_KAFKA_SSL_KEY_STORE_CERTIFICATE_CHAIN = var.config.kafka_tls.certificate_arn
+      SPRING_KAFKA_SSL_KEY_STORE_KEY               = var.config.kafka_tls.key_arn
   } : {})
-  data_ports = merge({ kafka = var.kafka_port }, local.search ? { elasticsearch = var.config.elasticsearch_port } : {})
+  # With mutual TLS the task reaches only the broker's TLS listener.
+  data_ports = merge({ kafka = var.config.kafka_tls != null ? var.config.kafka_tls.port : var.kafka_port }, local.search ? { elasticsearch = var.config.elasticsearch_port } : {})
 }
 
 resource "aws_cloudwatch_log_group" "this" {
