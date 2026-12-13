@@ -138,6 +138,20 @@ jobs:
           docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
             -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
             grafana/k6:0.54.0 run tests/load/reports-api.js
+          # HM-40 profile fixture: the k6 checks require unsuppressed figures, so publish the synthetic
+          # Reports events through the disposable Kafka (the real consumer path) and wait for them.
+          node services/analytics-service/scripts/load-test.mjs --events 5000 \
+            | docker compose -f tests/ephemeral/compose.yaml exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
+                --bootstrap-server localhost:9092 --topic reports.events --property parse.key=true --property 'key.separator=|'
+          projected=0
+          for _ in $(seq 1 60); do
+            projected="$(curl -fsS --cacert "$SSL_CERT_FILE" \
+              -H "Authorization: Bearer $(python3 scripts/candidate-evidence.py token "$RUNNER_TEMP/stack/candidate.env")" \
+              "$CANDIDATE_ORIGIN/api/analytics/reports/summary?from=2026-01-01&to=2026-12-31" | jq '.data.totalReports // 0')" || projected=0
+            (( projected >= 5000 )) && break
+            sleep 5
+          done
+          (( projected >= 5000 )) || { echo "::error::Analytics projected $projected of 5000 fixture reports."; exit 1; }
           docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
             -e TOKEN="$(python3 scripts/candidate-evidence.py token "$RUNNER_TEMP/stack/candidate.env")" -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" \
             -w /workspace grafana/k6:0.54.0 run tests/load/analytics-api.js
@@ -181,8 +195,11 @@ jobs:
         run: |
           set -euo pipefail
           set -a; . "$RUNNER_TEMP/stack/candidate.env"; set +a
-          python3 tests/e2e/test_reports_api_e2e.py
+          # The HM-38 cohort runs first on the empty stack: with the Reports E2E report in the same
+          # month, type and species, Analytics' k-anonymity differencing rule (difference 1 < k)
+          # would rightly suppress the cohort.
           python3 tests/e2e/test_qa_integration_e2e.py
+          python3 tests/e2e/test_reports_api_e2e.py
       - name: Remove the disposable environment
         if: always()
         run: bash scripts/candidate-stack.sh down "$RUNNER_TEMP/stack"

@@ -114,6 +114,8 @@ def accounts(env_file):
     # Load-test token client: disposable, direct grants, only in this stack.
     call("POST", f"{realm}/clients", {"clientId": "candidate-load", "publicClient": True, "directAccessGrantsEnabled": True,
                                       "standardFlowEnabled": False,
+                                      # basic carries the UUID subject and roles the realm roles Analytics requires.
+                                      "defaultClientScopes": ["basic", "roles"],
                                       "optionalClientScopes": ["analytics-service-audience", "search-service-audience"]},
          token=token)
     organization = call("GET", f"{realm}/roles/ORGANIZATION", token=token)
