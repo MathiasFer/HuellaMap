@@ -30,11 +30,14 @@ jobs:
           node-version: "24"
       - name: Build the service images and the web bundle once
         env:
-          PROJECTION_RDS_CA_SHA256: ${{ vars.PROJECTION_RDS_CA_SHA256 }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          # Public Amazon RDS CA bundle pin committed for QA (the qa-environment variable is not
+          # readable from pull_request jobs).
+          PROJECTION_RDS_CA_SHA256="$(sed -nE 's/^ *rds_ca_sha256 *= *"([0-9a-f]{64})"$/\1/p' \
+            infrastructure/terraform/environments/qa/env.tfvars | sort -u)"
           [[ "$PROJECTION_RDS_CA_SHA256" =~ ^[0-9a-f]{64}$ ]]
           out="$RUNNER_TEMP/candidate"; mkdir -p "$out/images"
           for service in identity-service reports-service search-service analytics-service; do
@@ -111,8 +114,14 @@ jobs:
   load:
     name: Load Tests
     needs: candidate
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require a built candidate
+        env:
+          CANDIDATE: ${{ needs.candidate.result }}
+        run: |
+          [[ "$CANDIDATE" == success ]] || { echo "::error::No release candidate was built ($CANDIDATE); Load Tests cannot pass."; exit 1; }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -139,8 +148,14 @@ jobs:
   e2e:
     name: End-to-End Tests
     needs: candidate
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require a built candidate
+        env:
+          CANDIDATE: ${{ needs.candidate.result }}
+        run: |
+          [[ "$CANDIDATE" == success ]] || { echo "::error::No release candidate was built ($CANDIDATE); End-to-End Tests cannot pass."; exit 1; }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
