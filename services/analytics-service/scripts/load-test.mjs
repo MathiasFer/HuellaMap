@@ -89,7 +89,8 @@ async function waitFor(check, seconds, what) {
 }
 
 if (emitOnly) {
-  process.stdout.write(events().join('\n') + '\n')
+  // A pipe on Linux is written asynchronously: exit only after the whole fixture is flushed.
+  await new Promise((flushed) => process.stdout.write(events().join('\n') + '\n', flushed))
   process.exit(0)
 }
 
