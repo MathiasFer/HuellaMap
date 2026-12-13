@@ -94,6 +94,9 @@ services:
 
   reports-service:
     image: ${CANDIDATE_REPORTS_IMAGE:-hm-candidate/reports-service:unset}
+    # The image sizes its heap from the container limit (MaxRAMPercentage=60, InitialRAMPercentage=25);
+    # without one each JVM sizes itself from the whole runner and the stack swaps.
+    mem_limit: 1g
     environment:
       <<: *oidc
       REPORTS_DB_URL: jdbc:postgresql://postgres:5432/reports
@@ -118,6 +121,9 @@ services:
 
   search-service:
     image: ${CANDIDATE_SEARCH_IMAGE:-hm-candidate/search-service:unset}
+    # The image sizes its heap from the container limit (MaxRAMPercentage=60, InitialRAMPercentage=25);
+    # without one each JVM sizes itself from the whole runner and the stack swaps.
+    mem_limit: 1g
     environment:
       <<: *oidc
       SEARCH_DB_URL: jdbc:postgresql://projection-db:5432/search
@@ -133,6 +139,9 @@ services:
 
   analytics-service:
     image: ${CANDIDATE_ANALYTICS_IMAGE:-hm-candidate/analytics-service:unset}
+    # The image sizes its heap from the container limit (MaxRAMPercentage=60, InitialRAMPercentage=25);
+    # without one each JVM sizes itself from the whole runner and the stack swaps.
+    mem_limit: 1g
     environment:
       <<: *oidc
       ANALYTICS_DB_URL: jdbc:postgresql://projection-db:5432/analytics
