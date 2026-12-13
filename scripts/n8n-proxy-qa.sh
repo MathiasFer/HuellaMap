@@ -52,6 +52,7 @@ error_log /var/log/nginx/huellamap-n8n-proxy-error.log warn;
 worker_processes 1;
 events { worker_connections 128; }
 http {
+    include /etc/huellamap/search-tls/*.conf;
     access_log off;
     server_tokens off;
     client_max_body_size 256k;

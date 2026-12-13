@@ -16,10 +16,15 @@ locals {
     SEARCH_ELASTICSEARCH_USERNAME = var.config.elasticsearch_user
     SEARCH_INDEX_READ_ALIAS       = "${var.name}-reports"
     SEARCH_INDEX_INITIAL          = "${var.name}-reports-v1"
+    } : {}, local.search && var.config.elasticsearch_ca_arn != null ? {
+    SPRING_ELASTICSEARCH_RESTCLIENT_SSL_BUNDLE = "qasearch"
   } : {})
   secrets = merge({
     format("%s_DB_PASSWORD", local.prefix) = var.config.database_secret_arn
-  }, local.search ? { SEARCH_ELASTICSEARCH_PASSWORD = var.config.elasticsearch_secret } : {})
+    }, local.search ? { SEARCH_ELASTICSEARCH_PASSWORD = var.config.elasticsearch_secret } : {},
+    local.search && var.config.elasticsearch_ca_arn != null ? {
+      SPRING_SSL_BUNDLE_PEM_QASEARCH_TRUSTSTORE_CERTIFICATE = var.config.elasticsearch_ca_arn
+  } : {})
   data_ports = merge({ kafka = var.kafka_port }, local.search ? { elasticsearch = var.config.elasticsearch_port } : {})
 }
 

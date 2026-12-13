@@ -118,3 +118,11 @@ reports_ecs_intermediary = {
     REPORTS_DB_PASSWORD   = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/rds/cutover/reports/DB_PASSWORD"
   }
 }
+
+# Retain immutable projection artifacts in the existing QA registry.
+ecr_repositories = {
+  identity-service  = {}
+  reports-service   = {}
+  search-service    = {}
+  analytics-service = {}
+}

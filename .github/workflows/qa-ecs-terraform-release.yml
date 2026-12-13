@@ -1,0 +1,203 @@
+name: QA ECS Terraform release
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [release, rollback]
+        default: release
+        required: true
+      manifest_sha256:
+        description: SHA-256 of the exact QA release.json selected for review
+        required: true
+        type: string
+      qa_run_id:
+        description: Successful Deploy QA run ID for release mode
+        type: string
+      qa_attempt:
+        description: Successful Deploy QA attempt for release mode
+        type: string
+      rollback_release_id:
+        description: Previously approved QA release ID for rollback mode
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: deploy-qa
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  plan:
+    name: Plan approved QA ECS digests
+    if: github.ref == 'refs/heads/qa'
+    runs-on: ubuntu-latest
+    environment: qa
+    outputs:
+      plan_sha256: ${{ steps.plan.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Require protected apply environment before planning
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/qa-terraform-apply" |
+            jq -e 'any(.protection_rules[]; .type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length > 0))' >/dev/null
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/environments/qa-terraform-apply/deployment-branch-policies" |
+            jq -e '[.[].branch_policies[] | select(.type == "branch") | .name] == ["qa"]' >/dev/null
+      - uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: "485209667102"
+      - name: Resolve the immutable release or rollback manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          QA_RUN: ${{ inputs.qa_run_id }}
+          QA_ATTEMPT: ${{ inputs.qa_attempt }}
+          ROLLBACK_ID: ${{ inputs.rollback_release_id }}
+          MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/account-guard.sh
+          source scripts/lib/release.sh
+          verify_aws_account 485209667102 qa
+          [[ "$MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]]
+          mkdir -m 700 "$RUNNER_TEMP/qa-release"
+          manifest="$RUNNER_TEMP/qa-release/release.json"
+          if [[ "$OPERATION" == release ]]; then
+            [[ "$QA_RUN" =~ ^[1-9][0-9]*$ && "$QA_ATTEMPT" =~ ^[1-9][0-9]*$ && -z "$ROLLBACK_ID" ]]
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/attempts/$QA_ATTEMPT")"
+            revision="$(jq -er --arg attempt "$QA_ATTEMPT" '
+              select(.head_branch == "qa" and .event == "workflow_dispatch"
+                and (.run_attempt | tostring) == $attempt and .conclusion == "success"
+                and .path == ".github/workflows/deploy-qa.yml") | .head_sha' <<<"$run")"
+            gh run download "$QA_RUN" --name "release-manifest-$QA_ATTEMPT" --dir "$RUNNER_TEMP/qa-release"
+            jq -e --arg sha "$revision" --arg run "$QA_RUN" --arg attempt "$QA_ATTEMPT" '
+              .source_commit == $sha and .source_ref == "refs/heads/qa" and .validated == false
+              and (.release_id | endswith("-" + $run + "-" + $attempt))' "$manifest" >/dev/null
+            git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
+          else
+            [[ "$OPERATION" == rollback && "$ROLLBACK_ID" =~ ^[A-Za-z0-9._-]+$ && -z "$QA_RUN" && -z "$QA_ATTEMPT" ]]
+            base=/huellamap/qa/app/releases
+            previous="$(aws ssm get-parameter --name "$base/previous" --query Parameter.Value --output text)"
+            active="$(aws ssm get-parameter --name "$base/active" --query Parameter.Value --output text)"
+            [[ "$ROLLBACK_ID" == "$previous" || "$ROLLBACK_ID" == "$active" ]]
+            aws ssm get-parameter --name "$base/$ROLLBACK_ID" --query Parameter.Value --output text > "$manifest"
+            jq -e --arg id "$ROLLBACK_ID" '.release_id == $id and .validated == true' "$manifest" >/dev/null
+            # The SSM CLI adds a newline; hash the stored JSON bytes, not CLI framing.
+            python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.write_bytes(p.read_bytes().removesuffix(bytes([10])))' "$manifest"
+          fi
+          printf '%s  %s\n' "$MANIFEST_SHA" "$manifest" | sha256sum -c -
+          manifest_validate "$manifest" qa >/dev/null
+          entries="$(jq -er '.services[] | [.repository, .digest] | @tsv' "$manifest")"
+          while IFS=$'\t' read -r repository digest; do
+            [[ "$repository" =~ ^huellamap/(identity-service|reports-service)$ ]]
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            resolved="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageDigest=$digest" --query 'imageDetails[0].imageDigest' --output text)"
+            [[ "$resolved" == "$digest" ]]
+          done <<< "$entries"
+
+      - name: Generate, validate and encrypt the exact saved plan
+        id: plan
+        env:
+          PLAN_PUBLIC_KEY: ${{ vars.QA_TERRAFORM_PLAN_PUBLIC_KEY }}
+          PLAN_FINGERPRINT: ${{ vars.QA_TERRAFORM_PLAN_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$PLAN_FINGERPRINT" =~ ^[A-F0-9]{40}$ ]]
+          export GNUPGHOME="$(mktemp -d)"
+          work="$RUNNER_TEMP/qa-release"
+          trap 'rm -rf "$GNUPGHOME"; rm -f "$work/candidate.tfplan"' EXIT
+          printf '%s\n' "$PLAN_PUBLIC_KEY" | gpg --batch --import >/dev/null
+          primary="$(gpg --batch --with-colons --list-keys | awk -F: '$1=="pub"{read_fpr=1;next} read_fpr && $1=="fpr"{print $10;read_fpr=0}')"
+          [[ "$primary" == "$PLAN_FINGERPRINT" ]]
+          tf=(terraform -chdir=infrastructure/terraform/stacks/platform)
+          "${tf[@]}" init -input=false -backend-config=../../environments/qa/backend.hcl >/dev/null
+          "${tf[@]}" plan -lock=true -lock-timeout=120s -var-file=../../environments/qa/env.tfvars -out="$work/candidate.tfplan" >/dev/null
+          "${tf[@]}" show -json "$work/candidate.tfplan" |
+            python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          digest="$(sha256sum "$work/candidate.tfplan" | cut -d ' ' -f 1)"
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'Saved plan SHA-256: %s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+          gpg --batch --trust-model always --recipient "$PLAN_FINGERPRINT" --output "$work/candidate.tfplan.gpg" --encrypt "$work/candidate.tfplan"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-ecs-plan-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/qa-release/candidate.tfplan.gpg
+            ${{ runner.temp }}/qa-release/release.json
+          if-no-files-found: error
+          retention-days: 1
+
+  apply:
+    name: Apply approved QA ECS saved plan
+    needs: plan
+    if: github.ref == 'refs/heads/qa'
+    runs-on: ubuntu-latest
+    environment: qa-terraform-apply
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: qa-ecs-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa-release
+      - uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722
+        with:
+          aws-access-key-id: ${{ secrets.QA_TF_APPLY_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_TF_APPLY_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_TF_APPLY_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: "485209667102"
+      - name: Verify and apply the exact plan, then check serving tasks
+        env:
+          PLAN_PRIVATE_KEY: ${{ secrets.QA_TERRAFORM_PLAN_PRIVATE_KEY }}
+          QA_ECS_BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
+          EXPECTED_PLAN: ${{ needs.plan.outputs.plan_sha256 }}
+          MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          source scripts/lib/account-guard.sh
+          verify_aws_account 485209667102 qa
+          work="$RUNNER_TEMP/qa-release"
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'rm -rf "$GNUPGHOME"; rm -f "$work/candidate.tfplan" "$work/apply.log"' EXIT
+          [[ "$EXPECTED_PLAN" =~ ^[a-f0-9]{64}$ && "$MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s\n' "$PLAN_PRIVATE_KEY" | gpg --batch --import >/dev/null
+          unset PLAN_PRIVATE_KEY
+          gpg --batch --output "$work/candidate.tfplan" --decrypt "$work/candidate.tfplan.gpg"
+          printf '%s  %s\n' "$EXPECTED_PLAN" "$work/candidate.tfplan" | sha256sum -c -
+          printf '%s  %s\n' "$MANIFEST_SHA" "$work/release.json" | sha256sum -c -
+          tf=(terraform -chdir=infrastructure/terraform/stacks/platform)
+          "${tf[@]}" init -input=false -backend-config=../../environments/qa/backend.hcl >/dev/null
+          "${tf[@]}" show -json "$work/candidate.tfplan" | python3 scripts/check-qa-ecs-release-plan.py "$work/release.json"
+          if ! "${tf[@]}" apply -input=false -lock=true -lock-timeout=120s "$work/candidate.tfplan" > "$work/apply.log" 2>&1; then
+            echo "::error::Saved plan apply failed. Review QA state and prepare a new plan; this workflow never replans during apply."
+            exit 1
+          fi
+          aws ecs wait services-stable --cluster huellamap-qa-identity-fargate --services huellamap-qa-identity
+          aws ecs wait services-stable --cluster huellamap-qa-reports --services reports
+          python3 scripts/verify-qa-runtime.py "$work/release.json" "$QA_ECS_BINDINGS"
