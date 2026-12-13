@@ -1,0 +1,173 @@
+name: QA Candidate
+
+# Pre-merge release candidate for dev -> qa pull requests (ADR 0007, HM-37/HM-38).
+# Builds the exact candidate once (service images and web bundle, bound to the merge tree) and runs
+# the four mandatory categories against it. Load and End-to-End Tests use a disposable HTTPS stack of
+# the candidate images. No cloud credentials: Deploy QA consumes these artifacts after the merge.
+on:
+  pull_request:
+    branches:
+      - qa
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-candidate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  candidate:
+    name: Build release candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Build the service images and the web bundle once
+        env:
+          PROJECTION_RDS_CA_SHA256: ${{ vars.PROJECTION_RDS_CA_SHA256 }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PROJECTION_RDS_CA_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          out="$RUNNER_TEMP/candidate"; mkdir -p "$out/images"
+          for service in identity-service reports-service search-service analytics-service; do
+            args=()
+            if [[ "$service" == search-service || "$service" == analytics-service ]]; then
+              args+=(--build-arg "RDS_CA_SHA256=$PROJECTION_RDS_CA_SHA256")
+            fi
+            docker build "${args[@]}" -t "huellamap-candidate/$service:$GITHUB_SHA" "services/$service"
+            docker save -o "$out/images/$service.tar" "huellamap-candidate/$service:$GITHUB_SHA"
+          done
+          (cd frontend && npm ci && npm run build && test -f dist/index.html)
+          tar -czf "$out/frontend.tgz" -C frontend/dist .
+          python3 scripts/candidate-evidence.py record "$out" "$(git rev-parse 'HEAD^{tree}')" "$HEAD_SHA" "$BASE_SHA"
+          cat "$out/candidate.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+          retention-days: 30
+
+  unit:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Run candidate unit suites
+        run: |
+          set -euo pipefail
+          python3 tests/identity/test_realm_config.py
+          python3 scripts/qa-java-tests.py unit '["reports-service","search-service","analytics-service"]'
+          node --test automation/n8n/test/*.test.mjs
+          (cd frontend; npm ci; npm test)
+          npm test --prefix apps/desktop
+
+  functional:
+    name: Functional Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Run isolated service, contract, identity and n8n integration
+        run: |
+          set -euo pipefail
+          python3 -m pip install jsonschema
+          python3 contracts/events/reports/validate.py
+          python3 scripts/qa-java-tests.py functional '["reports-service","search-service","analytics-service"]'
+          (cd services/reports-service; mvn -B '-Dtest=ReportsServiceIntegrationTest#publishesActualReportsEventsToSearchAndAnalytics' -Dhm41.e2e=true test)
+          bash tests/identity/run-integration.sh
+          (cd services/reports-service; mvn -B -Dtest=N8nAutomationEndToEndTest -Dhm43.e2e=true test)
+
+  load:
+    name: Load Tests
+    needs: candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: qa-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+      - name: Start the disposable candidate environment
+        run: bash scripts/candidate-stack.sh up "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/stack"
+      - name: Load the candidate Reports and Analytics APIs
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/stack/candidate.env"; set +a
+          docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
+            -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
+            grafana/k6:0.54.0 run tests/load/reports-api.js
+          docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
+            -e TOKEN="$(python3 scripts/candidate-evidence.py token "$RUNNER_TEMP/stack/candidate.env")" -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            -w /workspace grafana/k6:0.54.0 run tests/load/analytics-api.js
+      - name: Remove the disposable environment
+        if: always()
+        run: bash scripts/candidate-stack.sh down "$RUNNER_TEMP/stack"
+
+  e2e:
+    name: End-to-End Tests
+    needs: candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: qa-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+      - name: Start the disposable candidate environment
+        run: bash scripts/candidate-stack.sh up "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/stack"
+      - name: Install Chromium and trust the disposable gateway CA
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright==1.49.1
+          python3 -m playwright install --with-deps chromium
+          sudo apt-get install -y libnss3-tools >/dev/null
+          mkdir -p "$HOME/.pki/nssdb"
+          certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || :
+          certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n hm-candidate -i "$RUNNER_TEMP/stack/tls/ca.pem"
+      - name: Reports, Search, Analytics, propagation and web flows on the candidate
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/stack/candidate.env"; set +a
+          python3 tests/e2e/test_reports_api_e2e.py
+          python3 tests/e2e/test_qa_integration_e2e.py
+      - name: Remove the disposable environment
+        if: always()
+        run: bash scripts/candidate-stack.sh down "$RUNNER_TEMP/stack"

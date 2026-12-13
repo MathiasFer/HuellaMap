@@ -139,6 +139,8 @@ jobs:
       source_commit: ${{ steps.select.outputs.source_commit }}
       qa_run_id: ${{ steps.select.outputs.qa_run_id }}
       qa_attempt: ${{ steps.select.outputs.qa_attempt }}
+      candidate_run_id: ${{ steps.select.outputs.candidate_run_id }}
+      candidate_attempt: ${{ steps.select.outputs.candidate_attempt }}
       has_frontend: ${{ steps.select.outputs.has_frontend }}
     steps:
       - name: Checkout
@@ -190,55 +192,11 @@ jobs:
             exit 1
           fi
 
-          base="/huellamap/qa/app/releases"
-          mkdir -p candidates dist
-
-          names="$(aws ssm get-parameters-by-path --path "$base" --recursive \
-            --query 'Parameters[].Name' --output text)"
-          for name in $names; do
-            id="${name##*/}"
-            if [[ "$id" == "active" || "$id" == "previous" ]]; then
-              continue
-            fi
-            aws ssm get-parameter --name "$name" \
-              --query Parameter.Value --output text > "candidates/$id.json"
-          done
-
-          shopt -s nullglob
-          candidate_list=(candidates/*.json)
-          shopt -u nullglob
-          if ((${#candidate_list[@]} == 0)); then
-            echo "::error::No release manifests exist under $base; promotion fails closed (missing release)."
-            exit 1
-          fi
-
-          # Exact selection on the QA revision approved in the pull request:
-          # no ancestry heuristics, fail closed on missing/incompatible/
-          # ambiguous releases.
-          release_select_exact "$EXPECTED_COMMIT" qa "${candidate_list[@]}"
-          qa_run_id="$(jq -er '.quality_gates.workflow_run_id' "$RELEASE_SELECTED_FILE")"
-          attempt="$(jq -er '.quality_gates.workflow_run_attempt' "$RELEASE_SELECTED_FILE")"
-          [[ "$qa_run_id" =~ ^[1-9][0-9]*$ && "$attempt" =~ ^[1-9][0-9]*$ ]]
-          qa_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$qa_run_id")"
-          if ! jq -e --arg commit "$EXPECTED_COMMIT" --arg attempt "$attempt" '
-            .status == "completed"
-            and .conclusion == "success"
-            and .head_sha == $commit
-            and (.run_attempt | tostring) == $attempt
-            and .head_branch == "qa"
-            and (.event == "push" or .event == "workflow_dispatch")
-            and .path == ".github/workflows/deploy-qa.yml"
-          ' <<<"$qa_run" >/dev/null; then
-            echo "::error::QA gate run $qa_run_id is missing, unsuccessful, or does not match the approved commit; promotion fails closed."
-            exit 1
-          fi
-          evidence_dir="$(mktemp -d)"
-          gh run download "$qa_run_id" --name "qa-quality-gates-$RELEASE_SELECTED_ID" --dir "$evidence_dir"
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$qa_run_id/attempts/$attempt/jobs" > "$evidence_dir/jobs.json"
-          python3 scripts/release-evidence.py verify "$RELEASE_SELECTED_FILE" "$EXPECTED_COMMIT" "$qa_run_id" "$evidence_dir/release.json" --attempt "$attempt" --target "$GITHUB_SHA" --jobs "$evidence_dir/jobs.json"
-          echo "qa_run_id=$qa_run_id" >> "$GITHUB_OUTPUT"
-          echo "qa_attempt=$attempt" >> "$GITHUB_OUTPUT"
-          echo "Verified QA workflow run $qa_run_id for exact commit $EXPECTED_COMMIT."
+          mkdir -p dist
+          bash scripts/select-qa-release.sh "$EXPECTED_COMMIT" "$GITHUB_SHA" dist/qa-release.json
+          RELEASE_SELECTED_FILE=dist/qa-release.json
+          RELEASE_SELECTED_ID="$(jq -er .release_id "$RELEASE_SELECTED_FILE")"
+          qa_run_id="$(jq -er .quality_gates.workflow_run_id "$RELEASE_SELECTED_FILE")"
           {
             echo "### Verified QA quality gates"
             echo ""
@@ -331,11 +289,11 @@ jobs:
             name: E2E Tests Gate
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Verify this category in the authorized QA attempt
+      - name: Verify this category in the pre-merge candidate attempt bound to the QA release
         env:
           GH_TOKEN: ${{ github.token }}
-          QA_RUN: ${{ needs.resolve-qa-release.outputs.qa_run_id }}
-          QA_ATTEMPT: ${{ needs.resolve-qa-release.outputs.qa_attempt }}
+          QA_RUN: ${{ needs.resolve-qa-release.outputs.candidate_run_id }}
+          QA_ATTEMPT: ${{ needs.resolve-qa-release.outputs.candidate_attempt }}
           CATEGORY: ${{ matrix.category }}
         run: |
           set -euo pipefail

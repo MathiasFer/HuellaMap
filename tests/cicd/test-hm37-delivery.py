@@ -31,10 +31,14 @@ class DeliveryTest(unittest.TestCase):
         self.now = datetime.now(timezone.utc)
         self.candidate = {"environment": "qa", "source_commit": self.head, "validated": False,
                           "release_id": "qa-test", "runtime_sha256": "f" * 64,
-                          "frontend": {"sha256": "b" * 64},
+                          "frontend": {"sha256": "b" * 64, "key": f"releases/{self.head}/1-1/frontend.tgz"},
                           "services": [{"name": name, "digest": "sha256:" + "a" * 64}
                                        for name in sorted(evidence.BASE_SERVICES)]}
         self.results = dict.fromkeys(evidence.JOBS, "success")
+        self.pre = {"run_id": "7", "attempt": "1", "head_sha": "c" * 40, "sha256": "d" * 64,
+                    "tree": subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, text=True).strip(),
+                    "frontend_sha256": "b" * 64,
+                    "images": {name: "sha256:" + "e" * 64 for name in sorted(evidence.BASE_SERVICES)}}
 
     def test_selection_keeps_unrelated_components_untouched(self):
         cases = {
@@ -82,11 +86,11 @@ class DeliveryTest(unittest.TestCase):
                 del results["e2e"]
             else:
                 results["e2e"] = value
-            with self.assertRaises(ValueError):
-                evidence.seal(deepcopy(self.candidate), self.head, "10", results, self.now)
+            with self.assertRaisesRegex(ValueError, "candidate job"):
+                evidence.seal(deepcopy(self.candidate), self.head, "10", results, self.now, candidate=self.pre)
 
     def test_exact_candidate_staleness_environment_and_digest(self):
-        evidence.seal(self.candidate, self.head, "10", self.results, self.now)
+        evidence.seal(self.candidate, self.head, "10", self.results, self.now, candidate=self.pre)
         attested = deepcopy(self.candidate)
         evidence.verify(self.candidate, attested, self.head, "10", self.now)
         for commit, run, now in ((self.head, "11", self.now), ("b" * 40, "10", self.now),
@@ -105,7 +109,7 @@ class DeliveryTest(unittest.TestCase):
             evidence.verify(wrong_env, wrong_env, self.head, "10", self.now)
 
     def test_rejects_different_promotion_configuration_and_forged_hash(self):
-        evidence.seal(self.candidate, self.head, "10", self.results, self.now)
+        evidence.seal(self.candidate, self.head, "10", self.results, self.now, candidate=self.pre)
         with patch.object(evidence, "config_hash", side_effect=["f" * 64, "0" * 64]):
             updated = deepcopy(self.candidate)
             updated["configuration_sha256"] = "f" * 64
@@ -116,6 +120,19 @@ class DeliveryTest(unittest.TestCase):
         updated["quality_gates"]["candidate_sha256"] = evidence.fingerprint(updated)
         with self.assertRaisesRegex(ValueError, "candidate evidence"):
             evidence.verify(updated, updated, self.head, "10", self.now)
+
+    def test_pre_merge_candidate_must_match_tree_and_web_bundle(self):
+        with self.assertRaisesRegex(ValueError, "pre-merge candidate"):
+            evidence.seal(deepcopy(self.candidate), self.head, "10", self.results, self.now)
+        other_bundle = deepcopy(self.candidate)
+        other_bundle["frontend"]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "web bundle"):
+            evidence.seal(other_bundle, self.head, "10", self.results, self.now, candidate=self.pre)
+        evidence.seal(self.candidate, self.head, "10", self.results, self.now, candidate=self.pre)
+        evidence.verify(self.candidate, deepcopy(self.candidate), self.head, "10", self.now)
+        with patch.object(evidence, "tree_of", return_value="0" * 40):
+            with self.assertRaisesRegex(ValueError, "different tree"):
+                evidence.verify(self.candidate, deepcopy(self.candidate), self.head, "10", self.now)
 
     def test_actions_job_evidence_must_pass_on_the_same_attempt(self):
         jobs = [dict(name=name, status="completed", conclusion="success", run_attempt=2)
@@ -152,8 +169,8 @@ class DeliveryTest(unittest.TestCase):
         extra = deepcopy(self.candidate)
         extra["services"].append({"name": "search-service"})
         with self.assertRaisesRegex(ValueError, "coverage"):
-            evidence.seal(extra, self.head, "10", self.results, self.now)
-        evidence.seal(self.candidate, self.head, "10", self.results, self.now)
+            evidence.seal(extra, self.head, "10", self.results, self.now, candidate=self.pre)
+        evidence.seal(self.candidate, self.head, "10", self.results, self.now, candidate=self.pre)
         self.assertIn("analytics-api-and-dashboard", self.candidate["coverage"]["unverified_live"])
         expected = {("10.0.0.2", 8080)}
         healthy = {"Target": {"Id": "10.0.0.2", "Port": 8080}, "TargetHealth": {"State": "healthy"}}
