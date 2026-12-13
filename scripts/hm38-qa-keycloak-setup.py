@@ -40,6 +40,7 @@ import getpass
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -58,6 +59,59 @@ CLIENTS = {
     "huellamap-desktop": "http://127.0.0.1:49152/oauth/callback",
 }
 APP_ROLES = {"USER", "ORGANIZATION", "ADMIN"}
+GH = "gh"  # resolved to a full path by preflight()
+
+
+def preflight(need_github):
+    """Everything the run depends on, checked before any credential is asked for or changed.
+
+    Token signatures are verified in Python (tests/identity/test_oidc_integration.verify_rs256),
+    so no openssl or other external tool is needed; only the GitHub CLI when secrets are written.
+    """
+    global GH
+    problems = []
+    try:
+        oidc = _oidc()
+        assert callable(getattr(oidc, "verify_rs256", None)), "verify_rs256 missing"
+    except Exception as error:  # noqa: BLE001 - reported as a preflight problem
+        problems.append(f"OIDC test helper not importable: {error}")
+    try:
+        issuer = f"{BASE}/realms/{REALM}"
+        with urllib.request.urlopen(issuer + "/.well-known/openid-configuration", timeout=20) as response:
+            discovery = json.load(response)
+        with urllib.request.urlopen(discovery["jwks_uri"], timeout=20) as response:
+            keys = json.load(response)["keys"]
+        signing = [key for key in keys if key.get("kty") == "RSA" and key.get("use", "sig") == "sig"
+                   and key.get("alg", "RS256") == "RS256"
+                   and len(base64url_decode(key["n"])) * 8 >= 2048]
+        if not signing:
+            problems.append("the realm publishes no RS256 signing key of 2048 bits or more")
+    except Exception as error:  # noqa: BLE001
+        problems.append(f"QA realm discovery/JWKS unreachable over verified TLS: {error}")
+    if need_github:
+        found = shutil.which("gh")
+        if not found:
+            problems.append("GitHub CLI 'gh' not found on PATH")
+        else:
+            GH = found
+            if subprocess.run([GH, "auth", "status"], capture_output=True, text=True).returncode != 0:
+                problems.append("gh is not signed in (run: gh auth login)")
+            else:
+                listed = subprocess.run([GH, "secret", "list", "--env", "qa"], capture_output=True, text=True,
+                                        cwd=ROOT)
+                if listed.returncode != 0:
+                    problems.append("gh cannot list the qa environment secrets of this repository")
+                elif "QA_E2E_ORG_PASSWORD" not in listed.stdout and "QA_E2E_ORG_USERNAME" not in listed.stdout:
+                    print("INFO qa environment has no QA_E2E_ORG_* secrets yet")
+    if problems:
+        raise SystemExit("Preflight failed; nothing was changed:\n  - " + "\n  - ".join(problems))
+    print("OK preflight: OIDC helper, QA realm and RS256 keys over TLS (stdlib verification, no openssl)"
+          + (f", GitHub CLI signed in with qa secrets access" if need_github else ""))
+
+
+def base64url_decode(value):
+    import base64
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
 class Admin:
@@ -284,8 +338,8 @@ def create_org_account(admin):
 
 def store_secrets(username, password):
     for name, value in (("QA_E2E_ORG_USERNAME", username), ("QA_E2E_ORG_PASSWORD", password)):
-        subprocess.run(["gh", "secret", "set", name, "--env", "qa"], input=value, text=True, check=True,
-                       stdout=subprocess.DEVNULL)
+        subprocess.run([GH, "secret", "set", name, "--env", "qa"], input=value, text=True, check=True,
+                       stdout=subprocess.DEVNULL, cwd=ROOT)
         print(f"SET GitHub qa environment secret {name}")
 
 
@@ -393,8 +447,8 @@ def rotate_org_password(admin, user):
     password = secrets.token_urlsafe(30) + "!A1"
     admin.ok("PUT", admin.realm(f"/users/{user['id']}/reset-password"),
              {"type": "password", "value": password, "temporary": False})
-    subprocess.run(["gh", "secret", "set", "QA_E2E_ORG_PASSWORD", "--env", "qa"], input=password, text=True,
-                   check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([GH, "secret", "set", "QA_E2E_ORG_PASSWORD", "--env", "qa"], input=password, text=True,
+                   check=True, stdout=subprocess.DEVNULL, cwd=ROOT)
     print("ROTATED the existing ORGANIZATION password and updated only QA_E2E_ORG_PASSWORD")
     return password
 
@@ -410,6 +464,10 @@ def main():
     parser.add_argument("--rotate-org-password", action="store_true",
                         help="with --validate-only: reset the existing account's password and its secret")
     args = parser.parse_args()
+    if args.rotate_org_password and not args.validate_only:
+        raise SystemExit("--rotate-org-password is only valid with --validate-only.")
+    writes_secrets = not args.check and not args.skip_org and (not args.validate_only or args.rotate_org_password)
+    preflight(writes_secrets)
     username = os.environ.get("QA_KEYCLOAK_ADMIN_USERNAME") or input("QA Keycloak admin username: ")
     password = os.environ.get("QA_KEYCLOAK_ADMIN_PASSWORD") or getpass.getpass("QA Keycloak admin password: ")
     admin = Admin(username, password)
