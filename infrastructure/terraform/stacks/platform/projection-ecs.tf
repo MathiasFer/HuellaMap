@@ -14,6 +14,7 @@ variable "projection_ecs" {
     elasticsearch_url    = optional(string)
     elasticsearch_user   = optional(string)
     elasticsearch_secret = optional(string)
+    elasticsearch_ca_arn = optional(string)
     elasticsearch_port   = optional(number, 9200)
   }))
   default = {}
@@ -55,6 +56,9 @@ resource "terraform_data" "projection_guard" {
         contains(keys(var.ecr_repositories), "${service}-service") &&
         startswith(config.database_secret_arn, "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/${var.environment}/${service}/") &&
         (service != "search" || try(startswith(config.elasticsearch_secret, "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/${var.environment}/search/"), false)) &&
+        (service != "search" || config.elasticsearch_ca_arn == null || try(
+          startswith(config.elasticsearch_ca_arn, "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/${var.environment}/search/"), false
+        )) &&
         startswith(config.execution_role_arn, "arn:aws:iam::${var.expected_account_id}:role/")
       ])
       error_message = "Provision each ECR repository and use only same-account, service-scoped SSM and execution role references."

@@ -72,6 +72,9 @@ reports_real_pilot = {
 }
 
 # Private migration target. Existing application connection settings stay in place.
+# Private n8n migration access from the QA data host.
+postgres_rds_rehearsal_from_data_host = true
+
 postgres_rds = {
   engine_version = "16.16"
   instance_class = "db.t4g.small"
@@ -116,5 +119,42 @@ reports_ecs_intermediary = {
     BROKER_SERVER_CA      = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/reports-service/ecs/BROKER_SERVER_CA"
     BROKER_STORE_PASSWORD = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/reports-service/ecs/BROKER_STORE_PASSWORD"
     REPORTS_DB_PASSWORD   = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/rds/cutover/reports/DB_PASSWORD"
+  }
+}
+
+# Retain immutable projection artifacts in the existing QA registry.
+ecr_repositories = {
+  identity-service  = {}
+  reports-service   = {}
+  search-service    = {}
+  analytics-service = {}
+}
+
+# Deployed dark QA services. Keep consumers and public route exposure disabled.
+projection_ecs = {
+  search = {
+    image_digest         = "sha256:05cc5c265dc4defcbd0d4a934b80f7a34080f85abb4e288a6a2a2df55c4366b3"
+    execution_role_arn   = "arn:aws:iam::485209667102:role/LabRole"
+    database_user        = "search"
+    database_secret_arn  = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/search/db-password"
+    kafka_bootstrap      = "10.10.10.10:9092"
+    cors_origins         = ["https://qa.huellamap.dynv6.net"]
+    elasticsearch_url    = "https://10.10.10.10:9201"
+    elasticsearch_port   = 9201
+    elasticsearch_user   = "huellamap_qa_projection_search"
+    elasticsearch_secret = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/search/elasticsearch-password"
+    elasticsearch_ca_arn = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/search/elasticsearch-ca-pem"
+    expose               = false
+    desired_count        = 1
+  }
+  analytics = {
+    image_digest        = "sha256:3490267fca539836b4106f6de7cca07de4e2f860863c7917615a31fe168e366f"
+    execution_role_arn  = "arn:aws:iam::485209667102:role/LabRole"
+    database_user       = "analytics"
+    database_secret_arn = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/analytics/db-password"
+    kafka_bootstrap     = "10.10.10.10:9092"
+    cors_origins        = ["https://qa.huellamap.dynv6.net"]
+    expose              = false
+    desired_count       = 1
   }
 }

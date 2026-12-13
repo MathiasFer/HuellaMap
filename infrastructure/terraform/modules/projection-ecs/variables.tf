@@ -21,6 +21,7 @@ variable "config" {
     elasticsearch_url    = optional(string)
     elasticsearch_user   = optional(string)
     elasticsearch_secret = optional(string)
+    elasticsearch_ca_arn = optional(string)
     elasticsearch_port   = optional(number, 9200)
   })
 }
