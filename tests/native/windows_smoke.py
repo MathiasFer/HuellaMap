@@ -8,12 +8,14 @@ against the environment compiled into the package (QA):
 * sign-in builds an Authorization Code + PKCE request for the huellamap-desktop client with the
   registered loopback redirect (captured instead of opening a browser);
 * the loopback redirect returns to the app and Keycloak rejects an invalid code;
+* with --real-login (HM-38): a real QA account signs in through Keycloak, the app shows the
+  authenticated session and the user's own reports, and signs out;
 * uninstall.
-
-A real sign-in needs a QA account and is not automated here.
 
 Usage:
     python tests/native/windows_smoke.py --installer apps/desktop/dist/HuellaMap-Setup-0.1.0-x64.exe
+    QA_E2E_USER_A_USERNAME=... QA_E2E_USER_A_PASSWORD=... \
+        python tests/native/windows_smoke.py --installer ... --real-login
 """
 import argparse
 import os
@@ -28,6 +30,8 @@ import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+
+from qa_login import keycloak_redirect, qa_account
 
 INSTALL_DIR = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "huellamap-desktop"
 
@@ -48,7 +52,8 @@ def wait(predicate, timeout=60, message="condition"):
     raise AssertionError(f"timed out waiting for {message}")
 
 
-def run(installer):
+def run(installer, real_login=False):
+    account = qa_account() if real_login else None
     subprocess.run([str(installer), "/S"], check=True, timeout=300)
     executable = wait(lambda: next(iter(INSTALL_DIR.glob("HuellaMap.exe")), None), timeout=120, message="installed executable")
     print(f"PASS silent per-user install ({executable})")
@@ -96,6 +101,24 @@ def run(installer):
             page = wait(lambda: next((p for c in browser.contexts for p in c.pages if p.url.startswith("app://huellamap/")), None))
             expect(page.get_by_text("No se pudo completar el inicio de sesión")).to_be_visible(timeout=60000)
             print("PASS loopback redirect returns to the app and Keycloak rejects the invalid code")
+
+            if account:
+                page.goto("app://huellamap/login")
+                line = wait(lambda: _next_external(lines), timeout=60, message="authorization URL")
+                redirect = keycloak_redirect(line, "http://127.0.0.1:49152/oauth/callback", *account)
+                with urllib.request.urlopen(redirect, timeout=10) as response:  # what the browser would do
+                    assert "Inicio de sesión recibido" in response.read().decode("utf-8")
+                page = wait(lambda: next((p for c in browser.contexts for p in c.pages if p.url.startswith("app://huellamap/")), None))
+                expect(page.get_by_role("button", name="Salir")).to_be_visible(timeout=60000)
+                page.goto("app://huellamap/dashboard")
+                expect(page.get_by_role("heading", name="Mis reportes")).to_be_visible(timeout=30000)
+                expect(page.get_by_text("No se pudo")).to_have_count(0)
+                print("PASS real QA sign-in: authenticated session and the user's own reports (Reports API with the token)")
+                page.get_by_role("button", name="Salir").click()
+                expect(page.get_by_role("link", name="Iniciar sesión")).to_be_visible(timeout=30000)
+                print("PASS sign-out clears the local session")
+            else:
+                print("NOT RUN real QA sign-in (pass --real-login with a QA account)")
             browser.close()
     finally:
         process.terminate()
@@ -133,4 +156,6 @@ def _next_external(lines):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--installer", required=True, type=Path)
-    run(parser.parse_args().installer.resolve())
+    parser.add_argument("--real-login", action="store_true", help="sign in with a real QA account (HM-38)")
+    arguments = parser.parse_args()
+    run(arguments.installer.resolve(), arguments.real_login)

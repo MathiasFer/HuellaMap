@@ -8,13 +8,17 @@ the environment compiled into the APK (QA):
 * sign-in starts Authorization Code + PKCE in the system browser with the huellamap-android client
   and its custom-scheme redirect, and the redirect intent is routed back into the app;
 * the location permission is requested at runtime through Android;
-* HTTPS requests with an invalid certificate are rejected (wrong host, expired, self-signed).
-
-A real sign-in needs a QA account and is not automated here.
+* HTTPS requests with an invalid certificate are rejected (wrong host, expired, self-signed);
+* with --real-login (HM-38): a real QA account signs in through Keycloak, the redirect intent
+  completes the PKCE exchange in the app, which shows the authenticated session and the user's
+  own reports, and signs out. The authorization URL the app builds is taken from its Browser
+  plugin call; the Keycloak form is filled in a host browser.
 
 Usage:
     python tests/native/android_smoke.py --serial emulator-5584 \
         --apk apps/android/android/app/build/outputs/apk/debug/app-debug.apk
+    QA_E2E_USER_A_USERNAME=... QA_E2E_USER_A_PASSWORD=... \
+        python tests/native/android_smoke.py --serial ... --apk ... --real-login
 """
 import argparse
 import itertools
@@ -29,6 +33,8 @@ import urllib.request
 from pathlib import Path
 
 import websocket
+
+from qa_login import keycloak_redirect, qa_account
 
 PACKAGE = "com.huellamap.app"
 SDK = Path(os.environ.get("ANDROID_HOME") or Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk")
@@ -117,7 +123,44 @@ def focused_window(serial):
     return match.group(1) if match else ""
 
 
-def run(apk, serial):
+def real_sign_in(page, serial, account):
+    page.evaluate("location.assign('/')")
+    page.wait_for("!!document.querySelector('a[href=\"/login\"]')", message="sign-in link")
+    # Stand in for the Browser plugin for this one call, then use the in-app link (no reload, so
+    # the stand-in stays): the app builds the request and stores its PKCE state as usual.
+    page.evaluate("""(() => {
+        const plugins = window.Capacitor.Plugins
+        const real = plugins.Browser
+        window.__hm38AuthorizationUrl = null
+        plugins.Browser = { open: async ({ url }) => { window.__hm38AuthorizationUrl = url; plugins.Browser = real },
+                            close: () => real.close() }
+        document.querySelector('a[href="/login"]').click()
+        return true
+    })()""")
+    url = page.wait_for("window.__hm38AuthorizationUrl", message="authorization URL")
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    assert params["client_id"] == ["huellamap-android"] and params["code_challenge_method"] == ["S256"], params
+    redirect = keycloak_redirect(url, "com.huellamap.app://auth/callback", *account)
+    adb(serial, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", f"'{redirect}'")
+    wait(lambda: PACKAGE in focused_window(serial), timeout=30, message="app back in front")
+    page.connect()
+    page.wait_for("[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Salir')",
+                  message="authenticated session")
+    page.evaluate("location.assign('/dashboard')")
+    page.text("Mis reportes")
+    page.wait_for("!document.body.innerText.includes('No se pudo')", message="own reports without error")
+    print("PASS real QA sign-in: PKCE exchange in the app, authenticated session and the user's own reports")
+    page.evaluate("[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Salir').click(); true")
+    time.sleep(3)  # sign-out opens the end-session page in the system browser
+    adb(serial, "shell", "input", "keyevent", "KEYCODE_BACK", check=False)
+    wait(lambda: PACKAGE in focused_window(serial), timeout=30, message="app back in front after sign-out")
+    page.connect()
+    page.wait_for("!!document.querySelector('a[href=\"/login\"]')", message="signed-out state")
+    print("PASS sign-out clears the local session")
+
+
+def run(apk, serial, real_login=False):
+    account = qa_account() if real_login else None
     release = adb(serial, "shell", "getprop", "ro.build.version.release")
     sdk = int(adb(serial, "shell", "getprop", "ro.build.version.sdk"))
     assert sdk >= 29, f"Android 10 or later is required, found API {sdk}"
@@ -198,6 +241,11 @@ def run(apk, serial):
         for name in ("wrongHost", "expired", "selfSigned"):
             assert results[name].startswith("rejected"), (name, results[name])
         print("PASS invalid certificates are rejected")
+
+        if account:
+            real_sign_in(page, serial, account)
+        else:
+            print("NOT RUN real QA sign-in (pass --real-login with a QA account)")
         page.ws.close()
     finally:
         adb(serial, "forward", "--remove", f"tcp:{port}", check=False)
@@ -208,5 +256,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--apk", required=True, type=Path)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--real-login", action="store_true", help="sign in with a real QA account (HM-38)")
     args = parser.parse_args()
-    run(args.apk.resolve(), args.serial)
+    run(args.apk.resolve(), args.serial, args.real_login)

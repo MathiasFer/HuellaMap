@@ -210,13 +210,13 @@ def get_form(page_url, html, required_fields):
     raise AssertionError("Keycloak page did not contain the expected authentication form.")
 
 
-def authorization_url(issuer, challenge, state, nonce):
+def authorization_url(issuer, challenge, state, nonce, extra_scopes=()):
     return issuer.rstrip("/") + "/protocol/openid-connect/auth?" + urllib.parse.urlencode(
         {
             "client_id": CLIENT_ID,
             "redirect_uri": REDIRECT_URI,
             "response_type": "code",
-            "scope": "openid profile email",
+            "scope": " ".join(("openid", "profile", "email", *extra_scopes)),
             "code_challenge": challenge,
             "code_challenge_method": "S256",
             "state": state,
@@ -225,7 +225,7 @@ def authorization_url(issuer, challenge, state, nonce):
     )
 
 
-def submit_authorization(mode, discovery, issuer, username, password, state_file):
+def submit_authorization(mode, discovery, issuer, username, password, state_file, extra_scopes=()):
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(
         __import__("hashlib").sha256(verifier.encode("ascii")).digest()
@@ -235,7 +235,7 @@ def submit_authorization(mode, discovery, issuer, username, password, state_file
     opener = make_opener()
     page_url, html = fetch_page(
         opener,
-        authorization_url(issuer, challenge, state, nonce),
+        authorization_url(issuer, challenge, state, nonce, extra_scopes),
     )
     page = FormParser()
     page.feed(html)
