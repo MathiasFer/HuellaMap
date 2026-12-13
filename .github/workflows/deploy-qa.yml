@@ -328,6 +328,12 @@ jobs:
             fi
           done
           projections_json="$(printf '%s\n' "${projection_entries[@]}" | jq -cs .)"
+          if [[ "$IMAGE_TAG" != "$GITHUB_SHA" ]]; then
+            # Digest-pin promotion: only the approved digest fields may change, and each pin must
+            # equal the staged digest deployed here.
+            pinned="$(printf '%s\n' "${entries[@]}" "${projection_entries[@]}" | jq -cs 'map({(.name): .digest}) | add')"
+            python3 scripts/release-evidence.py pin-promotion "$IMAGE_TAG" "$GITHUB_SHA" "$pinned"
+          fi
 
           changed="$(printf '%s\n' "${entries[@]}" | jq -cs .)"
           services_json="$(jq -c --argjson changed "$changed" '
