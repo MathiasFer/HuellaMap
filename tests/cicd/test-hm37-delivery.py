@@ -274,6 +274,18 @@ class DeliveryTest(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 qa_release.validate(altered, manifest)
 
+    def test_live_ecs_defaults_are_not_configuration_changes(self):
+        # The live revision carries ECS defaults the rendered configuration omits (observed in QA).
+        live = {"name": "identity", "image": "x", "cpu": 0, "systemControls": [], "volumesFrom": [],
+                "portMappings": [{"containerPort": 8080, "hostPort": 8080, "protocol": "tcp"}]}
+        rendered = {"name": "identity", "image": "x", "portMappings": [{"containerPort": 8080, "protocol": "tcp"}]}
+        self.assertEqual(qa_release.container_settings([live]), qa_release.container_settings([rendered]))
+        for change in ({"cpu": 512}, {"portMappings": [{"containerPort": 8080, "hostPort": 9090, "protocol": "tcp"}]},
+                       {"portMappings": [{"containerPort": 8081, "protocol": "tcp"}]}, {"essential": False}):
+            with self.subTest(change=change):
+                self.assertNotEqual(qa_release.container_settings([live]),
+                                    qa_release.container_settings([{**rendered, **change}]))
+
     def test_projection_kafka_tls_is_the_only_approved_projection_change(self):
         manifest = {"environment": "qa", "services": [
             {"name": service, "repository": f"huellamap/{service}", "digest": "sha256:" + "a" * 64}

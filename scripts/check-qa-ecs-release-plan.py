@@ -39,9 +39,21 @@ def images(manifest):
     return result
 
 
+def ecs_defaults(entry):
+    """Drop values ECS fills in for an awsvpc container (cpu 0, hostPort = containerPort): the live
+    revision carries them and the rendered configuration does not."""
+    entry = {key: value for key, value in entry.items() if not (key == "cpu" and value == 0)}
+    if isinstance(entry.get("portMappings"), list):
+        entry["portMappings"] = [
+            {key: value for key, value in mapping.items()
+             if not (key == "hostPort" and value == mapping.get("containerPort"))}
+            for mapping in entry["portMappings"]]
+    return entry
+
+
 def container_settings(entries):
     provider_empty_lists = {"environment", "portMappings", "systemControls", "volumesFrom"}
-    return [{key: value for key, value in entry.items()
+    return [{key: value for key, value in ecs_defaults(entry).items()
              if key not in provider_empty_lists or value != []} for entry in entries]
 
 
@@ -133,7 +145,8 @@ def kafka_tls_changes(managed, images=None):
         if new.get("image") != old.get("image"):
             require(new.get("image") == images.get(service), f"{service} image is not this release's tested candidate")
             old["image"] = new["image"]
-        require(old == new, f"Unexpected container configuration change for {service}")
+        require(container_settings([old]) == container_settings([new]),
+                f"Unexpected container configuration change for {service}")
         require(new_env.get(f"{service.upper()}_CONSUMER_ENABLED") == "false", f"{service} consumer must stay paused")
         require(new_env == {**old_env, **KAFKA_TLS_ENVIRONMENT}, f"Unexpected environment change for {service}")
         require(new_secrets == {**old_secrets, **kafka_tls_secrets(service)}, f"Unexpected secret change for {service}")
