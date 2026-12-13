@@ -34,16 +34,4 @@ public interface IndicatorReader {
     Map<LocalDate, long[]> monthlyCounts(List<IndicatorQuery> queries);
 
     DataQuality dataQuality();
-
-    /** What every indicator request reads before the privacy decision. */
-    record Snapshot(DataQuality quality, CohortCounts counts, Map<LocalDate, long[]> monthlyCounts) {
-    }
-
-    /**
-     * {@link #dataQuality()}, {@link #counts} of {@code query} and {@link #monthlyCounts} of
-     * {@code broader}. An implementation may read them together, with the same results.
-     */
-    default Snapshot snapshot(IndicatorQuery query, List<IndicatorQuery> broader, Instant now) {
-        return new Snapshot(dataQuality(), counts(query, now), monthlyCounts(broader));
-    }
 }

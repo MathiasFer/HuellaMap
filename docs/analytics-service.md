@@ -309,7 +309,19 @@ línea sin conflicto.
 | Integración (`ConsumerFailureIT`, 1) | Fallo de BD: el registro bloqueado y el siguiente de su partición no se confirman ni proyectan durante varios ciclos de pausa, mientras la otra partición avanza 4 offsets. Tras recuperarse, ambos se procesan una sola vez |
 | Integración (`ApiSecurityIT`, 8) | 401/403 por rol; health; aviso, privacidad y `dataStatus` en cada respuesta; ADMIN también suprimido; `historyFromBeginning` frente a `currentIntegrity`; 400 por meses parciales y filtros vacíos o repetidos; errores documentados; comparación del OpenAPI con el contrato |
 
-Carga (k6, 50 VUs, 2 min, 5000 reportes vía Kafka, con la política de privacidad activa):
+Requisito de carga obligatorio (revisado por el owner en HM-38; `tests/load/analytics-api.js`, perfil
+por defecto): 50 VUs, 2 min, 5000 reportes, 1 s de pausa entre peticiones (uso real de un
+dashboard), p95 < 1000 ms, errores HTTP < 1 % y checks > 99 %. TLS, autenticación, autorización,
+k-anonimato y anti-differencing se mantienen igual.
+
+El perfil agresivo original (sin pausa, p95 < 500 ms) queda como prueba de estrés opcional
+(`PROFILE=stress`), no como gate de release. Ese objetivo **no** se alcanzó en el runner de CI:
+en la medición aislada del QA Candidate se obtuvieron 15.597 peticiones con p95 > 500 ms y
+PostgreSQL al ~310 % de CPU. Un intento de optimizar el SQL (#107) empeoró el resultado
+(3.524 peticiones, p95 2,62 s) y fue revertido.
+
+Medición local histórica con el perfil agresivo (k6, 50 VUs, 2 min, 5000 reportes vía Kafka,
+con la política de privacidad activa; equipo de desarrollo, no CI):
 
 | Medida | Valor |
 |---|---|
