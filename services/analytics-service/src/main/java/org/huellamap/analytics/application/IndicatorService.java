@@ -99,11 +99,10 @@ public class IndicatorService implements QueryIndicatorsUseCase {
 
     /** Rules 1 and 2 decide whether anything is published; rule 3 applies inside the result. */
     private <T> Published<T> publish(IndicatorQuery query, Function<Build, T> content) {
+        DataQuality quality = reader.dataQuality();
         Instant now = clock.instant();
-        IndicatorReader.Snapshot snapshot = reader.snapshot(query, query.withBroaderFilters(), now);
-        DataQuality quality = snapshot.quality();
-        CohortCounts counts = snapshot.counts();
-        if (!privacy.allows(counts.total(), snapshot.monthlyCounts())) {
+        CohortCounts counts = reader.counts(query, now);
+        if (!privacy.allows(counts.total(), reader.monthlyCounts(query.withBroaderFilters()))) {
             return new Published<>(new Privacy(true, privacy.minimumGroupSize(), 0), quality, null);
         }
         Build build = new Build(query, counts, now);

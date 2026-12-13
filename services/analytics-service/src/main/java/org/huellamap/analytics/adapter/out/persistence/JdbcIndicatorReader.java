@@ -17,15 +17,12 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.DayOfWeek;
 import java.time.ZoneId;
-import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 /**
  * Indicator queries. Only fixed SQL fragments are concatenated; every value is a bind parameter.
@@ -48,131 +45,28 @@ public class JdbcIndicatorReader implements IndicatorReader {
     @Override
     public CohortCounts counts(IndicatorQuery query, Instant now) {
         MapSqlParameterSource params = new MapSqlParameterSource("now", Timestamp.from(now));
-        String sql = "SELECT " + countsColumns("") + " FROM report_fact WHERE " + cohort(query, "created_at", params);
+        String sql = """
+                SELECT count(*) FILTER (WHERE %s) AS total,
+                       count(*) FILTER (WHERE status = 'PUBLISHED' AND valid_until > :now) AS active,
+                       count(*) FILTER (WHERE status = 'PUBLISHED' AND valid_until <= :now) AS expired,
+                       count(*) FILTER (WHERE status = 'PUBLISHED' AND valid_until IS NULL) AS validity_unknown,
+                       count(*) FILTER (WHERE status = 'CLOSED' AND closure_reason = 'REUNITED') AS reunited,
+                       count(*) FILTER (WHERE status = 'CLOSED' AND closure_reason = 'ADOPTED') AS adopted,
+                       count(*) FILTER (WHERE status = 'CLOSED' AND closure_reason = 'EXPIRED') AS expired_closure,
+                       count(*) FILTER (WHERE status = 'CLOSED' AND closure_reason IS NULL) AS reason_unknown,
+                       count(*) FILTER (WHERE status = 'REMOVED') AS removed
+                  FROM report_fact
+                 WHERE %s
+                """.formatted(NOT_REMOVED, cohort(query, "created_at", params));
         return jdbc.queryForObject(sql, params, (rs, row) -> {
-            long[] values = new long[COUNTS.size()];
-            for (int i = 0; i < values.length; i++) {
-                values[i] = rs.getLong(COUNTS.get(i));
-            }
-            return cohortCounts(values);
+            Map<String, Long> closed = new LinkedHashMap<>();
+            closed.put("REUNITED", rs.getLong("reunited"));
+            closed.put("ADOPTED", rs.getLong("adopted"));
+            closed.put("EXPIRED", rs.getLong("expired_closure"));
+            closed.put(Dimension.UNKNOWN, rs.getLong("reason_unknown"));
+            return new CohortCounts(rs.getLong("total"), rs.getLong("active"), rs.getLong("expired"),
+                    rs.getLong("validity_unknown"), closed, rs.getLong("removed"));
         });
-    }
-
-    /** Column aliases of {@link #countsColumns}, in order. */
-    private static final List<String> COUNTS = List.of("total", "active", "expired", "validity_unknown", "reunited",
-            "adopted", "expired_closure", "reason_unknown", "removed");
-
-    /** The cohort counts; {@code filters} (may be empty) narrows every column. */
-    private static String countsColumns(String filters) {
-        String and = filters.isEmpty() ? "" : filters + " AND ";
-        return """
-                count(*) FILTER (WHERE %1$s%2$s) AS total,
-                count(*) FILTER (WHERE %1$sstatus = 'PUBLISHED' AND valid_until > :now) AS active,
-                count(*) FILTER (WHERE %1$sstatus = 'PUBLISHED' AND valid_until <= :now) AS expired,
-                count(*) FILTER (WHERE %1$sstatus = 'PUBLISHED' AND valid_until IS NULL) AS validity_unknown,
-                count(*) FILTER (WHERE %1$sstatus = 'CLOSED' AND closure_reason = 'REUNITED') AS reunited,
-                count(*) FILTER (WHERE %1$sstatus = 'CLOSED' AND closure_reason = 'ADOPTED') AS adopted,
-                count(*) FILTER (WHERE %1$sstatus = 'CLOSED' AND closure_reason = 'EXPIRED') AS expired_closure,
-                count(*) FILTER (WHERE %1$sstatus = 'CLOSED' AND closure_reason IS NULL) AS reason_unknown,
-                count(*) FILTER (WHERE %1$sstatus = 'REMOVED') AS removed""".formatted(and, NOT_REMOVED);
-    }
-
-    private static CohortCounts cohortCounts(long[] values) {
-        Map<String, Long> closed = new LinkedHashMap<>();
-        closed.put("REUNITED", values[4]);
-        closed.put("ADOPTED", values[5]);
-        closed.put("EXPIRED", values[6]);
-        closed.put(Dimension.UNKNOWN, values[7]);
-        return new CohortCounts(values[0], values[1], values[2], values[3], closed, values[8]);
-    }
-
-    /**
-     * {@link #dataQuality()}, {@link #counts} and {@link #monthlyCounts} in one scan instead of
-     * three: rows outside the window form the null group and only feed the data quality figures.
-     */
-    @Override
-    public Snapshot snapshot(IndicatorQuery query, List<IndicatorQuery> broader, Instant now) {
-        IndicatorQuery window = broader.get(0);
-        if (!window.from().equals(query.from()) || !window.to().equals(query.to())) {
-            throw new IllegalArgumentException("The broader queries must share the query's window.");
-        }
-        Periods months = periods(window.from(), window.to(), Granularity.MONTH);
-        MapSqlParameterSource params = new MapSqlParameterSource("now", Timestamp.from(now))
-                .addValue("monthBounds", months.bounds())
-                .addValue("rangeStart", Timestamp.from(window.from().atStartOfDay(zone).toInstant()))
-                .addValue("rangeEnd", Timestamp.from(window.to().plusDays(1).atStartOfDay(zone).toInstant()));
-        StringBuilder columns = new StringBuilder();
-        for (int i = 0; i < broader.size(); i++) {
-            String filters = filters(broader.get(i), "_" + i, params);
-            columns.append(", count(*)").append(filters.isEmpty() ? "" : " FILTER (WHERE " + filters + ")")
-                    .append(" AS q").append(i);
-        }
-        String sql = "SELECT CASE WHEN report_type IS NOT NULL AND created_at >= :rangeStart AND created_at < :rangeEnd"
-                + " THEN width_bucket(created_at, CAST(:monthBounds AS timestamptz[])) END AS month,"
-                + " count(*) FILTER (WHERE data_level = 'FULL') AS full_data,"
-                + " count(*) FILTER (WHERE data_level = 'MINIMAL') AS minimal_data,"
-                + " count(*) FILTER (WHERE report_type IS NULL AND status IS NOT NULL) AS unclassified, "
-                + countsColumns(filters(query, "", params)) + columns + " FROM report_fact GROUP BY 1";
-        long[] levels = new long[3];
-        long[] totals = new long[COUNTS.size()];
-        Map<LocalDate, long[]> monthly = new HashMap<>();
-        jdbc.query(sql, params, rs -> {
-            levels[0] += rs.getLong("full_data");
-            levels[1] += rs.getLong("minimal_data");
-            levels[2] += rs.getLong("unclassified");
-            int month = rs.getInt("month");
-            if (rs.wasNull()) {
-                return;
-            }
-            for (int i = 0; i < totals.length; i++) {
-                totals[i] += rs.getLong(COUNTS.get(i));
-            }
-            long[] counts = new long[broader.size()];
-            for (int i = 0; i < counts.length; i++) {
-                counts[i] = rs.getLong("q" + i);
-            }
-            monthly.put(months.start(month), counts);
-        });
-        return new Snapshot(quality(levels), cohortCounts(totals), monthly);
-    }
-
-    /**
-     * Calendar periods in the service time zone, as instants computed here with the same zone
-     * rules as the query window; rows are bucketed with a binary search ({@code width_bucket})
-     * instead of converting every row's time zone.
-     */
-    private record Periods(List<LocalDate> starts, String bounds) {
-        LocalDate start(int bucket) {
-            if (bucket < 1 || bucket > starts.size()) {
-                throw new IllegalStateException("Row outside the query periods: bucket " + bucket);
-            }
-            return starts.get(bucket - 1);
-        }
-    }
-
-    private Periods periods(LocalDate from, LocalDate to, Granularity granularity) {
-        List<LocalDate> starts = new ArrayList<>();
-        LocalDate period = switch (granularity) {
-            case DAY -> from;
-            case WEEK -> from.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
-            case MONTH -> from.withDayOfMonth(1);
-        };
-        for (; !period.isAfter(to); period = next(period, granularity)) {
-            starts.add(period);
-        }
-        List<LocalDate> edges = new ArrayList<>(starts);
-        edges.add(period);
-        String bounds = edges.stream().map(day -> "\"" + day.atStartOfDay(zone).toInstant() + "\"")
-                .collect(Collectors.joining(",", "{", "}"));
-        return new Periods(starts, bounds);
-    }
-
-    private static LocalDate next(LocalDate period, Granularity granularity) {
-        return switch (granularity) {
-            case DAY -> period.plusDays(1);
-            case WEEK -> period.plusWeeks(1);
-            case MONTH -> period.plusMonths(1);
-        };
     }
 
     @Override
@@ -234,47 +128,46 @@ public class JdbcIndicatorReader implements IndicatorReader {
 
     @Override
     public List<TrendPoint> trend(IndicatorQuery query, Granularity granularity) {
-        Periods periods = periods(query.from(), query.to(), granularity);
-        MapSqlParameterSource createdParams = new MapSqlParameterSource("bounds", periods.bounds());
+        MapSqlParameterSource createdParams = trendParams(granularity);
         String created = """
-                SELECT width_bucket(created_at, CAST(:bounds AS timestamptz[])) AS period, count(*) AS total
+                SELECT date_trunc(:unit, created_at AT TIME ZONE :zone)::date AS period, count(*) AS total
                   FROM report_fact WHERE %s AND %s GROUP BY 1
                 """.formatted(cohort(query, "created_at", createdParams), NOT_REMOVED);
         // Resolutions of the cohort only (never of reports outside it), placed by closure time;
         // closures after the window fall outside the axis.
-        MapSqlParameterSource closedParams = new MapSqlParameterSource("bounds", periods.bounds());
+        MapSqlParameterSource closedParams = trendParams(granularity);
         String resolved = """
-                SELECT width_bucket(closed_at, CAST(:bounds AS timestamptz[])) AS period, count(*) AS total
+                SELECT date_trunc(:unit, closed_at AT TIME ZONE :zone)::date AS period, count(*) AS total
                   FROM report_fact WHERE %s AND %s AND closed_at >= :rangeStart AND closed_at < :rangeEnd GROUP BY 1
                 """.formatted(cohort(query, "created_at", closedParams), DECLARED_RESOLUTION);
 
-        Map<LocalDate, long[]> counts = new HashMap<>();
+        Map<LocalDate, long[]> periods = new HashMap<>();
         jdbc.query(created, createdParams, rs -> {
-            counts.computeIfAbsent(periods.start(rs.getInt("period")), key -> new long[2])[0] = rs.getLong("total");
+            periods.computeIfAbsent(rs.getObject("period", LocalDate.class), key -> new long[2])[0] = rs.getLong("total");
         });
         jdbc.query(resolved, closedParams, rs -> {
-            counts.computeIfAbsent(periods.start(rs.getInt("period")), key -> new long[2])[1] = rs.getLong("total");
+            periods.computeIfAbsent(rs.getObject("period", LocalDate.class), key -> new long[2])[1] = rs.getLong("total");
         });
         List<TrendPoint> points = new ArrayList<>();
-        counts.forEach((period, values) -> points.add(new TrendPoint(period, values[0], values[1])));
+        periods.forEach((period, values) -> points.add(new TrendPoint(period, values[0], values[1])));
         return points;
+    }
+
+    private MapSqlParameterSource trendParams(Granularity granularity) {
+        return new MapSqlParameterSource("unit", granularity.name().toLowerCase())
+                .addValue("zone", zone.getId());
     }
 
     @Override
     public DataQuality dataQuality() {
+        MapSqlParameterSource none = new MapSqlParameterSource();
         long[] levels = jdbc.queryForObject("""
                 SELECT count(*) FILTER (WHERE data_level = 'FULL') AS full_data,
                        count(*) FILTER (WHERE data_level = 'MINIMAL') AS minimal_data,
                        count(*) FILTER (WHERE report_type IS NULL AND status IS NOT NULL) AS unclassified
                   FROM report_fact
-                """, new MapSqlParameterSource(), (rs, row) -> new long[]{rs.getLong("full_data"),
-                rs.getLong("minimal_data"), rs.getLong("unclassified")});
-        return quality(levels);
-    }
-
-    /** Data quality from the report-level counts plus the coverage and quarantine tables. */
-    private DataQuality quality(long[] levels) {
-        MapSqlParameterSource none = new MapSqlParameterSource();
+                """, none, (rs, row) -> new long[]{rs.getLong("full_data"), rs.getLong("minimal_data"),
+                rs.getLong("unclassified")});
         List<PartitionCoverage> coverage = new ArrayList<>();
         Instant[] last = {null};
         jdbc.query("SELECT * FROM source_coverage ORDER BY topic, partition_no", none, rs -> {
