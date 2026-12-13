@@ -283,6 +283,24 @@ class DeliveryTest(unittest.TestCase):
             records[4]["change"]["after"]["container_definitions"] = qa_release.json.dumps(definition)
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 qa_release.validate(altered, manifest)
+        # A new projection image is accepted only as the candidate-verified digest of this release.
+        tested = "sha256:" + "e" * 64
+        released = dict(manifest, projections=[
+            {"name": "search-service", "repository": "huellamap/search-service", "digest": tested}])
+        for image, accepted in ((f"{qa_release.REGISTRY}/huellamap/search-service@{tested}", True),
+                                (f"{qa_release.REGISTRY}/huellamap/search-service@sha256:{'d' * 64}", False)):
+            altered = deepcopy(plan)
+            definition = qa_release.json.loads(altered["resource_changes"][4]["change"]["after"]["container_definitions"])
+            definition[0]["image"] = image
+            altered["resource_changes"][4]["change"]["after"]["container_definitions"] = qa_release.json.dumps(definition)
+            with self.subTest(image=image):
+                if accepted:
+                    self.assertEqual(len(qa_release.validate(altered, released)), 3)
+                else:
+                    with self.assertRaises(ValueError):
+                        qa_release.validate(altered, released)
+                    with self.assertRaises(ValueError):
+                        qa_release.validate(altered, manifest)
 
     def test_plan_refuses_unapproved_and_destructive_actions(self):
         row = {"address": "example", "mode": "managed", "change": {"actions": ["update"]}}

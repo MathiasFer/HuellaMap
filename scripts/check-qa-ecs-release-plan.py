@@ -76,7 +76,7 @@ def validate(plan, manifest):
                 f"Expected references to the new revision for {service}")
         check_fields(service_change, {"task_definition"}, ecs)
         allowed.update({task, ecs})
-    allowed.update(kafka_tls_changes(managed))
+    allowed.update(kafka_tls_changes(managed, projection_images(manifest)))
     for address, change in managed.items():
         require(change["actions"] == ["no-op"] or address in allowed,
                 f"Unexpected planned resource action: {address}")
@@ -97,8 +97,22 @@ def kafka_tls_secrets(service):
             "SPRING_KAFKA_SSL_KEY_STORE_KEY": f"{prefix}/{service}/key-pem"}
 
 
-def kafka_tls_changes(managed):
-    """HM-38: the one approved projection change is the move of a paused consumer to Kafka mutual TLS."""
+def projection_images(manifest):
+    """Projection images Deploy QA pushed after checking them against the tested candidate."""
+    result = {}
+    for entry in manifest.get("projections", []):
+        service = entry["name"]
+        require(service in ("search-service", "analytics-service") and entry["repository"] == f"huellamap/{service}",
+                "Unexpected projection image")
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", entry["digest"]), "Invalid ECR image digest")
+        result[service.removesuffix("-service")] = f"{REGISTRY}/{entry['repository']}@{entry['digest']}"
+    return result
+
+
+def kafka_tls_changes(managed, images=None):
+    """HM-38: approved projection changes are the move of a paused consumer to Kafka mutual TLS and
+    a new image only when it is the candidate-verified digest of this release."""
+    images = images or {}
     allowed = set()
     for service in ("search", "analytics"):
         module = f'module.projection_ecs["{service}"].'
@@ -116,6 +130,9 @@ def kafka_tls_changes(managed):
         new_env = {item["name"]: item["value"] for item in new.pop("environment", [])}
         old_secrets = {item["name"]: item["valueFrom"] for item in old.pop("secrets", [])}
         new_secrets = {item["name"]: item["valueFrom"] for item in new.pop("secrets", [])}
+        if new.get("image") != old.get("image"):
+            require(new.get("image") == images.get(service), f"{service} image is not this release's tested candidate")
+            old["image"] = new["image"]
         require(old == new, f"Unexpected container configuration change for {service}")
         require(new_env.get(f"{service.upper()}_CONSUMER_ENABLED") == "false", f"{service} consumer must stay paused")
         require(new_env == {**old_env, **KAFKA_TLS_ENVIRONMENT}, f"Unexpected environment change for {service}")

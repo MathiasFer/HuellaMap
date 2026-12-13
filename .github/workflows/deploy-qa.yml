@@ -154,14 +154,17 @@ jobs:
           plan=$(python3 scripts/affected-components.py "$base" "$GITHUB_SHA" --qa)
           # Search and Analytics run the immutable digests pinned in environments/qa/env.tfvars and
           # change only through the protected qa-ecs-terraform-release apply; n8n is delivered by
-          # scripts/deploy-n8n.sh. This run builds and gates Identity, Reports and the web app.
+          # scripts/deploy-n8n.sh. This run deploys Identity, Reports and the web app, and pushes
+          # the tested projection images for that apply (release.json "projections").
           projections='["search-service","analytics-service"]'
           plan=$(PROJECTIONS="$projections" python3 -c 'import json, os, sys
           skip = set(json.loads(os.environ["PROJECTIONS"]))
           for line in sys.stdin.read().splitlines():
               key, _, value = line.partition("=")
               if key == "build_services":
-                  value = json.dumps([s for s in json.loads(value) if s not in skip], separators=(",", ":"))
+                  built = json.loads(value)
+                  value = json.dumps([s for s in built if s not in skip], separators=(",", ":"))
+                  print("projection_services=" + json.dumps([s for s in built if s in skip], separators=(",", ":")))
               print(f"{key}={value}")' <<<"$plan")
           echo "$plan" >> "$GITHUB_OUTPUT"
           selected_components="$(sed -n 's/^components=//p' <<<"$plan")"
@@ -227,6 +230,7 @@ jobs:
         shell: bash
         env:
           SERVICES_JSON: ${{ steps.plan.outputs.build_services }}
+          PROJECTIONS_JSON: ${{ steps.plan.outputs.projection_services }}
           PROJECTION_RDS_CA_SHA256: ${{ vars.PROJECTION_RDS_CA_SHA256 }}
           HAS_FRONTEND: ${{ steps.plan.outputs.frontend }}
           FRONTEND_BUCKET: ${{ steps.frontend_build.outputs.bucket }}
@@ -244,9 +248,15 @@ jobs:
           if [[ -n "$selected" ]]; then
             mapfile -t services <<<"$selected"
           fi
+          projected="$(jq -er 'if type == "array" and all(.[]; IN("search-service","analytics-service")) then join("\n") else error("invalid projection selection") end' <<<"${PROJECTIONS_JSON:-[]}")"
+          projections=()
+          if [[ -n "$projected" ]]; then
+            mapfile -t projections <<<"$projected"
+          fi
           mkdir -p dist
           entries=()
-          for service in "${services[@]}"; do
+          projection_entries=()
+          for service in "${services[@]}" "${projections[@]}"; do
             repository="huellamap/$service"
             image_ref="$registry/$repository:$GITHUB_SHA"
 
@@ -274,13 +284,21 @@ jobs:
               exit 1
             fi
 
-            entries+=("$(jq -cn \
+            entry="$(jq -cn \
               --arg name "$service" \
               --arg repository "$repository" \
               --arg tag "$GITHUB_SHA" \
               --arg digest "$digest" \
-              '{name: $name, repository: $repository, tag: $tag, digest: $digest}')")
+              '{name: $name, repository: $repository, tag: $tag, digest: $digest}')"
+            # A projection image is pushed (the image tested before the merge) but deployed only by
+            # the protected Terraform apply, which accepts exactly this digest.
+            if [[ "$service" == search-service || "$service" == analytics-service ]]; then
+              projection_entries+=("$entry")
+            else
+              entries+=("$entry")
+            fi
           done
+          projections_json="$(printf '%s\n' "${projection_entries[@]}" | jq -cs .)"
 
           changed="$(printf '%s\n' "${entries[@]}" | jq -cs .)"
           services_json="$(jq -c --argjson changed "$changed" '
@@ -305,6 +323,7 @@ jobs:
             --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --argjson services "$services_json" \
             --argjson frontend "$frontend_json" \
+            --argjson projections "$projections_json" \
             '{
               schema: $schema,
               environment: $environment,
@@ -316,7 +335,8 @@ jobs:
               validated_at: null,
               services: $services
             }
-            + (if $frontend == null then {} else {frontend: $frontend} end)' \
+            + (if $frontend == null then {} else {frontend: $frontend} end)
+            + (if $projections == [] then {} else {projections: $projections} end)' \
             > dist/release.json
 
           manifest_validate dist/release.json qa > /dev/null
