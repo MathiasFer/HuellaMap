@@ -216,6 +216,57 @@ class DeliveryTest(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 qa_release.validate(altered, manifest)
 
+    def test_projection_kafka_tls_is_the_only_approved_projection_change(self):
+        manifest = {"environment": "qa", "services": [
+            {"name": service, "repository": f"huellamap/{service}", "digest": "sha256:" + "a" * 64}
+            for service in qa_release.BINDINGS
+        ]}
+        rows = []
+        for service, (task, ecs, container) in qa_release.BINDINGS.items():
+            same = [{"name": container, "image": qa_release.images(manifest)[service]}]
+            definition = {"container_definitions": qa_release.json.dumps(same)}
+            rows += [{"address": task, "mode": "managed", "change": {"actions": ["no-op"],
+                      "before": definition, "after": definition}},
+                     {"address": ecs, "mode": "managed", "change": {"actions": ["no-op"]}}]
+        module = 'module.projection_ecs["search"].'
+        env = [{"name": "SEARCH_CONSUMER_ENABLED", "value": "false"},
+               {"name": "KAFKA_BOOTSTRAP_SERVERS", "value": "10.10.10.10:9092"}]
+        before = [{"name": "search", "image": "repo@sha256:" + "c" * 64, "environment": env,
+                   "secrets": [{"name": "SEARCH_DB_PASSWORD", "valueFrom": "db"}]}]
+        after = deepcopy(before)
+        after[0]["environment"] = [env[0]] + [{"name": k, "value": v} for k, v in qa_release.KAFKA_TLS_ENVIRONMENT.items()]
+        after[0]["secrets"] += [{"name": k, "valueFrom": v} for k, v in qa_release.kafka_tls_secrets("search").items()]
+        rows += [
+            {"address": module + "aws_ecs_task_definition.this", "mode": "managed", "change": {
+                "actions": ["create", "delete"], "before": {"container_definitions": qa_release.json.dumps(before)},
+                "after": {"container_definitions": qa_release.json.dumps(after)}}},
+            {"address": module + "aws_ecs_service.this", "mode": "managed", "change": {
+                "actions": ["update"], "before": {"task_definition": "old", "desired_count": 1},
+                "after": {"task_definition": None, "desired_count": 1}, "after_unknown": {"task_definition": True}}},
+            {"address": module + 'aws_vpc_security_group_egress_rule.task_to_data["kafka"]', "mode": "managed",
+             "change": {"actions": ["update"], "before": {"from_port": 9092, "to_port": 9092},
+                        "after": {"from_port": 9094, "to_port": 9094}}},
+        ]
+        plan = {"complete": True, "errored": False, "resource_changes": rows}
+        self.assertEqual(len(qa_release.validate(plan, manifest)), 3)
+        for mutation in ("consumer_enabled", "image", "extra_secret", "other_port", "scale"):
+            altered = deepcopy(plan)
+            records = altered["resource_changes"]
+            definition = qa_release.json.loads(records[4]["change"]["after"]["container_definitions"])
+            if mutation == "consumer_enabled":
+                definition[0]["environment"][0]["value"] = "true"
+            elif mutation == "image":
+                definition[0]["image"] = "repo@sha256:" + "d" * 64
+            elif mutation == "extra_secret":
+                definition[0]["secrets"].append({"name": "OTHER", "valueFrom": "x"})
+            elif mutation == "other_port":
+                records[6]["change"]["after"] = {"from_port": 0, "to_port": 65535}
+            else:
+                records[5]["change"]["after"]["desired_count"] = 2
+            records[4]["change"]["after"]["container_definitions"] = qa_release.json.dumps(definition)
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                qa_release.validate(altered, manifest)
+
     def test_plan_refuses_unapproved_and_destructive_actions(self):
         row = {"address": "example", "mode": "managed", "change": {"actions": ["update"]}}
         self.assertTrue(terraform.unauthorized({"resource_changes": [row]}, {}))

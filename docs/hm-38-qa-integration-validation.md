@@ -80,6 +80,39 @@ not served by the QA origin; `QA_PROPAGATION_TIMEOUT_SECONDS` (default 180).
    building Search, Analytics, n8n or the web app. Until then a passing step is supporting
    evidence, not a release scope.
 
+## Runtime changes made on 2026-12-13
+
+- **Kafka mutual TLS** (`scripts/qa-kafka-mtls.sh`, rehearsed on an isolated broker first). The QA
+  broker has an SSL listener on `10.10.10.10:9094` with `ssl.client.auth=required` and
+  StandardAuthorizer. `CN=huellamap-qa-search` and `CN=huellamap-qa-analytics` may only read
+  `reports.events` with their own group prefix. Verified: wrong group, other topic and no client
+  certificate are rejected. PLAINTEXT 9092 is unchanged for the Reports producer and n8n until
+  HM-47 gives them identities. CA and client material are SSM SecureStrings under
+  `/huellamap/qa/kafka/`. Rollback: `qa-kafka-mtls.sh rollback`. `env.tfvars` moves both paused
+  consumers to TLS; that takes effect only through the protected apply below.
+- **n8n on RDS** (`scripts/qa-n8n-sqlite-to-postgres.sh`, `scripts/qa-n8n-cutover.sh`). The live
+  instance runs on database `n8n` (TLS verify-full) with the same image, encryption key,
+  credential and active workflow, now ID `f27cc3ed279a3e43`. Before the switch, with n8n stopped,
+  the SQLite state matched the restored backup. SQLite is untouched; rollback is
+  `qa-n8n-cutover.sh rollback /mnt/huellamap-data/hm38-n8n-cutover.20261213T131442Z`. The live
+  workflow is still the HM-36 Header Auth version. The HM-37 JWT workflow is deployed with
+  `deploy-n8n.sh` after setting `N8N_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_RUNNERS_ENABLED=true`.
+- **Reports V3 validation** uses the QA-only Academy exception (temporary credentials, read-command
+  allowlist, account check). It is not IAM-enforced read-only and is never used for PROD.
+
+## Protected apply sequence (owner)
+
+1. Merge the HM-38 PR into `dev`, then promote `dev` to `qa` by PR.
+2. The push to `qa` starts the legacy `Deploy QA` run. It stops at "Select changes" before any
+   change, because the diff builds Search, Analytics, n8n and the web app (item 7). This is
+   expected and harmless.
+3. `qa-ecs-terraform-release` accepts the projection Kafka TLS change only with the image
+   unchanged and the consumer paused (`scripts/check-qa-ecs-release-plan.py`). It still needs a
+   successful release-mode `Deploy QA` run, so item 7 must be resolved first.
+4. After the apply, check that the Search and Analytics tasks connect to 9094 with their
+   identities. Then, separately approved: route exposure (`expose = true`), consumer activation,
+   and the outbox.
+
 ## Keycloak and account setup
 
 `scripts/hm38-qa-keycloak-setup.py` is run by an operator with QA Keycloak administration
