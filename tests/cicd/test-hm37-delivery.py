@@ -44,6 +44,25 @@ class DeliveryTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(affected.affected([path]), expected)
 
+    def test_native_dependencies_do_not_trigger_cloud_delivery(self):
+        cases = {
+            "apps/android/android/app/build.gradle": {"android"},
+            "apps/desktop/src/routing.cjs": {"desktop"},
+            "tests/native/windows_smoke.py": {"desktop"},
+            "apps/build-web.mjs": affected.NATIVE_PACKAGES,
+            ".github/workflows/native-packages.yml": affected.NATIVE_PACKAGES,
+            "frontend/src/apiBase.ts": affected.NATIVE_PACKAGES,
+            "frontend/src/platform/platform.test.ts": set(),
+            "services/reports-service/Dockerfile": set(),
+            "apps/android/README.md": set(),
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(affected.native_affected([path]), expected)
+                if path.startswith(("apps/", "tests/native/")) or path == affected.NATIVE_WORKFLOW:
+                    self.assertFalse(affected.affected([path]))
+                    self.assertFalse(affected.deliverable([path]))
+
     def test_builds_only_changed_runtime_artifacts(self):
         self.assertEqual(affected.deliverable(["services/identity-service/realm/huellamap-realm.json"]),
                          {"identity-service"})

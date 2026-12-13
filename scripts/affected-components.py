@@ -8,11 +8,34 @@ PROJECTIONS = {"reports-service", "search-service", "analytics-service", "n8n"}
 RUNTIME = SERVICES | {"frontend"}
 
 
+NATIVE_PACKAGES = {"android", "desktop"}
+NATIVE_WORKFLOW = ".github/workflows/native-packages.yml"
+FRONTEND_TEST_SUFFIXES = (".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")
+
+
+def native_affected(paths):
+    selected = set()
+    for path in paths:
+        if path.lower().endswith(".md"):
+            continue
+        if path in {"apps/build-web.mjs", NATIVE_WORKFLOW, "scripts/affected-components.py"} or (
+            path.startswith("frontend/") and not path.endswith(FRONTEND_TEST_SUFFIXES)
+        ):
+            selected.update(NATIVE_PACKAGES)
+        if path.startswith("apps/android/") or path == "tests/native/android_smoke.py":
+            selected.add("android")
+        if path.startswith("apps/desktop/") or path == "tests/native/windows_smoke.py":
+            selected.add("desktop")
+    return selected
+
+
 def affected(paths):
     result = set()
     for path in paths:
         parts = path.split("/")
         if path.startswith("docs/") or path.lower().endswith(".md"):
+            continue
+        if path.startswith(("apps/", "tests/native/")) or path == NATIVE_WORKFLOW:
             continue
         if len(parts) > 2 and parts[0] == "services" and parts[1] in SERVICES:
             result.add(parts[1])
@@ -51,7 +74,7 @@ def deliverable(paths):
             if not path.startswith(f"services/{parts[1]}/src/test/"):
                 result.add(parts[1])
         elif path.startswith("frontend/"):
-            if not path.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")):
+            if not path.endswith(FRONTEND_TEST_SUFFIXES):
                 result.add("frontend")
         elif path.startswith("automation/n8n/") and "/test/" not in path:
             result.add("n8n")
@@ -77,6 +100,9 @@ def main():
         print("build_services=" + json.dumps(sorted(artifacts & SERVICES), separators=(",", ":")))
         print("runtime_changed=" + str(bool(artifacts or selected & {"contracts", "tooling"})).lower())
     else:
+        native = native_affected(paths)
+        for app in sorted(NATIVE_PACKAGES):
+            print(f"has_{app}=" + str(app in native).lower())
         print("has_services=" + str(bool(services)).lower())
         print("has_java=" + str(bool(set(services) - {"identity-service"})).lower())
         print("has_frontend=" + str("frontend" in selected).lower())
