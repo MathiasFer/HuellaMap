@@ -76,10 +76,66 @@ def validate(plan, manifest):
                 f"Expected references to the new revision for {service}")
         check_fields(service_change, {"task_definition"}, ecs)
         allowed.update({task, ecs})
+    allowed.update(kafka_tls_changes(managed))
     for address, change in managed.items():
         require(change["actions"] == ["no-op"] or address in allowed,
                 f"Unexpected planned resource action: {address}")
     return sorted(allowed)
+
+
+KAFKA_TLS_PORT = 9094
+KAFKA_TLS_ENVIRONMENT = {"KAFKA_BOOTSTRAP_SERVERS": f"10.10.10.10:{KAFKA_TLS_PORT}",
+                         "SPRING_KAFKA_SECURITY_PROTOCOL": "SSL",
+                         "SPRING_KAFKA_SSL_TRUST_STORE_TYPE": "PEM", "SPRING_KAFKA_SSL_KEY_STORE_TYPE": "PEM"}
+RULE_FIELDS = {"arn", "id", "security_group_rule_id", "tags_all", "from_port", "to_port"}
+
+
+def kafka_tls_secrets(service):
+    prefix = f"arn:aws:ssm:us-east-1:{ACCOUNT}:parameter/huellamap/qa/kafka"
+    return {"SPRING_KAFKA_SSL_TRUST_STORE_CERTIFICATES": f"{prefix}/ca-pem",
+            "SPRING_KAFKA_SSL_KEY_STORE_CERTIFICATE_CHAIN": f"{prefix}/{service}/certificate-pem",
+            "SPRING_KAFKA_SSL_KEY_STORE_KEY": f"{prefix}/{service}/key-pem"}
+
+
+def kafka_tls_changes(managed):
+    """HM-38: the one approved projection change is the move of a paused consumer to Kafka mutual TLS."""
+    allowed = set()
+    for service in ("search", "analytics"):
+        module = f'module.projection_ecs["{service}"].'
+        task, ecs = module + "aws_ecs_task_definition.this", module + "aws_ecs_service.this"
+        if task not in managed or managed[task]["actions"] == ["no-op"]:
+            continue
+        change = managed[task]
+        require(change["actions"] == ["create", "delete"], f"Expected a new task revision for {service}")
+        check_fields(change, TASK_METADATA | {"container_definitions"}, task)
+        before = json.loads(change["before"]["container_definitions"])
+        after = json.loads(change["after"]["container_definitions"])
+        require(len(before) == len(after) == 1, f"Unexpected containers for {service}")
+        old, new = before[0], after[0]
+        old_env = {item["name"]: item["value"] for item in old.pop("environment", [])}
+        new_env = {item["name"]: item["value"] for item in new.pop("environment", [])}
+        old_secrets = {item["name"]: item["valueFrom"] for item in old.pop("secrets", [])}
+        new_secrets = {item["name"]: item["valueFrom"] for item in new.pop("secrets", [])}
+        require(old == new, f"Unexpected container configuration change for {service}")
+        require(new_env.get(f"{service.upper()}_CONSUMER_ENABLED") == "false", f"{service} consumer must stay paused")
+        require(new_env == {**old_env, **KAFKA_TLS_ENVIRONMENT}, f"Unexpected environment change for {service}")
+        require(new_secrets == {**old_secrets, **kafka_tls_secrets(service)}, f"Unexpected secret change for {service}")
+        service_change = managed[ecs]
+        require(service_change["actions"] == ["update"], f"Expected ECS service update for {service}")
+        check_fields(service_change, {"task_definition"}, ecs)
+        allowed.update({task, ecs})
+        for rule in ('aws_vpc_security_group_egress_rule.task_to_data["kafka"]',
+                     'aws_vpc_security_group_ingress_rule.data_from_task["kafka"]'):
+            address = module + rule
+            if address not in managed or managed[address]["actions"] == ["no-op"]:
+                continue
+            rule_change = managed[address]
+            require(sorted(rule_change["actions"]) in (["update"], ["create", "delete"]), f"Unexpected action on {address}")
+            require(rule_change["after"].get("from_port") == rule_change["after"].get("to_port") == KAFKA_TLS_PORT,
+                    f"Kafka rule must open only the TLS port: {address}")
+            check_fields(rule_change, RULE_FIELDS, address)
+            allowed.add(address)
+    return allowed
 
 
 def check_fields(change, allowed, address):

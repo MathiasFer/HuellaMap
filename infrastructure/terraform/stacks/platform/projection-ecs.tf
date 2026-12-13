@@ -16,6 +16,12 @@ variable "projection_ecs" {
     elasticsearch_secret = optional(string)
     elasticsearch_ca_arn = optional(string)
     elasticsearch_port   = optional(number, 9200)
+    kafka_tls = optional(object({
+      ca_arn          = string
+      certificate_arn = string
+      key_arn         = string
+      port            = optional(number, 9094)
+    }))
   }))
   default = {}
 

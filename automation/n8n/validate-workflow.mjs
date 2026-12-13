@@ -16,7 +16,7 @@ const build = spawnSync(process.execPath, [fileURLToPath(new URL('./build-workfl
   { encoding: 'utf8' })
 check(build.status === 0, 'the export must be regenerated from build-workflow.mjs and src/*.js')
 
-check(workflow.id === 'huellamap-report-automation', 'workflow id must be huellamap-report-automation')
+check(workflow.id === 'f27cc3ed279a3e43', 'workflow id must be f27cc3ed279a3e43')
 check(workflow.active === false, 'the versioned workflow must stay inactive until explicitly activated')
 check(workflow.settings?.executionOrder === 'v1', 'executionOrder must be v1')
 check(workflow.settings?.saveDataSuccessExecution === 'none', 'successful executions must not be stored')

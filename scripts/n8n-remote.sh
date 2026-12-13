@@ -69,8 +69,8 @@ fi
 : "${N8N_HEALTH_PATH:=/healthz}"
 : "${N8N_HEALTH_TIMEOUT_SECONDS:=900}"
 : "${N8N_HEALTH_RETRY_INTERVAL_SECONDS:=10}"
-: "${N8N_WORKFLOW_ID:=huellamap-report-automation}"
-: "${N8N_CREDENTIAL_ID:=huellamap-webhook-secret}"
+: "${N8N_WORKFLOW_ID:=f27cc3ed279a3e43}"
+: "${N8N_CREDENTIAL_ID:=6ab4332d53793b2a}"
 : "${N8N_CREDENTIAL_NAME:=HuellaMap Webhook Secret}"
 : "${N8N_WEBHOOK_HEADER:=X-HuellaMap-Webhook-Secret}"
 : "${N8N_WEBHOOK_PATH:=/webhook/huellamap-report}"
@@ -153,6 +153,11 @@ write_env_file() {
   [[ "$webhook_secret" =~ ^[A-Za-z0-9+/=_-]+$ ]] ||
     fail "N8N_WEBHOOK_SECRET contains characters that are unsafe for the credential import"
 
+  local db_password=""
+  if [[ "${N8N_DB_TYPE:-sqlite}" == postgresdb ]]; then
+    db_password="$(fetch_secret N8N_DB_PASSWORD)"
+  fi
+
   tmp="$ENV_FILE.tmp"
   umask 077
   : >"$tmp"
@@ -164,6 +169,19 @@ write_env_file() {
     printf 'N8N_PORT=%s\n' "$N8N_PORT"
     printf 'N8N_ENCRYPTION_KEY=%s\n' "$encryption_key"
     printf 'N8N_WEBHOOK_SECRET=%s\n' "$webhook_secret"
+    printf 'N8N_FUNCTION_ALLOW_BUILTIN=%s\n' "${N8N_FUNCTION_ALLOW_BUILTIN:-fs}"
+    printf 'N8N_RUNNERS_ENABLED=%s\n' "${N8N_RUNNERS_ENABLED:-false}"
+    if [[ "${N8N_DB_TYPE:-sqlite}" == postgresdb ]]; then
+      local ca="$N8N_COMPOSE_DIR/rds-ca.pem"
+      curl -fsS --max-time 20 "$N8N_DB_CA_URL" -o "$ca.tmp"
+      printf '%s  %s\n' "$N8N_DB_CA_SHA256" "$ca.tmp" | sha256sum -c --status ||
+        fail "RDS CA bundle does not match N8N_DB_CA_SHA256"
+      chmod 644 "$ca.tmp"; mv "$ca.tmp" "$ca"
+      printf 'N8N_DB_TYPE=postgresdb\nN8N_DB_SSL=true\nN8N_DB_CA_FILE=%s\n' "$ca"
+      printf 'N8N_DB_HOST=%s\nN8N_DB_PORT=%s\nN8N_DB_NAME=%s\nN8N_DB_USER=%s\n' \
+        "$N8N_DB_HOST" "$N8N_DB_PORT" "$N8N_DB_NAME" "$N8N_DB_USER"
+      printf 'N8N_DB_PASSWORD=%s\n' "$db_password"
+    fi
   } >"$tmp"
   mv "$tmp" "$ENV_FILE"
   chmod 600 "$ENV_FILE"

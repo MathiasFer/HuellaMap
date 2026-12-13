@@ -78,3 +78,38 @@ run "search_uses_valid_isolated_generation" {
     error_message = "The Search generation must satisfy ProjectionTarget without widening the alias scope or enabling consumers."
   }
 }
+
+run "kafka_mutual_tls_uses_ssm_material_and_tls_port" {
+  command = plan
+
+  variables {
+    config = {
+      image_digest        = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      execution_role_arn  = "arn:aws:iam::123456789012:role/existing-execution-role"
+      database_user       = "analytics"
+      database_secret_arn = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/analytics/db-password"
+      kafka_bootstrap     = "kafka.example.test:9094"
+      cors_origins        = ["https://qa.example.test"]
+      desired_count       = 1
+      cpu                 = 512
+      memory              = 2048
+      kafka_tls = {
+        ca_arn          = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/kafka/ca-pem"
+        certificate_arn = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/kafka/analytics/certificate-pem"
+        key_arn         = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/kafka/analytics/key-pem"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      local.environments.SPRING_KAFKA_SECURITY_PROTOCOL == "SSL" &&
+      local.environments.ANALYTICS_CONSUMER_ENABLED == "false" &&
+      local.secrets.SPRING_KAFKA_SSL_KEY_STORE_KEY == "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/kafka/analytics/key-pem" &&
+      !contains(keys(local.environments), "SPRING_KAFKA_SSL_KEY_STORE_KEY") &&
+      aws_vpc_security_group_egress_rule.task_to_data["kafka"].from_port == 9094 &&
+      length(local.secrets) == 4
+    )
+    error_message = "Kafka mutual TLS must come from SSM secrets, keep consumers paused and use only the TLS port."
+  }
+}

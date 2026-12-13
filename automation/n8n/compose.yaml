@@ -12,15 +12,31 @@ services:
       - "127.0.0.1:${N8N_PORT:-5678}:5678"
     volumes:
       - "${N8N_DATA_DIR:-/mnt/huellamap-data/n8n}:/home/node/.n8n"
+      # RDS CA bundle (sha256-pinned by n8n-remote.sh); unused with SQLite.
+      - "${N8N_DB_CA_FILE:-/dev/null}:/run/huellamap/rds-ca.pem:ro"
     environment:
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-}
+      # QA: dedicated RDS database `n8n`, role `n8n`, TLS with CA and host name verification.
+      DB_TYPE: ${N8N_DB_TYPE:-sqlite}
+      DB_POSTGRESDB_HOST: ${N8N_DB_HOST:-}
+      DB_POSTGRESDB_PORT: ${N8N_DB_PORT:-5432}
+      DB_POSTGRESDB_DATABASE: ${N8N_DB_NAME:-n8n}
+      DB_POSTGRESDB_USER: ${N8N_DB_USER:-n8n}
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:-}
+      DB_POSTGRESDB_SCHEMA: public
+      DB_POSTGRESDB_SSL_ENABLED: ${N8N_DB_SSL:-false}
+      DB_POSTGRESDB_SSL_CA_FILE: /run/huellamap/rds-ca.pem
+      DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED: "true"
       N8N_HOST: 127.0.0.1
       N8N_PORT: "5678"
       N8N_PROTOCOL: http
       N8N_EDITOR_BASE_URL: http://127.0.0.1:${N8N_PORT:-5678}/
       WEBHOOK_URL: http://127.0.0.1:${N8N_PORT:-5678}/
       N8N_SECURE_COOKIE: "false"
-      NODE_FUNCTION_ALLOW_BUILTIN: "fs"
+      # The deployed HM-36 workflow needs fs; the HM-37 workflow needs crypto in the task runner.
+      NODE_FUNCTION_ALLOW_BUILTIN: ${N8N_FUNCTION_ALLOW_BUILTIN:-fs}
+      NODE_FUNCTION_ALLOW_EXTERNAL: ""
+      N8N_RUNNERS_ENABLED: ${N8N_RUNNERS_ENABLED:-false}
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE: "168"
       EXECUTIONS_DATA_SAVE_ON_SUCCESS: "none"

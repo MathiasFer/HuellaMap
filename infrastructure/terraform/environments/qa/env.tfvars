@@ -133,11 +133,16 @@ ecr_repositories = {
 # Deployed dark QA services. Keep consumers and public route exposure disabled.
 projection_ecs = {
   search = {
-    image_digest         = "sha256:05cc5c265dc4defcbd0d4a934b80f7a34080f85abb4e288a6a2a2df55c4366b3"
-    execution_role_arn   = "arn:aws:iam::485209667102:role/LabRole"
-    database_user        = "search"
-    database_secret_arn  = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/search/db-password"
-    kafka_bootstrap      = "10.10.10.10:9092"
+    image_digest        = "sha256:05cc5c265dc4defcbd0d4a934b80f7a34080f85abb4e288a6a2a2df55c4366b3"
+    execution_role_arn  = "arn:aws:iam::485209667102:role/LabRole"
+    database_user       = "search"
+    database_secret_arn = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/search/db-password"
+    kafka_bootstrap     = "10.10.10.10:9094"
+    kafka_tls = {
+      ca_arn          = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/kafka/ca-pem"
+      certificate_arn = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/kafka/search/certificate-pem"
+      key_arn         = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/kafka/search/key-pem"
+    }
     cors_origins         = ["https://qa.huellamap.dynv6.net"]
     elasticsearch_url    = "https://10.10.10.10:9201"
     elasticsearch_port   = 9201
@@ -152,9 +157,14 @@ projection_ecs = {
     execution_role_arn  = "arn:aws:iam::485209667102:role/LabRole"
     database_user       = "analytics"
     database_secret_arn = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/analytics/db-password"
-    kafka_bootstrap     = "10.10.10.10:9092"
-    cors_origins        = ["https://qa.huellamap.dynv6.net"]
-    expose              = false
-    desired_count       = 1
+    kafka_bootstrap     = "10.10.10.10:9094"
+    kafka_tls = {
+      ca_arn          = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/kafka/ca-pem"
+      certificate_arn = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/kafka/analytics/certificate-pem"
+      key_arn         = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/kafka/analytics/key-pem"
+    }
+    cors_origins  = ["https://qa.huellamap.dynv6.net"]
+    expose        = false
+    desired_count = 1
   }
 }

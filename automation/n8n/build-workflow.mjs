@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const root = dirname(fileURLToPath(import.meta.url));
 const output = join(root, 'huellamap-report-webhook.json');
 
-export const WORKFLOW_ID = 'huellamap-report-automation';
+export const WORKFLOW_ID = 'f27cc3ed279a3e43';
 export const JWT_CREDENTIAL = { id: 'huellamap-webhook-jwt', name: 'HuellaMap Reports JWT' };
 export const DB_CREDENTIAL = { id: 'huellamap-automation-db', name: 'HuellaMap Automation DB' };
 export const WEBHOOK_PATH = 'huellamap-report';
