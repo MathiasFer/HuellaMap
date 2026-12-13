@@ -26,35 +26,23 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Require an authorized read-only QA verification role
-        env:
-          ROLE: ${{ vars.QA_REPORTS_VALIDATION_ROLE_ARN }}
+      # QA-only AWS Academy exception approved by the owner: sts:AssumeRole is unavailable, so the
+      # existing temporary QA credentials are used directly, only in the two verification steps and
+      # only through a strict read-command allowlist. This is NOT IAM-enforced read-only access.
+      # It must never be copied to PROD workflows.
+      - name: Install the QA read-command allowlist
         run: |
-          [[ "$ROLE" =~ ^arn:aws:iam::485209667102:role/[a-zA-Z0-9_+=,.@/-]+$ ]]
-      - uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722
-        id: qa-read
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          aws-region: us-east-1
-          role-to-assume: ${{ vars.QA_REPORTS_VALIDATION_ROLE_ARN }}
-          output-env-credentials: false
-          output-credentials: true
-          allowed-account-ids: "485209667102"
-          inline-session-policy: >-
-            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-             "Action":["ecs:DescribeServices","ecs:DescribeTaskDefinition","ecs:ListTasks","ecs:DescribeTasks",
-             "elasticloadbalancing:DescribeTargetGroups","elasticloadbalancing:DescribeTargetHealth",
-             "elasticloadbalancing:DescribeListeners","elasticloadbalancing:DescribeRules","apigateway:GET"],
-             "Resource":"*"},{"Effect":"Allow","Action":"ssm:GetParameter",
-             "Resource":"arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/compute/activation/reports-service"}]}
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aws-allowlist"
+          install -m 0755 scripts/qa-aws-read-allowlist.sh "$RUNNER_TEMP/aws-allowlist/aws"
+          echo "QA_REAL_AWS=$(command -v aws)" >> "$GITHUB_ENV"
       - name: Verify the current Reports digest and serving routes
         env:
-          AWS_ACCESS_KEY_ID: ${{ steps.qa-read.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.qa-read.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.qa-read.outputs.aws-session-token }}
-        run: python3 scripts/verify-qa-reports-v3.py "$RUNNER_TEMP/reports-before.sha256"
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: PATH="$RUNNER_TEMP/aws-allowlist:$PATH" python3 scripts/verify-qa-reports-v3.py "$RUNNER_TEMP/reports-before.sha256"
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
         with:
           distribution: temurin
@@ -94,9 +82,10 @@ jobs:
         run: python3 tests/e2e/test_reports_api_e2e.py
       - name: Bind successful checks to the unchanged serving deployment
         env:
-          AWS_ACCESS_KEY_ID: ${{ steps.qa-read.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.qa-read.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.qa-read.outputs.aws-session-token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_DEFAULT_REGION: us-east-1
           UNIT: ${{ steps.unit.outcome }}
           FUNCTIONAL: ${{ steps.functional.outcome }}
           LOAD: ${{ steps.load.outcome }}
@@ -106,13 +95,13 @@ jobs:
           for outcome in "$UNIT" "$FUNCTIONAL" "$LOAD" "$E2E"; do
             [[ "$outcome" == success ]]
           done
-          python3 scripts/verify-qa-reports-v3.py "$RUNNER_TEMP/reports-after.sha256"
+          PATH="$RUNNER_TEMP/aws-allowlist:$PATH" python3 scripts/verify-qa-reports-v3.py "$RUNNER_TEMP/reports-after.sha256"
           cmp "$RUNNER_TEMP/reports-before.sha256" "$RUNNER_TEMP/reports-after.sha256"
           jq -n --arg source "$SOURCE_REVISION" --arg backport "$STAGING_REVISION" \
             --arg digest "$REPORTS_DIGEST" --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
             --arg attempt "$GITHUB_RUN_ATTEMPT" --arg runtime "$(cat "$RUNNER_TEMP/reports-after.sha256")" \
             '{kind:"qa-reports-v3-validation", source_revision:$source, staging_revision:$backport,
-              digest:$digest, validation_commit:$commit, run_id:$run, attempt:$attempt, serving_sha256:$runtime,
+              digest:$digest, validation_commit:$commit, aws_access:"qa-academy-temporary-credentials-command-allowlist", run_id:$run, attempt:$attempt, serving_sha256:$runtime,
               jobs:{unit:"success",functional:"success",load:"success",e2e:"success"}}' \
             > "$RUNNER_TEMP/reports-validation.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
