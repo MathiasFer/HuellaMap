@@ -276,9 +276,24 @@ jobs:
                 exit 1
               fi
             fi
-            config="$(aws ecr batch-get-image --repository-name "$repository" --image-ids "imageDigest=$digest" \
-              --accepted-media-types application/vnd.docker.distribution.manifest.v2+json application/vnd.oci.image.manifest.v1+json \
-              --query 'images[0].imageManifest' --output text | jq -er .config.digest)"
+            # A push from the containerd image store publishes an OCI index: compare the config of
+            # its single linux/amd64 image (attestations are platform unknown/unknown).
+            manifest_of() {
+              aws ecr batch-get-image --repository-name "$repository" --image-ids "imageDigest=$1" \
+                --accepted-media-types application/vnd.docker.distribution.manifest.v2+json application/vnd.oci.image.manifest.v1+json \
+                application/vnd.oci.image.index.v1+json application/vnd.docker.distribution.manifest.list.v2+json \
+                --query 'images[0].imageManifest' --output text
+            }
+            manifest="$(manifest_of "$digest")"
+            if jq -e '.manifests != null' <<<"$manifest" >/dev/null; then
+              platform="$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")]
+                | if length == 1 then .[0].digest else error("expected exactly one linux/amd64 image") end' <<<"$manifest")"
+              manifest="$(manifest_of "$platform")"
+            fi
+            config="$(jq -er '.config.digest' <<<"$manifest")" || {
+              echo "::error::Could not read the image configuration of $repository@$digest."
+              exit 1
+            }
             if [[ "$config" != "$tested" ]]; then
               echo "::error::$repository:$GITHUB_SHA is not the image tested before the merge."
               exit 1
