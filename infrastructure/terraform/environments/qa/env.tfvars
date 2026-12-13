@@ -82,7 +82,7 @@ postgres_rds = {
 
 # Live Identity runs independently on ECS. Reports and the frontend remain on EC2.
 identity_qa_ecs = {
-  digest        = "sha256:8223d2afbbdeaa2c9fc0754a594b60e56193fa3da5bf550c17661537c2c5f3b6"
+  digest        = "sha256:6ce1f88e899c892a26536f69a50a2d1335579819344dd027e7792a28ad285a0f"
   rds_ca_sha256 = "b1711d12bae51838581281e23b6cb97b1074016873b4dafc80ed14002462dd77"
   desired_count = 1
   forward_auth  = true
@@ -104,7 +104,7 @@ reports_ecs_intermediary = {
   }
   execution_role_arn = "arn:aws:iam::485209667102:role/LabRole"
   forward_reports    = true
-  image_digest       = "sha256:fd6bdada2472b5aeae0089e7bce300070eb2d228487d46bc25a9baafcb4033d4"
+  image_digest       = "sha256:d5bf02d472f486ab686d71c97ed6c78f9378b709fac40234b3575922b96f9d1e"
   intermediary = {
     origin                = "https://huellamap-qa-reports-broker-439f90acf9ef90e6.elb.us-east-1.amazonaws.com:8443"
     rds_ca_sha256         = "b1711d12bae51838581281e23b6cb97b1074016873b4dafc80ed14002462dd77"
@@ -133,7 +133,7 @@ ecr_repositories = {
 # Deployed dark QA services. Keep consumers and public route exposure disabled.
 projection_ecs = {
   search = {
-    image_digest        = "sha256:05cc5c265dc4defcbd0d4a934b80f7a34080f85abb4e288a6a2a2df55c4366b3"
+    image_digest        = "sha256:bc3d4feb11ec5328c73d7639794dbf8a40742c8a04dab087a91354eca54df18b"
     execution_role_arn  = "arn:aws:iam::485209667102:role/LabRole"
     database_user       = "search"
     database_secret_arn = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/search/db-password"
@@ -153,7 +153,7 @@ projection_ecs = {
     desired_count        = 1
   }
   analytics = {
-    image_digest        = "sha256:3490267fca539836b4106f6de7cca07de4e2f860863c7917615a31fe168e366f"
+    image_digest        = "sha256:33af99d09ec0742778cb18d78f25389d5603cc7e288d67daae6cbee862b0dff5"
     execution_role_arn  = "arn:aws:iam::485209667102:role/LabRole"
     database_user       = "analytics"
     database_secret_arn = "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/analytics/db-password"
