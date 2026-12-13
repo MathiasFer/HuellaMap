@@ -181,18 +181,25 @@ jobs:
           jq -e '(.services | map(.name) | sort) == ["identity-service","reports-service"]' "$RUNNER_TEMP/qa-base.json" >/dev/null
           base=$(jq -er 'select(.validated == true) | .source_commit' "$RUNNER_TEMP/qa-base.json")
           plan=$(python3 scripts/affected-components.py "$base" "$GITHUB_SHA" --qa)
+          # Search and Analytics run the immutable digests pinned in environments/qa/env.tfvars and
+          # change only through the protected qa-ecs-terraform-release apply; n8n is delivered by
+          # scripts/deploy-n8n.sh. This run builds and gates Identity, Reports and the web app.
+          projections='["search-service","analytics-service"]'
+          plan=$(PROJECTIONS="$projections" python3 -c 'import json, os, sys
+          skip = set(json.loads(os.environ["PROJECTIONS"]))
+          for line in sys.stdin.read().splitlines():
+              key, _, value = line.partition("=")
+              if key == "build_services":
+                  value = json.dumps([s for s in json.loads(value) if s not in skip], separators=(",", ":"))
+              print(f"{key}={value}")' <<<"$plan")
           echo "$plan" >> "$GITHUB_OUTPUT"
           selected_components="$(sed -n 's/^components=//p' <<<"$plan")"
           [[ "$(jq -er 'index("unclassified") == null' <<<"$selected_components")" == true ]]
           components=$(sed -n 's/^build_components=//p' <<<"$plan")
-          # QA projection routing and the matching live gates are separately approved prerequisites.
-          if [[ "$STAGE_ONLY" != true ]] && jq -e 'any(.[]; . == "search-service" or . == "analytics-service" or . == "n8n")' <<<"$components" >/dev/null; then
-            echo "::error::Projection or n8n delivery requires approved QA runtime and candidate live tests."
-            exit 1
-          fi
-          if [[ "$STAGE_ONLY" != true ]] && jq -e 'index("frontend") != null' <<<"$components" >/dev/null; then
-            echo "::error::The new web candidate requires real Search and Analytics QA coverage before activation."
-            exit 1
+          # Owner-approved (HM-38): Search, Analytics, n8n and web candidates are admitted. The four
+          # quality gates, the immutable manifest, rollback and the protected apply still apply.
+          if jq -e 'any(.[]; . == "search-service" or . == "analytics-service" or . == "n8n")' <<<"$components" >/dev/null; then
+            echo "Search/Analytics: Terraform-pinned digests (protected apply). n8n: deploy-n8n.sh." >> "$GITHUB_STEP_SUMMARY"
           fi
           if jq -e 'index("frontend") != null' <<<"$components" >/dev/null; then
             echo "frontend=true" >> "$GITHUB_OUTPUT"
