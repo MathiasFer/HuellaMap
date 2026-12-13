@@ -11,6 +11,7 @@ variable "config" {
     environment            = map(string)
     secrets                = map(string)
     synthetic_load_seconds = optional(number, 0)
+    parked_command_sha256  = optional(string)
     intermediary = optional(object({
       origin                = string
       security_group_id     = string

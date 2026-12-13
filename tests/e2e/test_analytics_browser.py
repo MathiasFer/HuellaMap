@@ -161,7 +161,15 @@ def run():
             page.set_viewport_size({"width": 360, "height": 800})
             page.reload()
             expect(page.locator(".stat-value").first).to_be_visible()
-            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            overflow = page.evaluate("""() => ({
+              viewport: window.innerWidth,
+              document: document.documentElement.scrollWidth,
+              elements: [...document.querySelectorAll('body *')].filter(element => {
+                const bounds = element.getBoundingClientRect()
+                return bounds.width && bounds.right > window.innerWidth && element instanceof HTMLElement
+              }).slice(0, 10).map(element => element.tagName + '.' + element.className)
+            })""")
+            assert overflow["document"] <= overflow["viewport"], overflow
             context.close()
             print("PASS 360 px layout")
 

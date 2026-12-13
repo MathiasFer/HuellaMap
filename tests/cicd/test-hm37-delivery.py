@@ -1,0 +1,188 @@
+"""Offline regression tests for selection, Terraform and immutable QA evidence."""
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import importlib.util
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+affected = load("affected-components")
+evidence = load("release-evidence")
+runtime = load("verify-qa-runtime")
+terraform = load("check-terraform-plan")
+java = load("qa-java-tests")
+
+
+class DeliveryTest(unittest.TestCase):
+    def setUp(self):
+        self.head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        self.now = datetime.now(timezone.utc)
+        self.candidate = {"environment": "qa", "source_commit": self.head, "validated": False,
+                          "release_id": "qa-test", "runtime_sha256": "f" * 64,
+                          "frontend": {"sha256": "b" * 64},
+                          "services": [{"name": name, "digest": "sha256:" + "a" * 64}
+                                       for name in sorted(evidence.BASE_SERVICES)]}
+        self.results = dict.fromkeys(evidence.JOBS, "success")
+
+    def test_selection_keeps_unrelated_components_untouched(self):
+        cases = {
+            "services/search-service/pom.xml": {"search-service"},
+            "frontend/package.json": {"frontend"},
+            "infrastructure/terraform/main.tf": {"terraform"},
+            "docs/hm-37.md": set(),
+            "apps/new-runtime/package.json": {"tooling", "unclassified"},
+            "contracts/events/reports/v2/schema.json": affected.PROJECTIONS | {"contracts"},
+            "automation/n8n/compose.yaml": {"n8n", "reports-service"},
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(affected.affected([path]), expected)
+
+    def test_native_dependencies_do_not_trigger_cloud_delivery(self):
+        cases = {
+            "apps/android/android/app/build.gradle": {"android"},
+            "apps/desktop/src/routing.cjs": {"desktop"},
+            "tests/native/windows_smoke.py": {"desktop"},
+            "apps/build-web.mjs": affected.NATIVE_PACKAGES,
+            ".github/workflows/native-packages.yml": affected.NATIVE_PACKAGES,
+            "frontend/src/apiBase.ts": affected.NATIVE_PACKAGES,
+            "frontend/src/platform/platform.test.ts": set(),
+            "services/reports-service/Dockerfile": set(),
+            "apps/android/README.md": set(),
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(affected.native_affected([path]), expected)
+                if path.startswith(("apps/", "tests/native/")) or path == affected.NATIVE_WORKFLOW:
+                    self.assertFalse(affected.affected([path]))
+                    self.assertFalse(affected.deliverable([path]))
+
+    def test_builds_only_changed_runtime_artifacts(self):
+        self.assertEqual(affected.deliverable(["services/identity-service/realm/huellamap-realm.json"]),
+                         {"identity-service"})
+        self.assertEqual(affected.deliverable(["services/search-service/src/test/Foo.java",
+                                               "contracts/events/reports/v2/schema.json"]), set())
+
+    def test_missing_failed_and_skipped_evidence(self):
+        for value in ("skipped", "failure", None):
+            results = dict(self.results)
+            if value is None:
+                del results["e2e"]
+            else:
+                results["e2e"] = value
+            with self.assertRaises(ValueError):
+                evidence.seal(deepcopy(self.candidate), self.head, "10", results, self.now)
+
+    def test_exact_candidate_staleness_environment_and_digest(self):
+        evidence.seal(self.candidate, self.head, "10", self.results, self.now)
+        attested = deepcopy(self.candidate)
+        evidence.verify(self.candidate, attested, self.head, "10", self.now)
+        for commit, run, now in ((self.head, "11", self.now), ("b" * 40, "10", self.now),
+                                  (self.head, "10", self.now + timedelta(days=31))):
+            with self.assertRaises(ValueError):
+                evidence.verify(self.candidate, attested, commit, run, now)
+        tampered = deepcopy(attested)
+        tampered["services"][0]["digest"] = "sha256:" + "0" * 64
+        with self.assertRaises(ValueError):
+            evidence.verify(tampered, attested, self.head, "10", self.now)
+        with self.assertRaises(ValueError):
+            evidence.verify(tampered, tampered, self.head, "10", self.now)
+        wrong_env = deepcopy(attested)
+        wrong_env["environment"] = "prod"
+        with self.assertRaises(ValueError):
+            evidence.verify(wrong_env, wrong_env, self.head, "10", self.now)
+
+    def test_rejects_different_promotion_configuration_and_forged_hash(self):
+        evidence.seal(self.candidate, self.head, "10", self.results, self.now)
+        with patch.object(evidence, "config_hash", side_effect=["f" * 64, "0" * 64]):
+            updated = deepcopy(self.candidate)
+            updated["configuration_sha256"] = "f" * 64
+            updated["quality_gates"]["candidate_sha256"] = evidence.fingerprint(updated)
+            with self.assertRaisesRegex(ValueError, "Promotion configuration"):
+                evidence.verify(updated, updated, self.head, "10", self.now, "target")
+        updated["configuration_sha256"] = "0" * 64
+        updated["quality_gates"]["candidate_sha256"] = evidence.fingerprint(updated)
+        with self.assertRaisesRegex(ValueError, "candidate evidence"):
+            evidence.verify(updated, updated, self.head, "10", self.now)
+
+    def test_actions_job_evidence_must_pass_on_the_same_attempt(self):
+        jobs = [dict(name=name, status="completed", conclusion="success", run_attempt=2)
+                for name in sorted(evidence.ACTIONS_JOBS)]
+        evidence.verify_jobs([{"jobs": jobs}], "2")
+        for invalid in (jobs[1:], jobs + jobs[:1],
+                        [dict(jobs[0], conclusion="skipped"), *jobs[1:]],
+                        [dict(jobs[0], run_attempt=1), *jobs[1:]]):
+            with self.assertRaises(ValueError):
+                evidence.verify_jobs([{"jobs": invalid}], "2")
+
+    def test_runtime_rejects_stale_and_partial_tasks(self):
+        service = {"desiredCount": 1, "runningCount": 1, "pendingCount": 0, "deployments": [{}],
+                   "taskDefinition": "revision"}
+        task = {"lastStatus": "RUNNING", "taskDefinitionArn": "revision",
+                "containers": [{"name": "reports", "imageDigest": "expected"}]}
+        runtime.require_replicas(service, [task], "reports", "expected")
+        for tasks, digest in (([], "expected"), ([task], "wrong")):
+            with self.assertRaises(ValueError):
+                runtime.require_replicas(service, tasks, "reports", digest)
+
+    def test_qa_java_selection_and_execution(self):
+        for value in ("", "[", "null", "{}", "[]", '["unknown"]', '["reports-service","reports-service"]'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                java.select(value)
+        selected = java.select('["reports-service","search-service","analytics-service"]')
+        with patch.object(java.subprocess, "run") as run:
+            java.run("unit", selected)
+            self.assertEqual(run.call_count, 3)
+            self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+            self.assertEqual([call.kwargs["cwd"].name for call in run.call_args_list], selected)
+
+    def test_live_candidate_scope_and_target_health_fail_closed(self):
+        extra = deepcopy(self.candidate)
+        extra["services"].append({"name": "search-service"})
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            evidence.seal(extra, self.head, "10", self.results, self.now)
+        evidence.seal(self.candidate, self.head, "10", self.results, self.now)
+        self.assertIn("analytics-api-and-dashboard", self.candidate["coverage"]["unverified_live"])
+        expected = {("10.0.0.2", 8080)}
+        healthy = {"Target": {"Id": "10.0.0.2", "Port": 8080}, "TargetHealth": {"State": "healthy"}}
+        runtime.require_target_health([healthy], expected)
+        wrong = dict(healthy, Target={"Id": "10.0.0.3", "Port": 8080})
+        for invalid in ([], [wrong], [healthy, wrong], [dict(healthy, TargetHealth={"State": "initial"})]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                runtime.require_target_health(invalid, expected)
+
+    def test_public_route_must_reach_candidate_target(self):
+        response = [
+            {"TargetGroups": [{"TargetType": "ip", "LoadBalancerArns": ["alb"]}]},
+            {"Listeners": [{"Protocol": "HTTPS", "ListenerArn": "listener"}]},
+            {"Rules": [{"Conditions": [{"Field": "path-pattern", "Values": ["/auth", "/auth/*"]},
+                                      {"Field": "host-header", "Values": ["qa.huellamap.dynv6.net"]}],
+                        "Actions": [{"TargetGroupArn": "candidate"}]}]},
+        ]
+        with patch.object(runtime, "aws", side_effect=response):
+            self.assertEqual(runtime.require_serving_rule("candidate", "huellamap-qa-identity-ecs"), "listener")
+        response[2]["Rules"][0]["Actions"][0]["TargetGroupArn"] = "unrelated"
+        with patch.object(runtime, "aws", side_effect=response), self.assertRaises(ValueError):
+            runtime.require_serving_rule("candidate", "huellamap-qa-identity-ecs")
+
+    def test_plan_refuses_unapproved_and_destructive_actions(self):
+        row = {"address": "example", "mode": "managed", "change": {"actions": ["update"]}}
+        self.assertTrue(terraform.unauthorized({"resource_changes": [row]}, {}))
+        self.assertFalse(terraform.unauthorized({"resource_changes": [row]}, {"example": ["update"]}))
+        row["change"]["actions"] = ["delete", "create"]
+        self.assertTrue(terraform.unauthorized({"resource_changes": [row]}, {"example": ["delete", "create"]}))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

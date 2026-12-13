@@ -220,3 +220,34 @@ run "reject_intermediary_task_role" {
 
   expect_failures = [terraform_data.guard]
 }
+
+run "preserve_parked_qa_task_definition" {
+  command = plan
+
+  variables {
+    config = merge(var.config, {
+      desired_count         = 0
+      parked_command_sha256 = "2bd37fdf186131cae1405521a0452fb94b524cf1889952ba79ae852000f96c1a"
+    })
+  }
+
+  assert {
+    condition = (
+      sha256(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].command[0]) == var.config.parked_command_sha256 &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].portMappings[0].hostPort == 8080
+    )
+    error_message = "The parked pilot must preserve the registered command and explicit host port."
+  }
+}
+
+run "reject_parked_command_on_running_pilot" {
+  command = plan
+
+  variables {
+    config = merge(var.config, {
+      parked_command_sha256 = "2bd37fdf186131cae1405521a0452fb94b524cf1889952ba79ae852000f96c1a"
+    })
+  }
+
+  expect_failures = [aws_ecs_task_definition.this]
+}

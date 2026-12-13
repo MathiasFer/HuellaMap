@@ -10,6 +10,10 @@ on:
         options:
           - qa
           - prod
+      qa_baseline_release_id:
+        description: Recorded QA baseline ID for interrupted deployments. Blank uses previous.
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -21,6 +25,7 @@ concurrency:
 jobs:
   prepare:
     name: Resolve previous release
+    if: github.ref == format('refs/heads/{0}', inputs.environment)
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     outputs:
@@ -52,6 +57,8 @@ jobs:
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          QA_BASELINE: ${{ inputs.qa_baseline_release_id }}
+          QA_ECS_BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
         run: |
           set -euo pipefail
           source scripts/lib/release.sh
@@ -59,12 +66,13 @@ jobs:
           base="/huellamap/${TARGET_ENVIRONMENT}/app/releases"
           mkdir -p dist
 
-          previous="$(aws ssm get-parameter --name "$base/previous" \
-            --query Parameter.Value --output text 2>/dev/null || true)"
-          if [[ -z "$previous" ]]; then
-            echo "::error::No previous known-good release exists for $TARGET_ENVIRONMENT; rollback is not possible."
-            exit 1
+          previous="$QA_BASELINE"
+          if [[ -n "$previous" ]]; then
+            [[ "$TARGET_ENVIRONMENT" == qa ]]
+          else
+            previous="$(aws ssm get-parameter --name "$base/previous" --query Parameter.Value --output text)"
           fi
+          [[ "$previous" =~ ^[A-Za-z0-9._-]+$ && "$previous" != None ]]
 
           aws ssm get-parameter --name "$base/$previous" \
             --query Parameter.Value --output text > dist/release.json
@@ -95,7 +103,7 @@ jobs:
       - name: Upload release manifest artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release-manifest
+          name: release-manifest-${{ github.run_attempt }}
           path: dist/release.json
           if-no-files-found: error
 
@@ -105,6 +113,7 @@ jobs:
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       environment: ${{ inputs.environment }}
+      manifest_artifact: release-manifest-${{ github.run_attempt }}
       expected_account_id: ${{ inputs.environment == 'qa' && '485209667102' || '911352156609' }}
     secrets: inherit
 
@@ -135,6 +144,17 @@ jobs:
           source scripts/lib/account-guard.sh
           verify_aws_account "$EXPECTED_ACCOUNT_ID" "$TARGET_ENVIRONMENT"
 
+      - name: Verify serving QA targets again before restoring pointers
+        if: inputs.environment == 'qa'
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: release-manifest-${{ github.run_attempt }}
+          path: dist
+      - if: inputs.environment == 'qa'
+        env:
+          QA_ECS_BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
+        run: python3 scripts/verify-qa-runtime.py dist/release.json "$QA_ECS_BINDINGS"
+
       - name: Swap SSM release pointers
         shell: bash
         env:
@@ -147,10 +167,11 @@ jobs:
 
           old_active="$(aws ssm get-parameter --name "$base/active" \
             --query Parameter.Value --output text 2>/dev/null || true)"
+          pointer_plan="$(release_pointer_plan "$NEW_ACTIVE" "$old_active")"
           while read -r action pointer_release; do
             [[ -n "$action" ]] || continue
             aws ssm put-parameter --name "$base/$action" --type String --value "$pointer_release" --overwrite > /dev/null
-          done < <(release_pointer_plan "$NEW_ACTIVE" "$old_active")
+          done <<< "$pointer_plan"
 
           {
             echo "## Rollback of $TARGET_ENVIRONMENT to $NEW_ACTIVE"

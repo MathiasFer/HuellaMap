@@ -795,11 +795,13 @@ fi
 
 if grep -Fq 'payload_deploy="$(gzip -c scripts/deploy-services.sh | base64 -w0)"' \
   "$REPO_ROOT/.github/workflows/deploy-qa.yml" &&
-  grep -Fq '/opt/huellamap/app/deploy-services.sh --environment qa --from-active' \
+  grep -Fq 'payload_baseline="$(base64 -w0 "$baseline")"' \
+    "$REPO_ROOT/.github/workflows/deploy-qa.yml" &&
+  grep -Fq "/opt/huellamap/app/deploy-services.sh --environment qa --manifest-b64 '\$payload_baseline'" \
     "$REPO_ROOT/.github/workflows/deploy-qa.yml"; then
-  pass "QA gate rollback dynamically delivers the current script over SSM"
+  pass "QA gate rollback delivers the current script and recorded baseline over SSM"
 else
-  fail "QA gate rollback dynamically delivers the current script over SSM"
+  fail "QA gate rollback delivers the current script and recorded baseline over SSM"
 fi
 
 if grep -Fq '= base64gzip(file("${path.module}/../../../../scripts/deploy-services.sh"))' \

@@ -104,6 +104,15 @@ resource "aws_cloudwatch_log_group" "this" {
   tags              = var.tags
 }
 
+locals {
+  parked_revision = var.config.parked_command_sha256 != null
+  synthetic_command = join("\n", compact([
+    var.config.synthetic_load_seconds == 0 ? "" : replace(templatefile("${path.module}/synthetic-cpu-load.sh.tftpl", { seconds = var.config.synthetic_load_seconds }), "\r\n", "\n"),
+    replace(file("${path.module}/synthetic-health.sh"), "\r\n", "\n")
+  ]))
+  parked_command = "${local.synthetic_command}\n"
+}
+
 resource "aws_ecs_task_definition" "this" {
   family                   = aws_ecs_cluster.this.name
   requires_compatibilities = ["FARGATE"]
@@ -112,6 +121,17 @@ resource "aws_ecs_task_definition" "this" {
   memory                   = var.config.memory
   execution_role_arn       = var.config.execution_role_arn
   task_role_arn            = var.config.task_role_arn
+
+  lifecycle {
+    precondition {
+      condition = !local.parked_revision || (
+        var.environment == "qa" && local.synthetic && var.config.desired_count == 0 &&
+        var.config.synthetic_load_seconds == 0 && local.port == 8080 &&
+        sha256(local.parked_command) == var.config.parked_command_sha256
+      )
+      error_message = "Parked compatibility requires the verified QA synthetic command and zero desired tasks."
+    }
+  }
 
   runtime_platform {
     operating_system_family = "LINUX"
@@ -129,10 +149,10 @@ resource "aws_ecs_task_definition" "this" {
     name      = "reports"
     image     = "${var.repository_url}@${var.config.image_digest}"
     essential = true
-    portMappings = [{
+    portMappings = [merge({
       containerPort = local.port
       protocol      = "tcp"
-    }]
+    }, local.parked_revision ? { hostPort = local.port } : {})]
     environment = concat(
       [{ name = "AWS_REGION", value = var.region }],
       [for name, value in var.config.environment : { name = name, value = value }]
@@ -148,10 +168,7 @@ resource "aws_ecs_task_definition" "this" {
     }
     }, { for key, value in local.broker_application : key => value if local.intermediary }, local.synthetic ? {
     entryPoint = ["/bin/sh", "-ec"]
-    command = [join("\n", compact([
-      var.config.synthetic_load_seconds == 0 ? "" : replace(templatefile("${path.module}/synthetic-cpu-load.sh.tftpl", { seconds = var.config.synthetic_load_seconds }), "\r\n", "\n"),
-      replace(file("${path.module}/synthetic-health.sh"), "\r\n", "\n")
-    ]))]
+    command    = [local.parked_revision ? local.parked_command : local.synthetic_command]
   } : {})], [for sidecar in local.broker_sidecars : sidecar if local.intermediary]))
 
   tags = var.tags

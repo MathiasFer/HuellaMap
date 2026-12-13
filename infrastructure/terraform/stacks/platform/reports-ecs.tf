@@ -12,6 +12,7 @@ variable "reports_ecs" {
     environment            = optional(map(string), {})
     secrets                = optional(map(string), {})
     synthetic_load_seconds = optional(number, 0)
+    parked_command_sha256  = optional(string)
     forward_reports        = optional(bool, false)
     intermediary = optional(object({
       origin                = string
