@@ -123,6 +123,8 @@ resource "aws_ecs_task_definition" "this" {
   task_role_arn            = var.config.task_role_arn
 
   lifecycle {
+    create_before_destroy = true
+
     precondition {
       condition = !local.parked_revision || (
         var.environment == "qa" && local.synthetic && var.config.desired_count == 0 &&

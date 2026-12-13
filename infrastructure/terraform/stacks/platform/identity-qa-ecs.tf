@@ -92,6 +92,10 @@ resource "aws_cloudwatch_log_group" "qa_identity" {
 }
 
 resource "aws_ecs_task_definition" "qa_identity" {
+  lifecycle {
+    create_before_destroy = true
+  }
+
   for_each                 = local.qa_identity
   family                   = "huellamap-qa-identity"
   requires_compatibilities = ["FARGATE"]

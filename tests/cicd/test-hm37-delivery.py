@@ -22,6 +22,7 @@ evidence = load("release-evidence")
 runtime = load("verify-qa-runtime")
 terraform = load("check-terraform-plan")
 java = load("qa-java-tests")
+qa_release = load("check-qa-ecs-release-plan")
 
 
 class DeliveryTest(unittest.TestCase):
@@ -175,6 +176,45 @@ class DeliveryTest(unittest.TestCase):
         response[2]["Rules"][0]["Actions"][0]["TargetGroupArn"] = "unrelated"
         with patch.object(runtime, "aws", side_effect=response), self.assertRaises(ValueError):
             runtime.require_serving_rule("candidate", "huellamap-qa-identity-ecs")
+
+    def test_ecs_rollout_only_changes_selected_image_and_service_revision(self):
+        manifest = {"environment": "qa", "services": [
+            {"name": service, "repository": f"huellamap/{service}", "digest": "sha256:" + "a" * 64}
+            for service in qa_release.BINDINGS
+        ]}
+        rows = []
+        for service, (task, ecs, container) in qa_release.BINDINGS.items():
+            image = qa_release.images(manifest)[service]
+            changed = service == "reports-service"
+            original = "sha256:" + "b" * 64 if changed else "sha256:" + "a" * 64
+            before = [{"name": container, "image": f"{image.split('@')[0]}@{original}", "environment": []}]
+            after = [{"name": container, "image": image}]
+            rows += [
+                {"address": task, "mode": "managed", "change": {
+                    "actions": ["create", "delete"] if changed else ["no-op"],
+                    "before": {"container_definitions": qa_release.json.dumps(before), "cpu": "512"},
+                    "after": {"container_definitions": qa_release.json.dumps(after), "cpu": "512"}}},
+                {"address": ecs, "mode": "managed", "change": {
+                    "actions": ["update"] if changed else ["no-op"],
+                    "before": {"task_definition": "previous", "desired_count": 1},
+                    "after": {"task_definition": None if changed else "previous", "desired_count": 1},
+                    "after_unknown": {"task_definition": changed}}},
+            ]
+        plan = {"complete": True, "errored": False, "resource_changes": rows}
+        self.assertEqual(len(qa_release.validate(plan, manifest)), 2)
+        for mutation in ("wrong_digest", "destructive", "service_scale", "unrelated"):
+            altered = deepcopy(plan)
+            records = altered["resource_changes"]
+            if mutation == "wrong_digest":
+                records[2]["change"]["after"]["container_definitions"] = records[2]["change"]["before"]["container_definitions"]
+            elif mutation == "destructive":
+                records[2]["change"]["actions"] = ["delete", "create"]
+            elif mutation == "service_scale":
+                records[3]["change"]["after"]["desired_count"] = 2
+            else:
+                records.append({"address": "unrelated", "mode": "managed", "change": {"actions": ["update"]}})
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                qa_release.validate(altered, manifest)
 
     def test_plan_refuses_unapproved_and_destructive_actions(self):
         row = {"address": "example", "mode": "managed", "change": {"actions": ["update"]}}
