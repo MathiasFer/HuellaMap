@@ -37,10 +37,16 @@ for service in identity-service reports-service search-service analytics-service
 done
 
 mkdir -p "$WORK/tls" "$WORK/web"
+# RFC 5280 profile: strict X.509 verification (Python 3.13+ VERIFY_X509_STRICT) requires key usage
+# on the CA and authority/subject key identifiers on the server certificate.
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=hm-candidate-ca" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "subjectKeyIdentifier=hash" \
   -keyout "$WORK/ca.key" -out "$WORK/tls/ca.pem" >/dev/null 2>&1
 openssl req -new -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout "$WORK/tls/server.key" -out "$WORK/server.csr" >/dev/null 2>&1
-printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$WORK/server.ext"
+printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature,keyEncipherment" \
+  "extendedKeyUsage=serverAuth" "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+  "subjectKeyIdentifier=hash" "authorityKeyIdentifier=keyid:always" > "$WORK/server.ext"
 openssl x509 -req -in "$WORK/server.csr" -days 1 -CA "$WORK/tls/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial \
   -extfile "$WORK/server.ext" -out "$WORK/tls/server.pem" >/dev/null 2>&1
 rm -f "$WORK/ca.key" "$WORK/server.csr" "$WORK/server.ext"

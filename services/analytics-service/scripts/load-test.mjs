@@ -8,6 +8,8 @@
 // 4. Runs tests/load/analytics-api.js with grafana/k6 in Docker.
 //
 // Usage: node services/analytics-service/scripts/load-test.mjs [reports=5000]
+//        node services/analytics-service/scripts/load-test.mjs --events [reports=5000]
+//          only prints the synthetic events (key|value lines) for another disposable stack.
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { generateKeyPairSync, createSign, randomUUID } from 'node:crypto'
@@ -18,7 +20,8 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 const compose = ['compose', '-f', resolve(root, 'services/analytics-service/compose.yaml')]
 const jwksPort = Number(process.env.LOAD_TEST_JWKS_PORT || 18089)
 const issuer = 'http://huellamap-load-test.local/realms/huellamap'
-const reports = Number(process.argv[2] || 5000)
+const emitOnly = process.argv[2] === '--events'
+const reports = Number((emitOnly ? process.argv[3] : process.argv[2]) || 5000)
 const apiBase = 'http://127.0.0.1:8484'
 
 function docker(args, options = {}) {
@@ -83,6 +86,11 @@ async function waitFor(check, seconds, what) {
     await new Promise((done) => setTimeout(done, 1000))
   }
   throw new Error('Tiempo agotado esperando ' + what)
+}
+
+if (emitOnly) {
+  process.stdout.write(events().join('\n') + '\n')
+  process.exit(0)
 }
 
 const server = createServer((request, response) => {
