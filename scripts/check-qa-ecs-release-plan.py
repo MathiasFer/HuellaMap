@@ -52,7 +52,7 @@ def ecs_defaults(entry):
 
 
 def container_settings(entries):
-    provider_empty_lists = {"environment", "portMappings", "systemControls", "volumesFrom"}
+    provider_empty_lists = {"environment", "mountPoints", "portMappings", "systemControls", "volumesFrom"}
     return [{key: value for key, value in ecs_defaults(entry).items()
              if key not in provider_empty_lists or value != []} for entry in entries]
 
@@ -173,12 +173,58 @@ def unset(value):
     return value is None or value is False or value in ("", [], {})
 
 
+def marked(unknown):
+    """True when Terraform's after_unknown marks any part of a value as unknown. Nested blocks carry
+    their structure with false leaves ([false], [{}]): those mark nothing."""
+    if isinstance(unknown, dict):
+        return any(marked(value) for value in unknown.values())
+    if isinstance(unknown, list):
+        return any(marked(value) for value in unknown)
+    return unknown is True
+
+
+# Optional+Computed task definition arguments this stack never sets: a replacement leaves them
+# unknown until ECS registers the revision with its default. Accepted only from that default.
+COMPUTED_DEFAULTS = {"enable_fault_injection": False}
+
+
+def volumes_equivalent(before, after, unknown):
+    """Task volumes by name. configure_at_launch is Optional+Computed and only its false default may
+    turn unknown; every other volume setting must stay identical and known."""
+    before, after, unknown = before or [], after or [], unknown or []
+    if not isinstance(unknown, list):
+        return False
+    by_name = {volume.get("name"): volume for volume in before}
+    if len(before) != len(after) or len(by_name) != len(before) or len(unknown) not in (0, len(after)):
+        return False
+    for index, new in enumerate(after):
+        old = dict(by_name.get(new.get("name"), {}))
+        marks = dict(unknown[index]) if unknown else {}
+        if ("configure_at_launch" not in new and marks.get("configure_at_launch") is True
+                and old.get("configure_at_launch") is False):
+            old.pop("configure_at_launch")
+            marks.pop("configure_at_launch")
+        if not old or marked(marks) or old != new:
+            return False
+    return True
+
+
+def field_changed(key, before, after, unknown):
+    if key == "volume":
+        return not volumes_equivalent(before.get(key), after.get(key), unknown.get(key))
+    if key in COMPUTED_DEFAULTS and unknown.get(key) is True:
+        return not (before.get(key) == COMPUTED_DEFAULTS[key] and after.get(key) is None)
+    if marked(unknown.get(key)):
+        return True
+    old, new = before.get(key), after.get(key)
+    return not (old == new or (unset(old) and unset(new)))
+
+
 def check_fields(change, allowed, address):
     before, after = change["before"], change["after"]
     unknown = change.get("after_unknown", {})
     changed = sorted(key for key in set(before) | set(after) | set(unknown)
-                     if key not in allowed and (unknown.get(key) or not (
-                         before.get(key) == after.get(key) or (unset(before.get(key)) and unset(after.get(key))))))
+                     if key not in allowed and field_changed(key, before, after, unknown))
     require(not changed, f"Unapproved field change in {address}: {', '.join(changed)}")
 
 
