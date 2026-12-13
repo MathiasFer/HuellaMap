@@ -6,15 +6,33 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 CATEGORIES = ("unit", "functional", "load", "e2e")
-JOBS = (*CATEGORIES, "runtime", "deploy")
-POLICY = 2
-ACTIONS_JOBS = {
-    "Required Unit gate", "Required Functional gate", "Required 20-VU / 60-second Load gate",
-    "Required authenticated Reports API E2E gate", "Verify QA candidate image digests",
-    "Validate and activate release",
+JOBS = (*CATEGORIES, "runtime", "serving", "deploy")
+POLICY = 3
+CATEGORY_JOBS = {
+    "unit": "Unit Tests", "functional": "Functional Tests", "load": "Load Tests",
+    "e2e": "End-to-End (E2E) Tests",
 }
+ACTIONS_JOBS = set(CATEGORY_JOBS.values()) | {
+    "Verify QA candidate ECS readiness", "Verify QA candidate serving tasks", "Validate and activate release",
+}
+BASE_SCOPES = {
+    "unit": ["keycloak-config", "java", "n8n", "web", "desktop-routing"],
+    "functional": ["isolated-reports", "isolated-keycloak", "isolated-kafka-projections", "isolated-n8n"],
+    "load": ["live-reports-listing"],
+    "e2e": ["live-oidc-pkce", "live-reports-lifecycle", "live-web-smoke"],
+    "unverified_live": ["search-api-and-browser", "analytics-api-and-dashboard", "kafka-propagation",
+                        "n8n-delivery", "consumer-recovery-and-deduplication"],
+}
+BASE_SERVICES = {"identity-service", "reports-service"}
+
+
+def validate_scope(manifest):
+    names = [entry["name"] for entry in manifest["services"]]
+    if set(names) != BASE_SERVICES or len(names) != len(BASE_SERVICES) or not manifest.get("frontend"):
+        raise ValueError("Candidate has no complete approved live coverage profile")
 
 
 def canonical(value):
@@ -28,8 +46,7 @@ def fingerprint(manifest):
 
 def config_hash(commit):
     paths = ["infrastructure/terraform", ".github/workflows", "scripts", "tests", "contracts", "compose.yaml",
-             "automation/n8n", "services/identity-service/realm", "package.json", "package-lock.json", "nx.json",
-             "frontend"]
+             "automation/n8n", "services", "package.json", "package-lock.json", "nx.json", "frontend", "apps"]
     tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", commit, "--", *paths])
     return hashlib.sha256(tree).hexdigest()
 
@@ -45,6 +62,10 @@ def seal(manifest, commit, run_id, results, now, attempt="1"):
         raise ValueError("Only an unvalidated build manifest can be sealed")
     if not re.fullmatch(r"[0-9a-f]{64}", manifest.get("runtime_sha256", "")):
         raise ValueError("Missing QA runtime fingerprint")
+    if not re.fullmatch(r"[1-9][0-9]*", attempt):
+        raise ValueError("Invalid workflow attempt")
+    validate_scope(manifest)
+    manifest["coverage"] = BASE_SCOPES
     manifest["configuration_sha256"] = config_hash(commit)
     manifest["quality_gates"] = {
         **dict.fromkeys(CATEGORIES, "passed"),
@@ -58,10 +79,12 @@ def seal(manifest, commit, run_id, results, now, attempt="1"):
 def verify(manifest, attested, commit, run_id, now, target=None):
     if canonical(manifest) != canonical(attested):
         raise ValueError("Stored manifest differs from the originating workflow artifact")
+    validate_scope(manifest)
     gates = manifest.get("quality_gates", {})
     if (manifest.get("environment") != "qa" or manifest.get("validated") is not True
             or manifest.get("source_commit") != commit or gates.get("source_commit") != commit
             or gates.get("release_id") != manifest.get("release_id") or str(gates.get("workflow_run_id")) != run_id
+            or manifest.get("coverage") != BASE_SCOPES
             or gates.get("policy") != POLICY or gates.get("candidate_sha256") != fingerprint(manifest)
             or manifest.get("configuration_sha256") != config_hash(commit)
             or not re.fullmatch(r"[0-9a-f]{64}", manifest.get("runtime_sha256", ""))
@@ -75,9 +98,10 @@ def verify(manifest, attested, commit, run_id, now, target=None):
         raise ValueError("Candidate evidence is stale or dated in the future")
 
 
-def verify_jobs(pages, attempt):
+def verify_jobs(pages, attempt, category=None):
     jobs = [job for page in pages for job in page["jobs"]]
-    for name in ACTIONS_JOBS:
+    names = {CATEGORY_JOBS[category]} if category else ACTIONS_JOBS
+    for name in names:
         matches = [job for job in jobs if job["name"] == name]
         if len(matches) != 1 or any(
             job["status"] != "completed" or job["conclusion"] != "success"
@@ -87,6 +111,13 @@ def verify_jobs(pages, attempt):
 
 
 def main():
+    if len(sys.argv) == 5 and sys.argv[1] == "verify-category":
+        try:
+            verify_jobs(json.loads(Path(sys.argv[4]).read_text(encoding="utf-8")),
+                        sys.argv[3], sys.argv[2])
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            raise SystemExit(f"Quality gate rejected: {error}") from error
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("seal", "verify"))
     parser.add_argument("manifest", type=Path)
@@ -109,7 +140,7 @@ def main():
                 raise ValueError("Missing promotion target or originating job attempt")
             verify(manifest, attested, args.commit, args.run_id, now, args.target)
             verify_jobs(json.loads(args.jobs.read_text(encoding="utf-8")), args.attempt)
-    except (OSError, ValueError, TypeError, KeyError) as error:
+    except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release evidence rejected: {error}\n")
 
 

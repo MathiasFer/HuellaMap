@@ -98,9 +98,6 @@ jobs:
         run: |
           npm ci --prefix frontend
           npm ci --prefix apps/desktop
-      - name: Unit tests
-        working-directory: apps/desktop
-        run: npm test
       - name: Build installer
         working-directory: apps/desktop
         run: npm run dist:win

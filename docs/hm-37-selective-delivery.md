@@ -1,25 +1,25 @@
 # HM-37 selective delivery checkpoint
 
-Source issue is [HM-37 / #51](https://github.com/MathiasFer/HuellaMap/issues/51). Baseline is dev at e949d0f. This change is repository-side only. Review inputs include the [HM-48 delivery audit](https://github.com/MathiasFer/HuellaMap/pull/83). The worktrees for HM-49, HM-50 and HM-51, web source, and package targets are outside scope.
+Source issue is [HM-37 / #51](https://github.com/MathiasFer/HuellaMap/issues/51). Baseline is dev at 28d6727. This change is repository-side only. Review inputs include the [HM-48 delivery audit](https://github.com/MathiasFer/HuellaMap/pull/83). The worktrees for HM-49, HM-50 and HM-51, web source, and package targets are outside scope.
 
 ## Current and proposed workflows
 
 | Surface | Earlier behavior | HM-37 checkpoint |
 |---|---|---|
-| Pull request | Discovered present services. Java coverage ran Reports only. Summary was informational. | Affected rules select service tests and Dockerfile checks. Independent contracts and redacted secret checks. Aggregate rejects missing required jobs and identifies intentional skips. |
+| Pull request | Discovered present services. Java coverage ran Reports only. Summary was informational. | Affected rules select static checks, including Dockerfile validation. Independent contracts and redacted secret checks. Aggregate rejects missing required jobs and identifies intentional skips. |
 | QA | Rebuilt all detected images and frontend. Gate labels were written together. ECS activation could skip the legacy container without proving the running image. | Diff requested artifacts against the validated active release, retain unchanged digests, and bind four actual job results to a candidate. Verify all configured ECS replicas before and after testing. |
 | Production | Used a successful QA run and QA manifest metadata. | Require the originating immutable Actions artifact to match the full QA manifest, all four categories, the expected revision and a 30-day freshness window. Reuse digests already present in PROD. |
 | Terraform | Separate repository validation and a manual plan/apply path. | Keep offline validation and a mocked Identity test. Manual workflow only checks a full plan against the explicit QA or PROD ref. Print addresses/actions only. Reject unresolved drift or mutations. |
 | Rollback | Redeployed a previous release manifest. | Preserve exact selection and validated immutable artifacts. For ECS, use the approved historical task definitions and verify every replica through the documented Terraform and runtime procedures. |
 
-The sole selector uses explicit dependency rules. Nx is insufficient as an authority because the Search project file is unmerged and gateway, shared contracts and deployment scripts extend beyond its graph. Unit and functional applicability includes downstream consumers, independently from artifact selection. Shared contract changes test Reports, Search, Analytics and n8n. Terraform-only changes use the separate offline Terraform workflow. Documentation-only changes leave service suites not applicable. Frontend-only changes build and test the web component. This work does not modify Nx or packaging.
+The sole selector uses explicit dependency rules. Nx is insufficient as an authority because the Search project file is unmerged and gateway, shared contracts and deployment scripts extend beyond its graph. Unit and functional applicability includes downstream consumers, independently from artifact selection. Shared contract changes test Reports, Search, Analytics and n8n. Terraform-only changes use the separate offline Terraform workflow. Documentation-only changes leave service suites not applicable. Affected frontend changes get static validation on pull requests and application tests on QA. Native builds remain a separate workflow.
 
 ## Mandatory evidence
 
 | Category | Required checks for the currently supported RC |
 |---|---|
-| Unit | Keycloak configuration, Reports unit subset, Search and Analytics Maven unit suites, n8n unit, frontend type and unit tests |
-| Functional | Reports API, isolated PostgreSQL/Kafka/Elasticsearch, Reports-to-consumers canonical E2E as complementary integration evidence, isolated signed n8n workflow and recovery, local Keycloak PKCE, tool and Compose validation |
+| Unit | Keycloak configuration, Reports unit subset, Search and Analytics Maven unit suites, n8n unit, frontend and desktop routing unit tests |
+| Functional | Reports API, isolated PostgreSQL/Kafka/Elasticsearch, Reports-to-consumers canonical E2E as complementary integration evidence, isolated signed n8n workflow and recovery, local Keycloak PKCE |
 | Load | Current QA Reports k6 thresholds and exported measurements |
 | End-to-end | Authenticated Reports/Identity API flow and a read-only browser handoff to the QA OIDC login |
 
@@ -57,14 +57,33 @@ The manifest retains its compatible outer schema and gains a configuration SHA-2
 
 ## Frontend and packaging handoff
 
-The affected web job runs npm test and npm run build, including TypeScript, then runs the Search and Analytics Chromium scenarios against mocked APIs on Ubuntu 24.04. Real candidate targets and dedicated QA fixtures remain required before the new flows can count towards promotion.
+Feature pull requests run static TypeScript validation for affected web changes. The QA Unit Tests job runs web unit tests and the five Electron routing tests. The Search and Analytics Chromium scenarios remain runnable against mocked APIs using the HM-50/HM-51 commands. They are regression tools, and provide no live acceptance evidence. The mobile navigation adjustment allows the links to wrap at 360 px, resolving the Linux Chromium overflow.
 
-The separate native workflow selects the affected wrappers using the same change classifier. Shared frontend build inputs and the wrapper build script affect both packages. Wrapper-only changes select that wrapper. Frontend unit-test-only changes run web CI without rebuilding the packages. Android uses Capacitor and Gradle with Java 21. Windows runs the five desktop routing tests and builds the Electron NSIS x64 installer. Both builds use their platform-specific public QA configuration and keep their checksums and provenance with the uploaded artifact. The provenance records the checked-out SHA, workflow run, attempt and binary SHA-256. For PRs the checked-out SHA is the tested merge commit.
+The separate native workflow selects affected wrappers. Android uses Capacitor and Gradle with Java 21. Windows builds the Electron NSIS x64 installer. Each platform uses its own public QA configuration. Native artifacts retain the tested checkout SHA, workflow run, attempt and binary SHA-256. The QA debug APK and QA unsigned EXE remain outside the AWS release manifest. Signed distribution and real-device acceptance remain separate.
 
-The web archive remains the frontend entry in the AWS release manifest. The QA debug APK and QA unsigned EXE remain on the native workflow and are excluded from production promotion. Signed native distribution and real device acceptance require separate evidence.
+## Workflow boundaries and candidate coverage
 
-## Review and validation inventory
+| Branch / event | Execution |
+|---|---|
+| Pull requests targeting dev, qa or prod | Branch policy, affected paths, static validation, secret scan, workflow/tooling regression and mocked Terraform checks. Affected native packages build as separate QA artifacts. No application acceptance evidence. |
+| QA push or authorized QA dispatch | Unit Tests and Functional Tests cover the complete candidate. Build only changed artifacts. Stage-only stops after packaging. Deploy requires the exact ECS digests already applied through approved canonical infrastructure. Then verify serving ECS targets, run Load Tests and End-to-End (E2E) Tests on the deployed candidate, and seal evidence before activating the manifest. |
+| Approved QA to PROD promotion | Resolve the exact QA manifest and attempt. Unit Tests Gate, Functional Tests Gate, Load Tests Gate and E2E Tests Gate verify distinct GitHub job results without running the suites again. Every gate must pass before production promotion can start. |
 
-Suggested blocks are affected CI and secret scans, QA candidate and immutable production gates, Terraform drift checks, and regression tests with the runbook. Local acceptance covers path selection, scope isolation, digest/runtime mismatch, absent and stale evidence, Terraform plan rejection and legacy promotion/rollback logic. Actions and live promotion evidence remain pending the PR and approved QA window.
+Unchanged services retain their previous digests. Partial failed-job reruns cannot supply evidence from the same attempt. Use GitHub's Re-run all jobs after confirming the current baseline and resolving any interrupted deployment. QA intermediate artifact names and final release IDs include the attempt. Do not reuse artifacts or evidence across attempts. The report records which scopes were validated live and which were validated only in isolated integration.
 
-Local verification passed actionlint, the six targeted Python tests, the canonical schema validator, eight n8n unit tests, the Linux release, promotion and deployment shell assertions, Terraform formatting/validation and the mocked Identity plan check. GitHub-hosted QA suites and protected environment gates were not executed during this review.
+The current live profile includes Identity and Reports, plus the previously approved web archive. New web bundles include Search and Analytics and can be staged only until their real routes, roles and browser tests are available. Search, Analytics and n8n artifacts likewise remain stage-only pending candidate-bound live API and UI, Kafka event propagation, automation, recovery and deduplication acceptance. Mocked browsers and isolated service fixtures are not live QA evidence.
+
+Both live service compute markers are ECS. The public ALB serves Identity and Reports from their dedicated IP target groups, and the Reports HTTP API routes through VPC Link and the internal ALB to a second Reports target group. The EC2 ASG still supplies the web and default origin. The synthetic pilot is parked. Readiness requires prepositioned approved ECS digests before the workflow can touch the web host. Post-deployment and finalization checks validate running image digests, markers, target membership and routing. A different compute marker or topology requires explicit support before candidate activation.
+
+## Recovery after a failed or interrupted QA deployment
+
+1. Retrieve the baseline release ID recorded by the Build job before SSM deployment. Preserve that immutable manifest and the candidate ID. Use the deployment run, SSM command status and both release pointers to determine whether deployment or publication was interrupted.
+2. Automatic recovery handles failed or cancelled deployment and unsuccessful verification, load, E2E or finalization when GitHub can schedule the recovery job. It uses the original validated baseline, never infers the target from a pointer that might already have changed, and verifies the baseline ECS image digests and routes before correcting the active pointer. The workflow cannot reconcile ECS digests through legacy EC2 scripts.
+3. If GitHub cancels the entire run, do not assume the dependent recovery job ran. Check for in-flight SSM work and prevent overlapping changes. If ECS differs from the baseline, reconcile the exact saved digests and routes through the separately approved canonical infrastructure procedure. After confirming the rollback is safe for the database, manually dispatch Rollback from qa with environment qa and qa_baseline_release_id set to the recorded baseline. Verify both ALBs, HTTP API, ECS digests, the web marker and SSM pointers. Use the reviewed database recovery procedure if irreversible writes or migrations occurred.
+4. Measure recovery from failure detection until verified baseline service. Acceptance still requires a demonstrated recovery in 15 minutes or less.
+
+## Default branch change checklist
+
+- GitHub still defaults to dev. Keep the feature to dev, dev to qa and qa to prod PR sequence explicit in branch creation, GitHub CLI commands, templates and contributor instructions. The default branch change would otherwise suggest prod as the target for feature work.
+- Before switching, promote the reviewed workflows and their repository-local reusable workflows and scripts into prod. Verify all manual workflows are present on the future default branch and dispatch QA or PROD jobs only from their designated refs. No scheduled workflows are currently defined in the reviewed workflow directory. Review status check context names and rulesets for all three protected branches. Workflow references use local paths and pinned external actions.
+- The prod environment API returned 404. Configure the restricted prod environment, reviewer protection and credential scope before enabling production promotion or changing the default. Test branch-policy and PR association behavior after the settings change. This review did not change repository settings.

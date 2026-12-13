@@ -21,6 +21,7 @@ affected = load("affected-components")
 evidence = load("release-evidence")
 runtime = load("verify-qa-runtime")
 terraform = load("check-terraform-plan")
+java = load("qa-java-tests")
 
 
 class DeliveryTest(unittest.TestCase):
@@ -28,7 +29,10 @@ class DeliveryTest(unittest.TestCase):
         self.head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         self.now = datetime.now(timezone.utc)
         self.candidate = {"environment": "qa", "source_commit": self.head, "validated": False,
-                          "release_id": "qa-test", "runtime_sha256": "f" * 64, "services": [{"name": "reports-service", "digest": "sha256:" + "a" * 64}]}
+                          "release_id": "qa-test", "runtime_sha256": "f" * 64,
+                          "frontend": {"sha256": "b" * 64},
+                          "services": [{"name": name, "digest": "sha256:" + "a" * 64}
+                                       for name in sorted(evidence.BASE_SERVICES)]}
         self.results = dict.fromkeys(evidence.JOBS, "success")
 
     def test_selection_keeps_unrelated_components_untouched(self):
@@ -130,6 +134,46 @@ class DeliveryTest(unittest.TestCase):
         for tasks, digest in (([], "expected"), ([task], "wrong")):
             with self.assertRaises(ValueError):
                 runtime.require_replicas(service, tasks, "reports", digest)
+
+    def test_qa_java_selection_and_execution(self):
+        for value in ("", "[", "null", "{}", "[]", '["unknown"]', '["reports-service","reports-service"]'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                java.select(value)
+        selected = java.select('["reports-service","search-service","analytics-service"]')
+        with patch.object(java.subprocess, "run") as run:
+            java.run("unit", selected)
+            self.assertEqual(run.call_count, 3)
+            self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+            self.assertEqual([call.kwargs["cwd"].name for call in run.call_args_list], selected)
+
+    def test_live_candidate_scope_and_target_health_fail_closed(self):
+        extra = deepcopy(self.candidate)
+        extra["services"].append({"name": "search-service"})
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            evidence.seal(extra, self.head, "10", self.results, self.now)
+        evidence.seal(self.candidate, self.head, "10", self.results, self.now)
+        self.assertIn("analytics-api-and-dashboard", self.candidate["coverage"]["unverified_live"])
+        expected = {("10.0.0.2", 8080)}
+        healthy = {"Target": {"Id": "10.0.0.2", "Port": 8080}, "TargetHealth": {"State": "healthy"}}
+        runtime.require_target_health([healthy], expected)
+        wrong = dict(healthy, Target={"Id": "10.0.0.3", "Port": 8080})
+        for invalid in ([], [wrong], [healthy, wrong], [dict(healthy, TargetHealth={"State": "initial"})]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                runtime.require_target_health(invalid, expected)
+
+    def test_public_route_must_reach_candidate_target(self):
+        response = [
+            {"TargetGroups": [{"TargetType": "ip", "LoadBalancerArns": ["alb"]}]},
+            {"Listeners": [{"Protocol": "HTTPS", "ListenerArn": "listener"}]},
+            {"Rules": [{"Conditions": [{"Field": "path-pattern", "Values": ["/auth", "/auth/*"]},
+                                      {"Field": "host-header", "Values": ["qa.huellamap.dynv6.net"]}],
+                        "Actions": [{"TargetGroupArn": "candidate"}]}]},
+        ]
+        with patch.object(runtime, "aws", side_effect=response):
+            self.assertEqual(runtime.require_serving_rule("candidate", "huellamap-qa-identity-ecs"), "listener")
+        response[2]["Rules"][0]["Actions"][0]["TargetGroupArn"] = "unrelated"
+        with patch.object(runtime, "aws", side_effect=response), self.assertRaises(ValueError):
+            runtime.require_serving_rule("candidate", "huellamap-qa-identity-ecs")
 
     def test_plan_refuses_unapproved_and_destructive_actions(self):
         row = {"address": "example", "mode": "managed", "change": {"actions": ["update"]}}

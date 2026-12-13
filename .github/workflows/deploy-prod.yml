@@ -137,6 +137,8 @@ jobs:
     outputs:
       release_id: ${{ steps.select.outputs.release_id }}
       source_commit: ${{ steps.select.outputs.source_commit }}
+      qa_run_id: ${{ steps.select.outputs.qa_run_id }}
+      qa_attempt: ${{ steps.select.outputs.qa_attempt }}
       has_frontend: ${{ steps.select.outputs.has_frontend }}
     steps:
       - name: Checkout
@@ -234,6 +236,8 @@ jobs:
           gh run download "$qa_run_id" --name "qa-quality-gates-$RELEASE_SELECTED_ID" --dir "$evidence_dir"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$qa_run_id/attempts/$attempt/jobs" > "$evidence_dir/jobs.json"
           python3 scripts/release-evidence.py verify "$RELEASE_SELECTED_FILE" "$EXPECTED_COMMIT" "$qa_run_id" "$evidence_dir/release.json" --attempt "$attempt" --target "$GITHUB_SHA" --jobs "$evidence_dir/jobs.json"
+          echo "qa_run_id=$qa_run_id" >> "$GITHUB_OUTPUT"
+          echo "qa_attempt=$attempt" >> "$GITHUB_OUTPUT"
           echo "Verified QA workflow run $qa_run_id for exact commit $EXPECTED_COMMIT."
           {
             echo "### Verified QA quality gates"
@@ -309,9 +313,39 @@ jobs:
           path: dist/frontend.tgz
           if-no-files-found: error
 
+  quality-gates:
+    name: ${{ matrix.name }}
+    needs: resolve-qa-release
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - category: unit
+            name: Unit Tests Gate
+          - category: functional
+            name: Functional Tests Gate
+          - category: load
+            name: Load Tests Gate
+          - category: e2e
+            name: E2E Tests Gate
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify this category in the authorized QA attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_RUN: ${{ needs.resolve-qa-release.outputs.qa_run_id }}
+          QA_ATTEMPT: ${{ needs.resolve-qa-release.outputs.qa_attempt }}
+          CATEGORY: ${{ matrix.category }}
+        run: |
+          set -euo pipefail
+          [[ "$QA_RUN" =~ ^[1-9][0-9]*$ && "$QA_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/attempts/$QA_ATTEMPT/jobs" > "$RUNNER_TEMP/qa-jobs.json"
+          python3 scripts/release-evidence.py verify-category "$CATEGORY" "$QA_ATTEMPT" "$RUNNER_TEMP/qa-jobs.json"
+
   promote-images:
     name: Promote images to production
-    needs: [detect-changes, resolve-qa-release]
+    needs: [detect-changes, resolve-qa-release, quality-gates]
     if: needs.detect-changes.outputs.has_services == 'true'
     runs-on: ubuntu-latest
     environment: prod

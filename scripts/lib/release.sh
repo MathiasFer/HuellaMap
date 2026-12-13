@@ -521,6 +521,21 @@ PY
 
 # --- Release pointer planning -------------------------------------------------
 #
+# Check that recovery cannot overwrite a release published by another operation.
+release_recovery_guard() {
+  local baseline="$1" candidate="$2" active="$3" id
+  for id in "$baseline" "$candidate" "$active"; do
+    if [[ ! "$id" =~ ^[A-Za-z0-9._-]+$ || "$id" == "None" ]]; then
+      echo "::error::Invalid release ID for QA recovery." >&2
+      return 1
+    fi
+  done
+  if [[ "$active" != "$baseline" && "$active" != "$candidate" ]]; then
+    echo "::error::Active release is unrelated to this recovery; stop and review." >&2
+    return 1
+  fi
+}
+
 # release_pointer_plan <new_active_release_id> [old_active_release_id]
 #
 # Prints ordered SSM pointer updates as "<action> <release_id>" lines:

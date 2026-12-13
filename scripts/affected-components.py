@@ -35,7 +35,7 @@ def affected(paths):
         parts = path.split("/")
         if path.startswith("docs/") or path.lower().endswith(".md"):
             continue
-        if path.startswith(("apps/", "tests/native/")) or path == NATIVE_WORKFLOW:
+        if path.startswith(("apps/", "tests/native/")) or path in {NATIVE_WORKFLOW, ".gitignore", ".gitattributes"}:
             continue
         if len(parts) > 2 and parts[0] == "services" and parts[1] in SERVICES:
             result.add(parts[1])
@@ -60,7 +60,7 @@ def affected(paths):
             if path.startswith(".github/workflows/terraform"):
                 result.add("terraform")
         else:
-            result.add("tooling")
+            result.update({"tooling", "unclassified"})
     return result
 
 
