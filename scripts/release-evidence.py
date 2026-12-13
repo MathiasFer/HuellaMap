@@ -60,6 +60,70 @@ def tree_of(commit):
     return subprocess.check_output(["git", "rev-parse", f"{commit}^{{tree}}"], text=True).strip()
 
 
+# A digest-pin promotion changes only this file and deploys the images tested for its parent.
+PIN_FILE = "infrastructure/terraform/environments/qa/env.tfvars"
+
+
+def changed_paths(tree, commit):
+    return subprocess.check_output(["git", "diff", "--name-only", tree, commit], text=True).split()
+
+
+# The only fields a digest-pin promotion may change: the image digests the plan checker binds.
+PIN_FIELDS = {
+    ("identity_qa_ecs", "digest"): "identity-service",
+    ("reports_ecs_intermediary", "image_digest"): "reports-service",
+    ("projection_ecs", "search", "image_digest"): "search-service",
+    ("projection_ecs", "analytics", "image_digest"): "analytics-service",
+}
+PIN_VALUE = re.compile(r'^(\s*(\w+)\s*=\s*")(sha256:[0-9a-f]{64})("\s*)$')
+
+
+def pins(text):
+    """Approved digest pins of an env.tfvars text, and the text with their values masked."""
+    path, found, masked = [], {}, []
+    for line in text.splitlines():
+        block = re.fullmatch(r"\s*(\w+)\s*=\s*\{\s*", line)
+        match = PIN_VALUE.match(line)
+        if block:
+            path.append(block.group(1))
+        elif line.strip() == "}":
+            if not path:
+                raise ValueError("Unbalanced digest pin file")
+            path.pop()
+        elif match and (*path, match.group(2)) in PIN_FIELDS:
+            key = (*path, match.group(2))
+            if key in found:
+                raise ValueError("Duplicate digest pin")
+            found[key] = match.group(3)
+            line = match.group(1) + "PIN" + match.group(4)
+        masked.append(line)
+    if path or set(found) != set(PIN_FIELDS):
+        raise ValueError("Digest pin file does not hold exactly the approved pins")
+    return found, "\n".join(masked)
+
+
+def file_at(revision):
+    return subprocess.check_output(["git", "show", f"{revision}:{PIN_FILE}"], text=True)
+
+
+def check_pin_promotion(old, new, digests):
+    """Only approved digest fields change, and every pin equals the digest that is deployed."""
+    previous, old_rest = pins(file_at(old))
+    found, new_rest = pins(file_at(new))
+    if changed_paths(old, new) != [PIN_FILE] or old_rest != new_rest:
+        raise ValueError("A digest-pin promotion may change only the approved image digest fields")
+    for key, service in PIN_FIELDS.items():
+        if service in digests:
+            if digests[service] != found[key]:
+                raise ValueError(f"Pinned digest for {service} is not the staged release digest")
+        elif found[key] != previous[key]:
+            raise ValueError(f"{service} is not in this release; its pin must not change")
+
+
+def deployed_digests(manifest):
+    return {entry["name"]: entry["digest"] for entry in manifest["services"] + manifest.get("projections", [])}
+
+
 def check_candidate(candidate):
     if (not isinstance(candidate, dict) or set(candidate) != CANDIDATE_KEYS
             or not re.fullmatch(r"[1-9][0-9]*", str(candidate["run_id"]))
@@ -122,7 +186,10 @@ def verify(manifest, attested, commit, run_id, now, target=None):
         raise ValueError("Required exact candidate evidence is missing or invalid")
     check_candidate(gates.get("candidate"))
     if gates["candidate"]["tree"] != tree_of(commit):
-        raise ValueError("Pre-merge candidate evidence was produced for a different tree")
+        try:
+            check_pin_promotion(gates["candidate"]["tree"], commit, deployed_digests(manifest))
+        except (ValueError, subprocess.CalledProcessError) as error:
+            raise ValueError(f"Pre-merge candidate evidence was produced for a different tree ({error})") from error
     check_bundle(manifest, commit, gates["candidate"])
     if target and manifest["configuration_sha256"] != config_hash(target):
         raise ValueError("Promotion configuration or tests differ from validated QA")
@@ -150,6 +217,13 @@ def main():
                         sys.argv[3], sys.argv[2])
         except (OSError, ValueError, TypeError, KeyError) as error:
             raise SystemExit(f"Quality gate rejected: {error}") from error
+        return
+    if len(sys.argv) == 5 and sys.argv[1] == "pin-promotion":
+        # pin-promotion <parent> <head> <deployed digests JSON object>
+        try:
+            check_pin_promotion(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))
+        except (ValueError, TypeError, subprocess.CalledProcessError) as error:
+            raise SystemExit(f"Digest-pin promotion rejected: {error}") from error
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("seal", "verify"))

@@ -54,6 +54,7 @@ jobs:
     outputs:
       run_id: ${{ steps.verify.outputs.run_id }}
       attempt: ${{ steps.verify.outputs.attempt }}
+      image_tag: ${{ steps.verify.outputs.image_tag }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -63,12 +64,22 @@ jobs:
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
+          PIN_FILE: infrastructure/terraform/environments/qa/env.tfvars
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/qa ]]
-          # The qa head must be the merge commit of an approved dev -> qa pull request.
-          pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq \
-            "[.[] | select(.base.ref == \"qa\" and .head.ref == \"dev\" and .merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\")] | if length == 1 then .[0] else error(\"no unique merged pull request\") end")"
+          # A promotion that only pins the staged image digests in the QA Terraform inputs deploys
+          # the images its parent staged and tested (a rebuild would never match the pins): use
+          # the parent's candidate evidence and its immutable image tag.
+          evidence="$GITHUB_SHA"
+          parent="$(git rev-parse "$GITHUB_SHA^1")"
+          if [[ "$(git diff --name-only "$parent" "$GITHUB_SHA")" == "$PIN_FILE" ]]; then
+            evidence="$parent"
+            echo "Digest-pin promotion: deploying the images staged and tested for $parent." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # The evidence commit must be the merge commit of an approved dev -> qa pull request.
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$evidence/pulls" --jq \
+            "[.[] | select(.base.ref == \"qa\" and .head.ref == \"dev\" and .merged_at != null and .merge_commit_sha == \"$evidence\")] | if length == 1 then .[0] else error(\"no unique merged pull request\") end")"
           head="$(jq -er .head.sha <<<"$pr")"
           run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/qa-candidate.yml/runs?event=pull_request&head_sha=$head&per_page=20" --jq \
             '[.workflow_runs[] | select(.conclusion == "success")] | sort_by(.run_started_at) | last // error("no successful QA Candidate run")')"
@@ -76,7 +87,8 @@ jobs:
           gh run download "$run_id" --name "qa-candidate-$attempt" --dir "$RUNNER_TEMP/candidate"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$attempt/jobs" > "$RUNNER_TEMP/candidate-jobs.json"
           python3 scripts/candidate-evidence.py verify-run "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/candidate-jobs.json" \
-            "$attempt" "$(git rev-parse "$GITHUB_SHA^{tree}")" "$head"
+            "$attempt" "$(git rev-parse "$evidence^{tree}")" "$head"
+          echo "image_tag=$evidence" >> "$GITHUB_OUTPUT"
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
           echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
           echo "Pre-merge evidence: QA Candidate run $run_id attempt $attempt (PR head $head)." >> "$GITHUB_STEP_SUMMARY"
@@ -231,6 +243,8 @@ jobs:
         env:
           SERVICES_JSON: ${{ steps.plan.outputs.build_services }}
           PROJECTIONS_JSON: ${{ steps.plan.outputs.projection_services }}
+          # The commit whose candidate is deployed (the parent of a digest-pin promotion).
+          IMAGE_TAG: ${{ needs.candidate-evidence.outputs.image_tag }}
           PROJECTION_RDS_CA_SHA256: ${{ vars.PROJECTION_RDS_CA_SHA256 }}
           HAS_FRONTEND: ${{ steps.plan.outputs.frontend }}
           FRONTEND_BUCKET: ${{ steps.frontend_build.outputs.bucket }}
@@ -258,10 +272,10 @@ jobs:
           projection_entries=()
           for service in "${services[@]}" "${projections[@]}"; do
             repository="huellamap/$service"
-            image_ref="$registry/$repository:$GITHUB_SHA"
+            image_ref="$registry/$repository:$IMAGE_TAG"
 
             digest="$(aws ecr describe-images --repository-name "$repository" \
-              --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+              --image-ids "imageTag=$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
             tested="$(jq -er --arg s "$service" '.images[$s]' "$RUNNER_TEMP/candidate-binding.json")"
             if [[ "$digest" == sha256:* ]]; then
               echo "Reusing immutable image $repository:$GITHUB_SHA -> $digest"
@@ -270,9 +284,9 @@ jobs:
               docker tag "$loaded" "$image_ref"
               docker push "$image_ref" > /dev/null
               digest="$(aws ecr describe-images --repository-name "$repository" \
-                --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+                --image-ids "imageTag=$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text)"
               if [[ "$digest" != sha256:* ]]; then
-                echo "::error::Could not resolve the pushed digest for $repository:$GITHUB_SHA."
+                echo "::error::Could not resolve the pushed digest for $repository:$IMAGE_TAG."
                 exit 1
               fi
             fi
@@ -295,14 +309,14 @@ jobs:
               exit 1
             }
             if [[ "$config" != "$tested" ]]; then
-              echo "::error::$repository:$GITHUB_SHA is not the image tested before the merge."
+              echo "::error::$repository:$IMAGE_TAG is not the image tested before the merge."
               exit 1
             fi
 
             entry="$(jq -cn \
               --arg name "$service" \
               --arg repository "$repository" \
-              --arg tag "$GITHUB_SHA" \
+              --arg tag "$IMAGE_TAG" \
               --arg digest "$digest" \
               '{name: $name, repository: $repository, tag: $tag, digest: $digest}')"
             # A projection image is pushed (the image tested before the merge) but deployed only by
@@ -314,6 +328,12 @@ jobs:
             fi
           done
           projections_json="$(printf '%s\n' "${projection_entries[@]}" | jq -cs .)"
+          if [[ "$IMAGE_TAG" != "$GITHUB_SHA" ]]; then
+            # Digest-pin promotion: only the approved digest fields may change, and each pin must
+            # equal the staged digest deployed here.
+            pinned="$(printf '%s\n' "${entries[@]}" "${projection_entries[@]}" | jq -cs 'map({(.name): .digest}) | add')"
+            python3 scripts/release-evidence.py pin-promotion "$IMAGE_TAG" "$GITHUB_SHA" "$pinned"
+          fi
 
           changed="$(printf '%s\n' "${entries[@]}" | jq -cs .)"
           services_json="$(jq -c --argjson changed "$changed" '

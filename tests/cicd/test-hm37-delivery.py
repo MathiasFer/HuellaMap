@@ -134,6 +134,46 @@ class DeliveryTest(unittest.TestCase):
         with patch.object(evidence, "tree_of", return_value="0" * 40):
             with self.assertRaisesRegex(ValueError, "different tree"):
                 evidence.verify(self.candidate, deepcopy(self.candidate), self.head, "10", self.now)
+            # Only a valid digest-pin promotion may deploy its parent's candidate.
+            with patch.object(evidence, "check_pin_promotion") as pin:
+                evidence.verify(self.candidate, deepcopy(self.candidate), self.head, "10", self.now)
+                self.assertEqual(pin.call_args.args[2], evidence.deployed_digests(self.candidate))
+
+    def test_digest_pin_promotion_changes_only_approved_digests_to_staged_values(self):
+        def tfvars(identity="1", reports="2", search="3", analytics="4", other="5", count="1"):
+            d = lambda c: "sha256:" + c * 64
+            return "\n".join([
+                "reports_ecs = {", f'  image_digest = "{d(other)}"', "}",
+                "identity_qa_ecs = {", f'  digest        = "{d(identity)}"', f"  desired_count = {count}", "}",
+                "reports_ecs_intermediary = {", "  environment = {", '    A = "b"', "  }",
+                f'  image_digest       = "{d(reports)}"', "}",
+                "projection_ecs = {", "  search = {", f'    image_digest = "{d(search)}"', "  }",
+                "  analytics = {", f'    image_digest = "{d(analytics)}"', "  }", "}"]) + "\n"
+        staged = {"identity-service": "sha256:" + "a" * 64, "reports-service": "sha256:" + "b" * 64,
+                  "search-service": "sha256:" + "c" * 64, "analytics-service": "sha256:" + "e" * 64}
+        files = {"old": tfvars(), "new": tfvars("a", "b", "c", "e")}
+        check = lambda digests=staged, paths=(evidence.PIN_FILE,): evidence.check_pin_promotion("old", "new", digests)
+        with patch.object(evidence, "file_at", side_effect=lambda rev: files[rev]), \
+                patch.object(evidence, "changed_paths", return_value=[evidence.PIN_FILE]):
+            check()
+            cases = {
+                "other Terraform setting": tfvars("a", "b", "c", "e", count="2"),
+                "unapproved digest field": tfvars("a", "b", "c", "e", other="9"),
+                "pin differs from staged": tfvars("a", "b", "c", "f"),
+            }
+            for name, text in cases.items():
+                files["new"] = text
+                with self.subTest(name), self.assertRaises(ValueError):
+                    check()
+            files["new"] = tfvars("a", "b", "c", "4")
+            check({key: value for key, value in staged.items() if key != "analytics-service"})
+            files["new"] = tfvars("a", "b", "c", "e")
+            with self.assertRaises(ValueError):
+                check({key: value for key, value in staged.items() if key != "analytics-service"})
+        with patch.object(evidence, "file_at", side_effect=lambda rev: files[rev]), \
+                patch.object(evidence, "changed_paths", return_value=[evidence.PIN_FILE, "scripts/x.py"]):
+            with self.assertRaises(ValueError):
+                check()
 
     def test_actions_job_evidence_must_pass_on_the_same_attempt(self):
         jobs = [dict(name=name, status="completed", conclusion="success", run_attempt=2)
