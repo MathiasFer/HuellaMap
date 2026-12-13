@@ -106,6 +106,8 @@ try {
   console.log('Importing the JWT and database credentials...')
   try {
     docker(['cp', localCredential, `n8n:${credentialFile}`])
+    // docker cp keeps the host UID; the file stays 0600 but must belong to the n8n user (node).
+    docker(['exec', '-T', '-u', 'root', 'n8n', 'chown', 'node:node', credentialFile])
     docker(['exec', '-T', 'n8n', 'n8n', 'import:credentials', `--input=${credentialFile}`])
   } finally {
     spawnSync('docker', [...composeArgs, 'exec', '-T', '-u', 'root', 'n8n', 'rm', '-f', credentialFile],
