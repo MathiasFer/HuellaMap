@@ -71,6 +71,10 @@ export CANDIDATE_WORK="$WORK" CANDIDATE_ORIGIN="$ORIGIN" CANDIDATE_ADMIN_PASSWOR
 export CANDIDATE_S3_KEK="$(openssl rand -hex 32)"
 export CANDIDATE_IDENTITY_IMAGE="${tag[identity-service]}" CANDIDATE_REPORTS_IMAGE="${tag[reports-service]}"
 export CANDIDATE_SEARCH_IMAGE="${tag[search-service]}" CANDIDATE_ANALYTICS_IMAGE="${tag[analytics-service]}"
+for var in CANDIDATE_WORK CANDIDATE_ORIGIN CANDIDATE_ADMIN_PASSWORD CANDIDATE_S3_KEK CANDIDATE_IDENTITY_IMAGE \
+           CANDIDATE_REPORTS_IMAGE CANDIDATE_SEARCH_IMAGE CANDIDATE_ANALYTICS_IMAGE; do
+  [[ -n "${!var}" ]] || { echo "$var is not set; refusing to start the candidate stack"; exit 1; }
+done
 "${COMPOSE[@]}" up -d --wait --wait-timeout 600 >/dev/null || { "${COMPOSE[@]}" ps; "${COMPOSE[@]}" logs --tail 60; exit 1; }
 
 # Wait for the Spring services through the gateway (they have no container health check).

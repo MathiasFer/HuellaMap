@@ -1,3 +1,5 @@
+# Values come from scripts/candidate-stack.sh, which refuses to start without them; the inert
+# defaults only let the static `docker compose config` validation run without a candidate.
 # Disposable pre-merge environment for the exact QA candidate (HM-37/HM-38 architecture correction).
 #
 # Runs only the candidate images built by .github/workflows/qa-candidate.yml (CANDIDATE_*_IMAGE are
@@ -7,7 +9,7 @@
 name: hm-candidate
 
 x-oidc: &oidc
-  OIDC_ISSUER_URI: ${CANDIDATE_ORIGIN:?}/auth/realms/huellamap
+  OIDC_ISSUER_URI: ${CANDIDATE_ORIGIN:-https://localhost:19443}/auth/realms/huellamap
   OIDC_JWKS_URI: http://identity-service:8080/auth/realms/huellamap/protocol/openid-connect/certs
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
 
@@ -18,14 +20,14 @@ services:
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"], interval: 3s, retries: 40 }
 
   identity-service:
-    image: ${CANDIDATE_IDENTITY_IMAGE:?}
+    image: ${CANDIDATE_IDENTITY_IMAGE:-hm-candidate/identity-service:unset}
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: candidate-admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${CANDIDATE_ADMIN_PASSWORD:?}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${CANDIDATE_ADMIN_PASSWORD:-}
       KC_DB_URL: jdbc:postgresql://identity-db:5432/keycloak
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: candidate-only
-      KC_HOSTNAME: ${CANDIDATE_ORIGIN:?}/auth
+      KC_HOSTNAME: ${CANDIDATE_ORIGIN:-https://localhost:19443}/auth
     depends_on: { identity-db: { condition: service_healthy } }
     healthcheck:
       test:
@@ -74,7 +76,7 @@ services:
     environment:
       AWS_ACCESS_KEY_ID: candidate-only
       AWS_SECRET_ACCESS_KEY: candidate-only-storage
-      WEED_S3_SSE_KEK: ${CANDIDATE_S3_KEK:?}
+      WEED_S3_SSE_KEK: ${CANDIDATE_S3_KEK:-}
     ports: ["127.0.0.1:${CANDIDATE_S3_PORT:-19333}:5000"]
 
   s3-init:
@@ -91,7 +93,7 @@ services:
     healthcheck: { test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9200/_cluster/health"], interval: 5s, retries: 60 }
 
   reports-service:
-    image: ${CANDIDATE_REPORTS_IMAGE:?}
+    image: ${CANDIDATE_REPORTS_IMAGE:-hm-candidate/reports-service:unset}
     environment:
       <<: *oidc
       REPORTS_DB_URL: jdbc:postgresql://postgres:5432/reports
@@ -115,7 +117,7 @@ services:
       s3-init: { condition: service_completed_successfully }
 
   search-service:
-    image: ${CANDIDATE_SEARCH_IMAGE:?}
+    image: ${CANDIDATE_SEARCH_IMAGE:-hm-candidate/search-service:unset}
     environment:
       <<: *oidc
       SEARCH_DB_URL: jdbc:postgresql://projection-db:5432/search
@@ -130,7 +132,7 @@ services:
       identity-service: { condition: service_healthy }
 
   analytics-service:
-    image: ${CANDIDATE_ANALYTICS_IMAGE:?}
+    image: ${CANDIDATE_ANALYTICS_IMAGE:-hm-candidate/analytics-service:unset}
     environment:
       <<: *oidc
       ANALYTICS_DB_URL: jdbc:postgresql://projection-db:5432/analytics
@@ -145,8 +147,8 @@ services:
   gateway:
     image: nginx:1.27.3-alpine
     volumes:
-      - ${CANDIDATE_WORK:?}/gateway.conf:/etc/nginx/conf.d/default.conf:ro
-      - ${CANDIDATE_WORK:?}/tls:/etc/nginx/tls:ro
-      - ${CANDIDATE_WORK:?}/web:/usr/share/nginx/html:ro
+      - ${CANDIDATE_WORK:-./unset}/gateway.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${CANDIDATE_WORK:-./unset}/tls:/etc/nginx/tls:ro
+      - ${CANDIDATE_WORK:-./unset}/web:/usr/share/nginx/html:ro
     ports: ["127.0.0.1:${CANDIDATE_HTTPS_PORT:-19443}:443"]
     depends_on: [identity-service, reports-service, search-service, analytics-service]
