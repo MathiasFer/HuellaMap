@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory(prefix="hm37-es-") as scratch:
         raise SystemExit("Search credential requires explicit reconciliation")
     secret = rds.parameter(directory, parameter)
     grant = {"cluster": ["monitor"], "indices": [
-        {"names": ["huellamap-qa-search-reports", "huellamap-qa-search-reports-v*"],
+        {"names": ["huellamap-qa-search-reports", "huellamap-reports-qa-search-v*"],
          "privileges": ["read", "write", "manage"]}]}
     if request("PUT", f"/_security/role/{role}", "elastic", password, grant)[0] != 200:
         raise SystemExit("Unable to configure scoped Search role")

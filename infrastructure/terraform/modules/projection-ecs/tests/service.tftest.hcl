@@ -50,3 +50,31 @@ run "analytics_isolation_and_artifact" {
     error_message = "Use service-scoped runtime credentials and only private ALB ingress for Analytics."
   }
 }
+
+run "search_uses_valid_isolated_generation" {
+  command = plan
+
+  variables {
+    service = "search"
+    name    = "huellamap-qa-search"
+    paths   = ["/api/search/reports"]
+    config = merge(var.config, {
+      database_user        = "search"
+      database_secret_arn  = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/search/db-password"
+      elasticsearch_url    = "https://10.10.10.10:9201"
+      elasticsearch_user   = "huellamap_qa_projection_search"
+      elasticsearch_secret = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/search/elasticsearch-password"
+      elasticsearch_ca_arn = "arn:aws:ssm:us-east-1:123456789012:parameter/huellamap/qa/search/elasticsearch-ca-pem"
+      elasticsearch_port   = 9201
+    })
+  }
+
+  assert {
+    condition = (
+      local.environments.SEARCH_INDEX_INITIAL == "huellamap-reports-qa-search-v1" &&
+      local.environments.SEARCH_INDEX_READ_ALIAS == "huellamap-qa-search-reports" &&
+      local.environments.SEARCH_CONSUMER_ENABLED == "false"
+    )
+    error_message = "The Search generation must satisfy ProjectionTarget without widening the alias scope or enabling consumers."
+  }
+}

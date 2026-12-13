@@ -15,7 +15,7 @@ locals {
     SEARCH_ELASTICSEARCH_URIS     = var.config.elasticsearch_url
     SEARCH_ELASTICSEARCH_USERNAME = var.config.elasticsearch_user
     SEARCH_INDEX_READ_ALIAS       = "${var.name}-reports"
-    SEARCH_INDEX_INITIAL          = "${var.name}-reports-v1"
+    SEARCH_INDEX_INITIAL          = "huellamap-reports-${trimprefix(var.name, "huellamap-")}-v1"
     } : {}, local.search && var.config.elasticsearch_ca_arn != null ? {
     SPRING_ELASTICSEARCH_RESTCLIENT_SSL_BUNDLE = "qasearch"
   } : {})
@@ -139,6 +139,10 @@ resource "aws_lb_listener_rule" "this" {
 }
 
 resource "aws_ecs_task_definition" "this" {
+  lifecycle {
+    create_before_destroy = true
+  }
+
   family                   = var.name
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
