@@ -552,6 +552,26 @@ jobs:
           "$python" -m playwright install --with-deps chromium
           "$python" tests/e2e/test_qa_browser_smoke.py https://qa.huellamap.dynv6.net
 
+      # HM-38 live Search, Analytics, propagation and dashboard checks. Opt-in until QA routes
+      # Search and Analytics and the QA realm offers analytics-service-audience; release evidence
+      # keeps these scopes unverified_live until their owner moves them.
+      - name: Run live Search, Analytics, propagation and dashboard E2E (HM-38)
+        if: vars.QA_LIVE_INTEGRATION_E2E == 'true'
+        shell: bash
+        env:
+          E2E_API_BASE_URL: https://qa.huellamap.dynv6.net
+          IDENTITY_ISSUER: https://qa.huellamap.dynv6.net/auth/realms/huellamap
+          IDENTITY_CLIENT_ID: huellamap-web
+          IDENTITY_REDIRECT_URI: http://localhost:5173/oidc/callback
+          IDENTITY_FORWARD_HEADERS: "false"
+          QA_E2E_USER_A_USERNAME: ${{ secrets.QA_E2E_USER_A_USERNAME }}
+          QA_E2E_USER_A_PASSWORD: ${{ secrets.QA_E2E_USER_A_PASSWORD }}
+          QA_E2E_USER_B_USERNAME: ${{ secrets.QA_E2E_USER_B_USERNAME }}
+          QA_E2E_USER_B_PASSWORD: ${{ secrets.QA_E2E_USER_B_PASSWORD }}
+          QA_E2E_ORG_USERNAME: ${{ secrets.QA_E2E_ORG_USERNAME }}
+          QA_E2E_ORG_PASSWORD: ${{ secrets.QA_E2E_ORG_PASSWORD }}
+        run: '"$RUNNER_TEMP/browser-tests/bin/python" tests/e2e/test_qa_integration_e2e.py'
+
   rollback-on-failed-gates:
     name: Restore active release after failed deployment or QA gates
     needs: [detect-changes, build, deploy, serving, load-test, e2e-test, finalize]

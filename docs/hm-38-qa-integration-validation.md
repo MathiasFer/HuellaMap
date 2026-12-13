@@ -71,13 +71,54 @@ not served by the QA origin; `QA_PROPAGATION_TIMEOUT_SECONDS` (default 180).
 5. **n8n in QA**, with the workflow imported and active and the Reports n8n adapter consuming,
    for the receipts check.
 6. **The `QA_E2E_ORG_*` account and secrets** (above).
-7. **Candidate admission.** `deploy-qa.yml` keeps rejecting candidates that build Search,
-   Analytics, n8n or the web app until this coverage runs, and `scripts/release-evidence.py`
-   lists it as `unverified_live`. Once items 1–6 exist, the owner of HM-37 adds
-   `test_qa_integration_e2e.py` to the E2E job (same environment as the Reports suite plus the
-   two `QA_E2E_ORG_*` secrets), moves the five scopes from `unverified_live` to `e2e` and lifts
-   the admission check. This branch does not change that workflow: the suite would fail every QA
-   attempt until the prerequisites exist.
+7. **Candidate admission.** The E2E job of `deploy-qa.yml` already has the step
+   "Run live Search, Analytics, propagation and dashboard E2E (HM-38)". It runs only when the
+   repository variable `QA_LIVE_INTEGRATION_E2E` is `true`, so it does not fail QA attempts
+   before items 1–6 exist. After a first green manual run, set the variable. The owner of the
+   release evidence then moves the five scopes from `unverified_live` to `e2e` in
+   `scripts/release-evidence.py` and lifts the admission check that still rejects candidates
+   building Search, Analytics, n8n or the web app. Until then a passing step is supporting
+   evidence, not a release scope.
+
+## Keycloak and account setup
+
+`scripts/hm38-qa-keycloak-setup.py` is run by an operator with QA Keycloak administration
+rights. It asks for the admin credential with a hidden prompt (or reads
+`QA_KEYCLOAK_ADMIN_USERNAME`/`QA_KEYCLOAK_ADMIN_PASSWORD`) and never prints passwords or tokens.
+
+```sh
+python scripts/hm38-qa-keycloak-setup.py --check --user-a <A> --user-b <B>   # report only
+python scripts/hm38-qa-keycloak-setup.py --user-a <A> --user-b <B>
+```
+
+The second command:
+
+* creates or repairs the `analytics-service-audience` client scope from the canonical realm
+  file, with the `analytics-service` audience in access tokens only, never in ID tokens;
+* adds the scope as optional to `huellamap-web`, `huellamap-android` and `huellamap-desktop`,
+  and reports whether each stays public with PKCE S256, code flow only and its redirect URI;
+* checks that USER A and USER B are enabled and verified, have no pending action and hold USER
+  without ORGANIZATION or ADMIN;
+* creates a disposable `hm38-e2e-org-…` account that has ORGANIZATION and not ADMIN, and sets
+  `QA_E2E_ORG_USERNAME` and `QA_E2E_ORG_PASSWORD` in the GitHub `qa` environment through stdin;
+* signs that account in with PKCE and checks the token audiences (access token: `reports-service`
+  and `analytics-service`; ID token: no `analytics-service`), its roles, and refresh revocation at
+  logout.
+
+To revalidate later without creating anything, run:
+
+```sh
+python scripts/hm38-qa-keycloak-setup.py --validate-only --user-a <A> --user-b <B>
+```
+
+This finds the existing `hm38-e2e-org-*` account and signs it in through the three clients. It
+binds no local port: the redirect is captured and not followed. Only if the account's password
+is no longer known, `--rotate-org-password` resets it and replaces only `QA_E2E_ORG_PASSWORD`.
+USER accounts with an unverified email are valid as long as the realm keeps `verifyEmail` off,
+as the canonical realm does, and they have no `VERIFY_EMAIL` required action. No HuellaMap
+component reads `email_verified`.
+
+To retire the disposable account after HM-38, delete the user in Keycloak and both secrets.
 
 ## Commands
 

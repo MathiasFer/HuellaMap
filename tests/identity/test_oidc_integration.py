@@ -3,12 +3,13 @@
 
 import argparse
 import base64
+import hashlib
+import hmac
 import http.cookiejar
 import json
 import os
 import queue
 import secrets
-import subprocess
 import threading
 import time
 import urllib.error
@@ -87,34 +88,31 @@ def decode_part(value):
     return base64.urlsafe_b64decode(value.encode("ascii"))
 
 
-def der_length(length):
-    if length < 128:
-        return bytes([length])
-    encoded = length.to_bytes((length.bit_length() + 7) // 8, "big")
-    return bytes([0x80 | len(encoded)]) + encoded
+# DER prefix of the SHA-256 DigestInfo used by RSASSA-PKCS1-v1_5 (RFC 8017, section 9.2).
+SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
 
-def der(tag, value):
-    return bytes([tag]) + der_length(len(value)) + value
+def verify_rs256(jwk, signing_input, signature):
+    """RS256 (RSASSA-PKCS1-v1_5 with SHA-256) verification with the standard library only.
 
-
-def der_integer(value):
-    value = value.lstrip(b"\x00") or b"\x00"
-    if value[0] & 0x80:
-        value = b"\x00" + value
-    return der(0x02, value)
-
-
-def rsa_jwk_pem(jwk):
-    modulus = decode_part(jwk["n"])
-    exponent = decode_part(jwk["e"])
-    rsa_key = der(0x30, der_integer(modulus) + der_integer(exponent))
-    rsa_oid = bytes.fromhex("06092a864886f70d010101")
-    algorithm = der(0x30, rsa_oid + der(0x05, b""))
-    subject_public_key_info = der(0x30, algorithm + der(0x03, b"\x00" + rsa_key))
-    encoded = base64.b64encode(subject_public_key_info).decode("ascii")
-    lines = "\n".join(encoded[i : i + 64] for i in range(0, len(encoded), 64))
-    return f"-----BEGIN PUBLIC KEY-----\n{lines}\n-----END PUBLIC KEY-----\n"
+    The whole recovered encoded message is compared, in constant time, with the one built from
+    the expected digest, so no padding is parsed (RFC 8017, 8.2.2). Keys below 2048 bits are
+    refused.
+    """
+    modulus = int.from_bytes(decode_part(jwk["n"]), "big")
+    exponent = int.from_bytes(decode_part(jwk["e"]), "big")
+    size = (modulus.bit_length() + 7) // 8
+    if modulus.bit_length() < 2048 or exponent < 3 or exponent % 2 == 0:
+        return False
+    if len(signature) != size:
+        return False
+    value = int.from_bytes(signature, "big")
+    if value >= modulus:
+        return False
+    recovered = pow(value, exponent, modulus).to_bytes(size, "big")
+    digest_info = SHA256_DIGEST_INFO + hashlib.sha256(signing_input).digest()
+    expected = b"\x00\x01" + b"\xff" * (size - len(digest_info) - 3) + b"\x00" + digest_info
+    return hmac.compare_digest(recovered, expected)
 
 
 def assert_token(token, discovery, expected_audience, expected_nonce=None):
@@ -134,21 +132,9 @@ def assert_token(token, discovery, expected_audience, expected_nonce=None):
     key = next((candidate for candidate in jwks["keys"] if candidate.get("kid") == header.get("kid")), None)
     assert key is not None and key.get("kty") == "RSA", "Signing key was not found in the realm JWKS."
 
-    with __import__("tempfile").TemporaryDirectory(prefix="huellamap-jwt-") as temp_dir:
-        temp = Path(temp_dir)
-        public_key = temp / "public.pem"
-        signed_data = temp / "signed-data"
-        signature = temp / "signature.bin"
-        public_key.write_text(rsa_jwk_pem(key), encoding="ascii")
-        signed_data.write_bytes(f"{parts[0]}.{parts[1]}".encode("ascii"))
-        signature.write_bytes(decode_part(parts[2]))
-        result = subprocess.run(
-            ["openssl", "dgst", "-sha256", "-verify", str(public_key), "-signature", str(signature), str(signed_data)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, "JWT signature validation failed."
+    assert verify_rs256(key, f"{parts[0]}.{parts[1]}".encode("ascii"), decode_part(parts[2])), (
+        "JWT signature validation failed."
+    )
 
     if expected_nonce is not None:
         assert claims.get("nonce") == expected_nonce, "ID token nonce mismatch."
