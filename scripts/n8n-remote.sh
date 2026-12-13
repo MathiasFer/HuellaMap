@@ -157,6 +157,12 @@ write_env_file() {
   if [[ "${N8N_DB_TYPE:-sqlite}" == postgresdb ]]; then
     db_password="$(fetch_secret N8N_DB_PASSWORD)"
   fi
+  local automation_password=""
+  if [[ "${N8N_WEBHOOK_AUTH:-header}" == jwt ]]; then
+    [[ "${N8N_DB_TYPE:-sqlite}" == postgresdb ]] || fail "the JWT workflow requires PostgreSQL"
+    (( ${#webhook_secret} >= 32 )) || fail "N8N_WEBHOOK_SECRET must have 32+ characters for HS256"
+    automation_password="$(fetch_secret N8N_AUTOMATION_DB_PASSWORD)"
+  fi
 
   tmp="$ENV_FILE.tmp"
   umask 077
@@ -178,9 +184,13 @@ write_env_file() {
         fail "RDS CA bundle does not match N8N_DB_CA_SHA256"
       chmod 644 "$ca.tmp"; mv "$ca.tmp" "$ca"
       printf 'N8N_DB_TYPE=postgresdb\nN8N_DB_SSL=true\nN8N_DB_CA_FILE=%s\n' "$ca"
+      printf 'N8N_EXTRA_CA_CERTS=/run/huellamap/rds-ca.pem\n'
       printf 'N8N_DB_HOST=%s\nN8N_DB_PORT=%s\nN8N_DB_NAME=%s\nN8N_DB_USER=%s\n' \
         "$N8N_DB_HOST" "$N8N_DB_PORT" "$N8N_DB_NAME" "$N8N_DB_USER"
       printf 'N8N_DB_PASSWORD=%s\n' "$db_password"
+      if [[ "${N8N_WEBHOOK_AUTH:-header}" == jwt ]]; then
+        printf 'N8N_AUTOMATION_DB_PASSWORD=%s\n' "$automation_password"
+      fi
     fi
   } >"$tmp"
   mv "$tmp" "$ENV_FILE"
@@ -264,7 +274,8 @@ do_import() {
 
   local workflow_hash credential_hash
   workflow_hash="$(hash_file "$WORKFLOW_FILE")"
-  credential_hash="$(printf '%s' "$N8N_WEBHOOK_SECRET" | sha256sum | awk '{print $1}')"
+  credential_hash="$(printf '%s|%s|%s' "${N8N_WEBHOOK_AUTH:-header}" "$N8N_WEBHOOK_SECRET" \
+    "${N8N_AUTOMATION_DB_PASSWORD:-}" | sha256sum | awk '{print $1}')"
 
   mkdir -p "$STATE_DIR"
   local workflow_marker="$STATE_DIR/workflow.sha256"
@@ -276,13 +287,21 @@ do_import() {
   fi
 
   command -v python3 >/dev/null 2>&1 || fail "python3 is required for credential import"
-  log "importing the Header Auth credential..."
-  printf '%s' "$N8N_WEBHOOK_SECRET" | python3 -c '
+  if [[ "${N8N_WEBHOOK_AUTH:-header}" == jwt ]]; then
+    log "importing the JWT and automation database credentials..."
+    printf '%s\n%s' "$N8N_WEBHOOK_SECRET" "$N8N_AUTOMATION_DB_PASSWORD" | python3 -c '
 import json, sys
-credential_id, name, header = sys.argv[1:]
-json.dump([{"id": credential_id, "name": name, "type": "httpHeaderAuth",
-            "data": {"name": header, "value": sys.stdin.read()}, "nodesAccess": []}], sys.stdout)
-' "$N8N_CREDENTIAL_ID" "$N8N_CREDENTIAL_NAME" "$N8N_WEBHOOK_HEADER" |
+jwt_id, jwt_name, db_id, db_name, host, port, database, user = sys.argv[1:]
+secret, password = sys.stdin.read().split("\n", 1)
+json.dump([
+    {"id": jwt_id, "name": jwt_name, "type": "jwtAuth",
+     "data": {"keyType": "passphrase", "secret": secret, "algorithm": "HS256"}},
+    {"id": db_id, "name": db_name, "type": "postgres",
+     "data": {"host": host, "port": int(port), "database": database, "user": user, "password": password,
+              "ssl": "require", "allowUnauthorizedCerts": False, "maxConnections": 10}},
+], sys.stdout)
+' "$N8N_JWT_CREDENTIAL_ID" "$N8N_JWT_CREDENTIAL_NAME" "$N8N_AUTOMATION_CREDENTIAL_ID" \
+      "$N8N_AUTOMATION_CREDENTIAL_NAME" "$N8N_DB_HOST" "$N8N_DB_PORT" "$N8N_DB_NAME" "$N8N_AUTOMATION_DB_USER" |
     docker exec -i "$cid" sh -ec '
       umask 077
       file=$(mktemp)
@@ -290,6 +309,22 @@ json.dump([{"id": credential_id, "name": name, "type": "httpHeaderAuth",
       cat >"$file"
       n8n import:credentials --input="$file" >/dev/null 2>&1
     ' || fail "n8n credential import failed"
+  else
+    log "importing the Header Auth credential..."
+    printf '%s' "$N8N_WEBHOOK_SECRET" | python3 -c '
+import json, sys
+credential_id, name, header = sys.argv[1:]
+json.dump([{"id": credential_id, "name": name, "type": "httpHeaderAuth",
+            "data": {"name": header, "value": sys.stdin.read()}, "nodesAccess": []}], sys.stdout)
+' "$N8N_CREDENTIAL_ID" "$N8N_CREDENTIAL_NAME" "$N8N_WEBHOOK_HEADER" |
+      docker exec -i "$cid" sh -ec '
+        umask 077
+        file=$(mktemp)
+        trap '\''rm -f "$file"'\'' EXIT
+        cat >"$file"
+        n8n import:credentials --input="$file" >/dev/null 2>&1
+      ' || fail "n8n credential import failed"
+  fi
 
   log "importing the versioned workflow..."
   docker exec -i "$cid" sh -ec '
@@ -314,7 +349,8 @@ json.dump([{"id": credential_id, "name": name, "type": "httpHeaderAuth",
 do_verify() {
   require_mount
   require_compose
-  local cid state code attempt
+  local cid state code attempt expected=403
+  [[ "${N8N_WEBHOOK_AUTH:-header}" == jwt ]] && expected=401
   cid="$(compose ps -q n8n)"
   [[ -n "$cid" ]] || fail "n8n container is not running"
   state="$(docker inspect -f '{{.State.Status}}' "$cid")"
@@ -326,14 +362,14 @@ do_verify() {
     code="$(curl -s -o /dev/null -w '%{http_code}' -m 2 -X POST \
       -H 'Content-Type: application/json' -d '{}' \
       "http://127.0.0.1:${N8N_PORT}${N8N_WEBHOOK_PATH}" 2>/dev/null || true)"
-    if [[ "$code" == "403" ]]; then
-      log "verified: container running, health OK, unauthenticated webhook rejected with HTTP 403"
+    if [[ "$code" == "$expected" ]]; then
+      log "verified: container running, health OK, unauthenticated webhook rejected with HTTP $expected"
       return
     fi
     [[ "$code" == "404" || "$code" == "000" ]] || break
     [[ "$attempt" == "15" ]] || sleep 2
   done
-  fail "unauthenticated webhook expected HTTP 403 but got '${code:-000}' (404 means the workflow is inactive)"
+  fail "unauthenticated webhook expected HTTP $expected but got '${code:-000}' (404 means the workflow is inactive)"
 }
 
 

@@ -27,6 +27,8 @@ services:
       DB_POSTGRESDB_SSL_ENABLED: ${N8N_DB_SSL:-false}
       DB_POSTGRESDB_SSL_CA_FILE: /run/huellamap/rds-ca.pem
       DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED: "true"
+      # Lets the workflow's Postgres credential verify the RDS certificate (HM-37 workflow).
+      NODE_EXTRA_CA_CERTS: ${N8N_EXTRA_CA_CERTS:-}
       N8N_HOST: 127.0.0.1
       N8N_PORT: "5678"
       N8N_PROTOCOL: http
