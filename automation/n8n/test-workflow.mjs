@@ -96,7 +96,7 @@ function event(eventType = 'ReportCreated', payload = {}, overrides = {}) {
 const notifications = (eventId) => Number(sql(`SELECT count(*) FROM automation.notification WHERE event_id = '${eventId}'`))
 const receipt = (eventId) => sql(`SELECT status || ':' || attempts || ':' || coalesce(outcome, '') FROM automation.event_receipt WHERE event_id = '${eventId}'`)
 const executions = () => Number(sql(
-  "SELECT coalesce(sum(count), 0) FROM workflow_statistics WHERE \"workflowId\" = 'huellamap-report-automation'") || 0)
+  "SELECT coalesce(sum(count), 0) FROM workflow_statistics WHERE \"workflowId\" = 'f27cc3ed279a3e43'") || 0)
 
 async function waitForWebhook(timeoutMs = 120_000) {
   const deadline = Date.now() + timeoutMs

@@ -315,7 +315,7 @@ class N8nAutomationEndToEndTest {
 
     private static long executions() {
         String value = n8nSql("SELECT coalesce(sum(count), 0) FROM workflow_statistics"
-                + " s WHERE to_jsonb(s)->>'workflowId' = 'huellamap-report-automation'");
+                + " s WHERE to_jsonb(s)->>'workflowId' = 'f27cc3ed279a3e43'");
         return value.isEmpty() ? 0 : Long.parseLong(value);
     }
 
