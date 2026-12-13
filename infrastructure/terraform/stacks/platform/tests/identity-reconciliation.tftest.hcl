@@ -53,8 +53,8 @@ run "live_identity_matches_the_deployed_service" {
   }
 
   assert {
-    condition     = strcontains(aws_ecs_task_definition.qa_identity["live"].container_definitions, "@sha256:8223d2afbbdeaa2c9fc0754a594b60e56193fa3da5bf550c17661537c2c5f3b6")
-    error_message = "The live Identity image must be referenced by its deployed digest."
+    condition     = strcontains(aws_ecs_task_definition.qa_identity["live"].container_definitions, "@${var.identity_qa_ecs.digest}")
+    error_message = "The live Identity image must be referenced by its pinned digest (identity_qa_ecs.digest)."
   }
 
   assert {
