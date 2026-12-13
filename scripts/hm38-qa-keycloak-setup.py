@@ -349,13 +349,45 @@ class _Redirected(Exception):
         self.url = url
 
 
+def _same_endpoint(url, callback):
+    """Exact scheme, host, port and path of the registered callback; no extra fragment."""
+    got, want = urllib.parse.urlsplit(url), urllib.parse.urlsplit(callback)
+    return ((got.scheme, got.netloc, got.path) == (want.scheme, want.netloc, want.path)
+            and not got.fragment)
+
+
 def _stop_at(callback):
+    """Captures the redirect to the registered callback from the Location header before urllib
+    checks its scheme (urllib refuses to follow custom schemes such as com.huellamap.app://)."""
     class Handler(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            if newurl.startswith(callback + "?"):
-                raise _Redirected(newurl)
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
+        def http_error_302(self, req, fp, code, msg, headers):
+            location = headers.get("Location") or headers.get("URI")
+            if location:
+                location = urllib.parse.urljoin(req.full_url, location)
+                if _same_endpoint(location, callback):
+                    fp.read()
+                    fp.close()
+                    raise _Redirected(location)
+            return super().http_error_302(req, fp, code, msg, headers)
+        http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
     return Handler
+
+
+def parse_callback(location, callback, state, issuer):
+    """Checks the authorization response before the code is exchanged (RFC 6749 4.1.2, RFC 9207)."""
+    if not _same_endpoint(location, callback):
+        raise SystemExit(f"redirect is not the registered callback {callback}")
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query, keep_blank_values=True)
+    if query.get("error"):
+        raise SystemExit(f"Keycloak returned {query['error'][0]}")
+    if query.get("state") != [state]:
+        raise SystemExit("state mismatch")
+    if query.get("iss") != [issuer]:
+        raise SystemExit("authorization response issuer (iss) missing or different")
+    code = query.get("code", [])
+    if len(code) != 1 or not code[0]:
+        raise SystemExit("authorization code missing or repeated")
+    return code[0]
 
 
 def _oidc():
@@ -382,12 +414,12 @@ def validate_client(oidc, discovery, client_id, callback, username, password):
         with opener.open(urllib.request.Request(form_url, data=urllib.parse.urlencode(fields).encode()), timeout=30) as response:
             raise SystemExit(f"{client_id}: {oidc.authorization_failure(response.geturl(), response.read().decode('utf-8', 'replace'))}")
     except _Redirected as redirected:
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(redirected.url).query)
-    if query.get("error"):
-        raise SystemExit(f"{client_id}: Keycloak returned {query['error'][0]}")
-    assert query.get("state") == [state], f"{client_id}: state mismatch"
+        try:
+            code = parse_callback(redirected.url, callback, state, discovery["issuer"])
+        except SystemExit as error:
+            raise SystemExit(f"{client_id}: {error}") from None
     with urllib.request.urlopen(urllib.request.Request(discovery["token_endpoint"], data=urllib.parse.urlencode({
-            "grant_type": "authorization_code", "client_id": client_id, "code": query["code"][0],
+            "grant_type": "authorization_code", "client_id": client_id, "code": code,
             "redirect_uri": callback, "code_verifier": verifier}).encode()), timeout=30) as response:
         tokens = json.load(response)
     access = oidc.assert_token(tokens["access_token"], discovery, "analytics-service")
@@ -415,14 +447,14 @@ def base64url(raw):
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
-def validate_tokens(username, password):
+def validate_tokens(username, password, clients=None):
     oidc = _oidc()
     issuer = f"{BASE}/realms/{REALM}"
     with urllib.request.urlopen(issuer + "/.well-known/openid-configuration", timeout=20) as response:
         discovery = json.load(response)
     assert discovery["issuer"] == issuer, "issuer mismatch"
-    for client_id, callback in CLIENTS.items():
-        validate_client(oidc, discovery, client_id, callback, username, password)
+    for client_id in clients or list(CLIENTS):
+        validate_client(oidc, discovery, client_id, CLIENTS[client_id], username, password)
 
 
 def existing_org_account(admin):
@@ -463,7 +495,11 @@ def main():
                         help="change nothing; validate the existing ORGANIZATION account through all clients")
     parser.add_argument("--rotate-org-password", action="store_true",
                         help="with --validate-only: reset the existing account's password and its secret")
+    parser.add_argument("--clients", type=lambda value: [c.strip() for c in value.split(",") if c.strip()],
+                        help="with --validate-only: comma-separated subset of " + ",".join(CLIENTS))
     args = parser.parse_args()
+    if args.clients and (not args.validate_only or set(args.clients) - set(CLIENTS)):
+        raise SystemExit("--clients needs --validate-only and only these clients: " + ", ".join(CLIENTS))
     if args.rotate_org_password and not args.validate_only:
         raise SystemExit("--rotate-org-password is only valid with --validate-only.")
     writes_secrets = not args.check and not args.skip_org and (not args.validate_only or args.rotate_org_password)
@@ -489,7 +525,7 @@ def main():
             org_password = rotate_org_password(admin, user)
         else:
             org_password = os.environ.get("QA_E2E_ORG_PASSWORD") or getpass.getpass("QA_E2E_ORG password: ")
-        validate_tokens(user["username"], org_password)
+        validate_tokens(user["username"], org_password, args.clients)
         print("OK Keycloak prerequisite for HM-38")
         return
     if args.check or args.skip_org:
