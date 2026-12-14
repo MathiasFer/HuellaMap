@@ -30,7 +30,10 @@ def require_serving_rule(group, name):
                     data[0]["LoadBalancerArns"][0])["Listeners"]
     private = name == "huellamap-qa-reports-api"
     path = "/auth" if name == "huellamap-qa-identity-ecs" else "/api/reports"
-    expected = {"path-pattern": {path, path + "/*"}}
+    paths = {path, path + "/*"}
+    if path == "/api/reports":
+        paths.add("/api/geocoding/*")  # Reports on ECS also serves geocoding (reports-ecs reports_paths).
+    expected = {"path-pattern": paths}
     if not private:
         expected["host-header"] = {"qa.huellamap.dynv6.net"}
     matched = []

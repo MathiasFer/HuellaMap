@@ -237,6 +237,21 @@ class DeliveryTest(unittest.TestCase):
         with patch.object(runtime, "aws", side_effect=response), self.assertRaises(ValueError):
             runtime.require_serving_rule("candidate", "huellamap-qa-identity-ecs")
 
+        # Reports' public rule also forwards geocoding (Deploy QA run 49204848718); exactly those paths.
+        def reports(paths):
+            return [
+                {"TargetGroups": [{"TargetType": "ip", "LoadBalancerArns": ["alb"]}]},
+                {"Listeners": [{"Protocol": "HTTPS", "ListenerArn": "listener"}]},
+                {"Rules": [{"Conditions": [{"Field": "path-pattern", "Values": paths},
+                                          {"Field": "host-header", "Values": ["qa.huellamap.dynv6.net"]}],
+                            "Actions": [{"TargetGroupArn": "candidate"}]}]},
+            ]
+        with patch.object(runtime, "aws", side_effect=reports(["/api/reports", "/api/reports/*", "/api/geocoding/*"])):
+            self.assertEqual(runtime.require_serving_rule("candidate", "huellamap-qa-reports"), "listener")
+        for paths in (["/api/reports", "/api/reports/*"], ["/api/reports", "/api/reports/*", "/api/geocoding/*", "/*"]):
+            with patch.object(runtime, "aws", side_effect=reports(paths)), self.assertRaises(ValueError):
+                runtime.require_serving_rule("candidate", "huellamap-qa-reports")
+
     def test_ecs_rollout_only_changes_selected_image_and_service_revision(self):
         manifest = {"environment": "qa", "services": [
             {"name": service, "repository": f"huellamap/{service}", "digest": "sha256:" + "a" * 64}
