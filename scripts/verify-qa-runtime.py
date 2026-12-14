@@ -21,6 +21,26 @@ LIVE = {
                         {"huellamap-qa-reports", "huellamap-qa-reports-api"}),
 }
 
+CLEAN_LIVE = {
+    **LIVE,
+    "search-service": ("huellamap-qa-reports", "huellamap-qa-search", "search", {"huellamap-qa-search"}),
+    "analytics-service": ("huellamap-qa-reports", "huellamap-qa-analytics", "analytics", {"huellamap-qa-analytics"}),
+    "web": ("huellamap-qa-identity-fargate", "huellamap-qa-web", "web", {"huellamap-qa-web"}),
+}
+PROJECTION_PATHS = {
+    "huellamap-qa-search": {"/api/search/reports"},
+    "huellamap-qa-analytics": {f"/api/analytics/reports/{name}" for name in
+                                ("dashboard", "distribution", "summary", "trend")},
+}
+
+def clean_services(manifest):
+    if manifest.get("deployment_target") != TARGET:
+        raise ValueError("Manifest is bound to a different QA deployment target")
+    entries = manifest["services"] + manifest["projections"] + [manifest["web"]]
+    if {entry["name"] for entry in entries} != set(CLEAN_LIVE) or len(entries) != len(CLEAN_LIVE):
+        raise ValueError("Incomplete clean QA runtime scope")
+    return entries
+
 
 def require_target_health(actual, expected):
     registered = {(item["Target"]["Id"], item["Target"]["Port"]): item["TargetHealth"]["State"]
@@ -36,22 +56,40 @@ def require_serving_rule(group, name):
         raise ValueError("Expected one ALB for the approved IP target group")
     listeners = aws("elbv2", "describe-listeners", "--load-balancer-arn",
                     data[0]["LoadBalancerArns"][0])["Listeners"]
-    private = name == "huellamap-qa-reports-api"
+    private = name == "huellamap-qa-reports-api" or name in PROJECTION_PATHS
     path = "/auth" if name == "huellamap-qa-identity-ecs" else "/api/reports"
     paths = set(REPORTS_PATHS) if path == "/api/reports" else {path, path + "/*"}
-    expected = {"path-pattern": paths}
+    if name in PROJECTION_PATHS:
+        paths = PROJECTION_PATHS[name]
+    expected = {} if name == "huellamap-qa-web" else {"path-pattern": paths}
     if not private:
         expected["host-header"] = {TARGET["public_host"]}
     matched = []
+    projection_matches = {}
+    fields = {"path-pattern": "PathPatternConfig", "host-header": "HostHeaderConfig",
+              "http-request-method": "HttpRequestMethodConfig"}
     for listener in listeners:
         if not private and listener["Protocol"] != "HTTPS":
             continue
         rules = aws("elbv2", "describe-rules", "--listener-arn", listener["ListenerArn"])["Rules"]
         for rule in rules:
-            conditions = {item["Field"]: set(item.get("Values", [])) for item in rule["Conditions"]}
+            conditions = {
+                item["Field"]: set(item.get(fields.get(item["Field"], ""), {}).get("Values", item.get("Values", [])))
+                for item in rule["Conditions"]
+            }
             actions = rule["Actions"]
+            if name in PROJECTION_PATHS:
+                pattern = conditions.get("path-pattern", set())
+                if (len(pattern) == 1 and pattern <= paths and conditions == {
+                        "path-pattern": pattern, "http-request-method": {"GET", "OPTIONS"}}
+                        and len(actions) == 1 and actions[0].get("TargetGroupArn") == group):
+                    projection_matches.setdefault(listener["ListenerArn"], []).extend(pattern)
+                continue
             if conditions == expected and len(actions) == 1 and actions[0].get("TargetGroupArn") == group:
                 matched.append(listener["ListenerArn"])
+    if name in PROJECTION_PATHS:
+        matched = [arn for arn, observed in projection_matches.items()
+                   if set(observed) == paths and len(observed) == len(paths)]
     if len(matched) != 1:
         raise ValueError("Expected exactly one canonical serving route")
     if private:
@@ -63,6 +101,11 @@ def require_serving_rule(group, name):
         targets = {"integrations/" + entry["IntegrationId"] for entry in integrations
                    if entry["IntegrationUri"] == matched[0] and entry["ConnectionType"] == "VPC_LINK"}
         routes = aws("apigatewayv2", "get-routes", "--api-id", ids[0])["Items"]
+        if name in PROJECTION_PATHS:
+            expected_keys = {f"{method} {path}" for method in ("GET", "OPTIONS") for path in paths}
+            if not expected_keys <= {route["RouteKey"] for route in routes if route.get("Target") in targets}:
+                raise ValueError("Projection routes do not target the canonical listener")
+            return matched[0]
         reports = [route for route in routes if route["RouteKey"].split(" ", 1)[-1].startswith("/api/reports")]
         if (not {"GET /api/reports", "GET /api/reports/{reportId}", "POST /api/reports"}
                 <= {route["RouteKey"] for route in reports}
@@ -119,14 +162,17 @@ def main():
         bindings = json.loads(sys.argv[2])
         if manifest["environment"] != "qa" or aws("sts", "get-caller-identity")["Account"] != TARGET["account_id"]:
             raise ValueError("Runtime verification is restricted to the QA account")
-        if {entry["name"] for entry in manifest["services"]} != set(bindings):
+        clean = TARGET["stack"] == "clean-platform"
+        topology = CLEAN_LIVE if clean else LIVE
+        entries = clean_services(manifest) if clean else manifest["services"]
+        if {entry["name"] for entry in entries} != set(bindings):
             raise ValueError("Every candidate service needs an approved ECS runtime binding")
-        if set(bindings) != set(LIVE) or len(manifest["services"]) != len(LIVE):
+        if set(bindings) != set(topology) or len(entries) != len(topology):
             raise ValueError("No approved runtime verifier for this candidate topology")
         revisions = {}
-        for entry in manifest["services"]:
+        for entry in entries:
             binding = bindings[entry["name"]]
-            cluster, name, container, groups = LIVE[entry["name"]]
+            cluster, name, container, groups = topology[entry["name"]]
             if (binding["cluster"], binding["service"], binding["container"]) != (cluster, name, container):
                 raise ValueError("Binding does not identify the approved live service")
             services = aws("ecs", "describe-services", "--cluster", cluster, "--services", name)
@@ -141,7 +187,31 @@ def main():
                 if description["failures"]:
                     raise ValueError("Could not verify every ECS task")
                 tasks.extend(description["tasks"])
-            require_replicas(service, tasks, binding["container"], entry["digest"])
+            if clean:
+                definition = aws("ecs", "describe-task-definition", "--task-definition",
+                                 service["taskDefinition"])["taskDefinition"]
+                image = f"{TARGET['account_id']}.dkr.ecr.us-east-1.amazonaws.com/{entry['repository']}@{entry['digest']}"
+                if [item["image"] for item in definition["containerDefinitions"] if item["name"] == container] != [image]:
+                    raise ValueError("Task definition digest differs from the clean manifest")
+                platform = aws("ecr", "batch-get-image", "--repository-name", entry["repository"],
+                               "--image-ids", f"imageDigest={entry['digest']}")["images"]
+                if len(platform) != 1:
+                    raise ValueError("Cannot resolve approved OCI platform")
+                descriptor = json.loads(platform[0]["imageManifest"])
+                allowed = {entry["digest"]}
+                children = [item["digest"] for item in descriptor.get("manifests", [])
+                            if item.get("platform", {}).get("architecture") == "amd64"
+                            and item.get("platform", {}).get("os") == "linux"]
+                if "manifests" in descriptor:
+                    if len(children) != 1:
+                        raise ValueError("Expected one approved linux/amd64 platform")
+                    allowed.add(children[0])
+                actual = {item["imageDigest"] for task in tasks for item in task["containers"] if item["name"] == container}
+                if len(actual) != 1 or not actual <= allowed:
+                    raise ValueError("Unexpected running platform digest")
+                require_replicas(service, tasks, binding["container"], next(iter(actual)))
+            else:
+                require_replicas(service, tasks, binding["container"], entry["digest"])
             revisions[entry["name"]] = {"binding": binding, "revision": service["taskDefinition"],
                                          "digest": entry["digest"],
                                          "target_groups": serving_targets(service, tasks, container, groups)}

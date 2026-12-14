@@ -83,6 +83,7 @@ def container_settings(entries):
 
 def validate_bootstrap(plan, manifest):
     """A fresh ECS/RDS environment may create resources, but it never destroys state or rolls images back."""
+    require(TARGET["stack"] != "clean-platform", "Use the reviewed clean account bootstrap for initial creations")
     require(plan.get("complete") is True and not plan.get("errored"), "Incomplete Terraform plan")
     expected = images(manifest)
     rows = [row for row in plan["resource_changes"] if row["mode"] == "managed" and not row.get("deposed")]
@@ -141,7 +142,13 @@ def validate(plan, manifest):
         check_fields(service_change, {"task_definition"}, ecs)
         allowed.update({task, ecs})
     if TARGET["stack"] == "clean-platform":
-        allowed.update(projection_rollouts(managed, projection_images(manifest)))
+        require(manifest.get("deployment_target") == TARGET, "Wrong clean deployment target")
+        approved = projection_images(manifest)
+        web = manifest["web"]
+        require(web["name"] == "web" and web["repository"] == "huellamap/web" and
+                re.fullmatch(r"sha256:[0-9a-f]{64}", web["digest"]), "Invalid approved web image")
+        approved["web"] = f"{REGISTRY}/huellamap/web@{web['digest']}"
+        allowed.update(projection_rollouts(managed, approved))
     else:
         allowed.update(kafka_tls_changes(managed, projection_images(manifest)))
         allowed.update(geocoding_route_changes(managed))
@@ -155,10 +162,16 @@ def validate(plan, manifest):
 def projection_rollouts(managed, approved):
     """Clean stack: a projection changes only to the image tested for this release."""
     allowed = set()
-    for service in ("search", "analytics"):
+    for service in approved:
         module = f'module.projection_ecs["{service}"].'
         task, ecs = module + "aws_ecs_task_definition.this", module + "aws_ecs_service.this"
-        if task not in managed or managed[task]["actions"] == ["no-op"]:
+        if service == "web":
+            task, ecs = 'aws_ecs_task_definition.web["live"]', 'aws_ecs_service.web["live"]'
+        require(task in managed and ecs in managed, f"Missing clean resources for {service}")
+        new = json.loads(managed[task]["after"]["container_definitions"])
+        require([item["image"] for item in new if item["name"] == service] == [approved[service]],
+                f"Terraform image differs from the approved {service} image")
+        if managed[task]["actions"] == ["no-op"]:
             continue
         change, service_change = managed[task], managed[ecs]
         require(change["actions"] == ["create", "delete"] and service_change["actions"] == ["update"],

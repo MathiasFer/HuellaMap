@@ -60,7 +60,7 @@ jobs:
           path: dist
 
       - name: Discover healthy ASG instances
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         id: targets
         shell: bash
         env:
@@ -81,7 +81,7 @@ jobs:
           echo "instance_ids=$ids_json" >> "$GITHUB_OUTPUT"
 
       - name: Deploy release to instances over SSM
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -150,7 +150,7 @@ jobs:
           done
 
       - name: Verify deployment on instances over SSM
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -211,7 +211,7 @@ jobs:
           done
 
       - name: Verify ALB target health
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -250,7 +250,7 @@ jobs:
           done
 
       - name: Deployment summary
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -268,7 +268,7 @@ jobs:
 
 
       - name: Verify the unchanged QA deployment without mutating it
-        if: inputs.validation_only
+        if: inputs.validation_only || env.DEPLOYMENT_STACK == 'clean-platform'
         env:
           TARGET_ENV: ${{ inputs.environment }}
           BINDINGS: ${{ vars.QA_ECS_BINDINGS }}

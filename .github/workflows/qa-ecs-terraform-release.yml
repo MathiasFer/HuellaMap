@@ -167,7 +167,7 @@ jobs:
           fi
           printf '%s  %s\n' "$MANIFEST_SHA" "$manifest" | sha256sum -c -
           manifest_validate "$manifest" qa >/dev/null
-          entries="$(jq -er '(.services + (.projections // []))[] | [.repository, .digest] | @tsv' "$manifest")"
+          entries="$(jq -er '(.services + (.projections // []) + (if .web then [.web] else [] end))[] | [.repository, .digest] | @tsv' "$manifest")"
           while IFS=$'\t' read -r repository digest; do
             [[ "$repository" =~ ^huellamap/(identity-service|reports-service|search-service|analytics-service)$ ]]
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -199,6 +199,7 @@ jobs:
       - name: Generate, validate and encrypt the exact saved plan
         id: plan
         env:
+          QA_CLEAN_TFVARS_JSON: ${{ vars.QA_CLEAN_TFVARS_JSON }}
           PLAN_PUBLIC_KEY: ${{ vars.QA_TERRAFORM_PLAN_PUBLIC_KEY }}
           PLAN_FINGERPRINT: ${{ vars.QA_TERRAFORM_PLAN_FINGERPRINT }}
         run: |
@@ -212,9 +213,14 @@ jobs:
           primary="$(gpg --batch --with-colons --list-keys | awk -F: '$1=="pub"{read_fpr=1;next} read_fpr && $1=="fpr"{print $10;read_fpr=0}')"
           [[ "$primary" == "$PLAN_FINGERPRINT" ]]
           tf=(terraform -chdir="$TF_STACK_DIR")
+          if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then
+            python3 scripts/clean-qa-delivery.py prepare "$work"
+            TF_BACKEND_FILE="$work/clean.backend.hcl"
+            TF_VARIABLES_FILE="$work/clean.tfvars.json"
+          fi
           "${tf[@]}" init -input=false -backend-config="$TF_BACKEND_FILE" >/dev/null
           # Supply the reviewed digest map without rewriting tracked Terraform configuration.
-          jq -e --arg images "$TF_IMAGES_VARIABLE" '{($images): ((.services + (.projections // [])) |
+          jq -e --arg images "$TF_IMAGES_VARIABLE" '{($images): ((.services + (.projections // []) + (if .web then [.web] else [] end)) |
             map({key: .name, value: .digest}) | from_entries)}' "$work/release.json" > "$work/release.tfvars.json"
           status=0
           "${tf[@]}" plan -detailed-exitcode -lock=true -lock-timeout=120s -var-file="$TF_VARIABLES_FILE" -var-file="$work/release.tfvars.json" -out="$work/candidate.tfplan" >/dev/null || status=$?
@@ -276,6 +282,7 @@ jobs:
           allowed-account-ids: ${{ env.EXPECTED_ACCOUNT_ID }}
       - name: Verify and apply the exact plan, then check serving tasks
         env:
+          QA_CLEAN_TFVARS_JSON: ${{ vars.QA_CLEAN_TFVARS_JSON }}
           PLAN_PRIVATE_KEY: ${{ secrets.QA_TERRAFORM_PLAN_PRIVATE_KEY }}
           QA_ECS_BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
           EXPECTED_PLAN: ${{ needs.plan.outputs.plan_sha256 }}
@@ -298,33 +305,42 @@ jobs:
           printf '%s  %s\n' "$EXPECTED_PLAN" "$work/candidate.tfplan" | sha256sum -c -
           printf '%s  %s\n' "$MANIFEST_SHA" "$work/release.json" | sha256sum -c -
           tf=(terraform -chdir="$TF_STACK_DIR")
+          if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then
+            python3 scripts/clean-qa-delivery.py prepare "$work"
+            TF_BACKEND_FILE="$work/clean.backend.hcl"
+            TF_VARIABLES_FILE="$work/clean.tfvars.json"
+          fi
           "${tf[@]}" init -input=false -backend-config="$TF_BACKEND_FILE" >/dev/null
           bootstrap_flag=""
           if [[ "$OPERATION" == "release" && "${{ inputs.reports_bootstrap }}" == "true" ]]; then
             bootstrap_flag="--bootstrap"
           fi
           "${tf[@]}" show -json "$work/candidate.tfplan" |
-            python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $bootstrap_flag
-          migration_mode="${{ inputs.operation == 'rollback' && 'check-rollback' || 'migrate' }}"
-          set +e
-          python3 scripts/run-reports-ecs-task.py \
-            --mode "$migration_mode" \
-            --manifest "$work/release.json" \
-            --cluster huellamap-qa-reports \
-            --service reports \
-            --region us-east-1 \
-            --expected-account "$EXPECTED_ACCOUNT_ID" \
-            $bootstrap_flag | tee -a "$GITHUB_STEP_SUMMARY"
-          gate_status="${PIPESTATUS[0]}"
-          set -e
-          if [[ "$gate_status" -ne 0 ]]; then
-            if [[ "$OPERATION" == "rollback" && "$ALLOW_SCHEMA_ROLLBACK" == "true" &&
-                  "$gate_status" -eq 3 && -n "$RECOVERY_APPROVAL" ]]; then
-              echo "::warning::Reports schema is ahead; continuing under explicit recovery approval: $RECOVERY_APPROVAL"
-              echo "Reports schema rollback approved: $RECOVERY_APPROVAL" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "::error::Reports schema gate failed (exit $gate_status); the saved Terraform plan was not applied."
-              exit 1
+            python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $bootstrap_flag | tee "$work/approved-changes"
+          if [[ "$DEPLOYMENT_STACK" != clean-platform ]] ||
+            grep -Fxq 'module.reports_ecs_intermediary[0].aws_ecs_task_definition.this' "$work/approved-changes" ||
+            grep -Fxq 'module.reports_ecs_intermediary[0].aws_ecs_service.this' "$work/approved-changes"; then
+            migration_mode="${{ inputs.operation == 'rollback' && 'check-rollback' || 'migrate' }}"
+            set +e
+            python3 scripts/run-reports-ecs-task.py \
+              --mode "$migration_mode" \
+              --manifest "$work/release.json" \
+              --cluster huellamap-qa-reports \
+              --service reports \
+              --region us-east-1 \
+              --expected-account "$EXPECTED_ACCOUNT_ID" \
+              $bootstrap_flag | tee -a "$GITHUB_STEP_SUMMARY"
+            gate_status="${PIPESTATUS[0]}"
+            set -e
+            if [[ "$gate_status" -ne 0 ]]; then
+              if [[ "$OPERATION" == "rollback" && "$ALLOW_SCHEMA_ROLLBACK" == "true" &&
+                    "$gate_status" -eq 3 && -n "$RECOVERY_APPROVAL" ]]; then
+                echo "::warning::Reports schema is ahead; continuing under explicit recovery approval: $RECOVERY_APPROVAL"
+                echo "Reports schema rollback approved: $RECOVERY_APPROVAL" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "::error::Reports schema gate failed (exit $gate_status); the saved Terraform plan was not applied."
+                exit 1
+              fi
             fi
           fi
           if ! "${tf[@]}" apply -input=false -lock=true -lock-timeout=120s "$work/candidate.tfplan" > "$work/apply.log" 2>&1; then
@@ -338,5 +354,9 @@ jobs:
           else
             aws ecs wait services-stable --cluster huellamap-qa-identity-fargate --services huellamap-qa-identity
             aws ecs wait services-stable --cluster huellamap-qa-reports --services reports
+            if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then
+              aws ecs wait services-stable --cluster huellamap-qa-identity-fargate --services huellamap-qa-web
+              aws ecs wait services-stable --cluster huellamap-qa-reports --services huellamap-qa-search huellamap-qa-analytics
+            fi
             python3 scripts/verify-qa-runtime.py "$work/release.json" "$QA_ECS_BINDINGS"
           fi

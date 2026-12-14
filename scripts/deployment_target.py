@@ -38,6 +38,7 @@ def workflow_environment(environment, path=TARGETS):
     variables, backend, images = STACKS[target["stack"]]
     host = target["public_host"]
     return {
+        "DEPLOYMENT_STACK": target["stack"],
         "EXPECTED_ACCOUNT_ID": target["account_id"],
         "FRONTEND_BUCKET": f"huellamap-frontend-{environment}-{target['account_id']}",
         "PUBLIC_HOST": host,

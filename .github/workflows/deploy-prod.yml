@@ -213,6 +213,10 @@ jobs:
           mkdir -p dist
           bash scripts/select-qa-release.sh "$EXPECTED_COMMIT" "$GITHUB_SHA" dist/qa-release.json
           RELEASE_SELECTED_FILE=dist/qa-release.json
+          if jq -e '.deployment_target.stack == "clean-platform"' "$RELEASE_SELECTED_FILE" >/dev/null; then
+            echo "::error::Clean QA evidence is valid for review, but the legacy PROD deploy cannot promote a web ECS image."
+            exit 1
+          fi
           RELEASE_SELECTED_ID="$(jq -er .release_id "$RELEASE_SELECTED_FILE")"
           if [[ "$RELEASE_SELECTED_ID" != "$EXPECTED_RELEASE" ]]; then
             echo "::error::The approved revision is release $RELEASE_SELECTED_ID, not the requested $EXPECTED_RELEASE."
