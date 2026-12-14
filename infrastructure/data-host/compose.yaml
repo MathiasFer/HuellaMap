@@ -1,0 +1,91 @@
+# Kafka, Elasticsearch and the webhook proxy of the data host. n8n comes from automation/n8n/compose.yaml.
+# Only TLS ports are published. The plain Kafka listener exists only inside its container, for administration.
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+services:
+  kafka:
+    image: apache/kafka:3.9.0@sha256:fbc7d7c428e3755cf36518d4976596002477e4c052d1f80b5b9eafd06d0fff2f
+    container_name: huellamap-kafka
+    restart: unless-stopped
+    ports: ["${PRIVATE_IP}:9094:9094"]
+    environment:
+      CLUSTER_ID: "4L62EnnTQKyNxUmIOfgDAA"
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://localhost:9092,CONTROLLER://localhost:9093,SSL://:9094"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://localhost:9092,SSL://${PRIVATE_IP}:9094"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,SSL:SSL"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_RETENTION_HOURS: "168"
+      KAFKA_LOG_RETENTION_BYTES: "2147483648"
+      KAFKA_HEAP_OPTS: "-Xmx1024m -Xms512m"
+      KAFKA_AUTHORIZER_CLASS_NAME: "org.apache.kafka.metadata.authorizer.StandardAuthorizer"
+      # Connections without a certificate are only possible from inside the container.
+      KAFKA_SUPER_USERS: "User:ANONYMOUS"
+      KAFKA_SSL_CLIENT_AUTH: "required"
+      KAFKA_SSL_KEYSTORE_TYPE: "PKCS12"
+      KAFKA_SSL_KEYSTORE_FILENAME: "broker.p12"
+      KAFKA_SSL_KEYSTORE_CREDENTIALS: "keystore.pass"
+      KAFKA_SSL_KEY_CREDENTIALS: "keystore.pass"
+      KAFKA_SSL_TRUSTSTORE_TYPE: "PKCS12"
+      KAFKA_SSL_TRUSTSTORE_FILENAME: "truststore.p12"
+      KAFKA_SSL_TRUSTSTORE_CREDENTIALS: "keystore.pass"
+    volumes:
+      - ${DATA_DIR}/kafka:/var/lib/kafka/data
+      - ${DATA_DIR}/tls/kafka:/etc/kafka/secrets:ro
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    logging: *logging
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.3@sha256:224c75e346bd745ce908f06a1cbad7bf10988961dcdcdfccb22556b3f856b3f0
+    container_name: huellamap-elasticsearch
+    restart: unless-stopped
+    ports: ["${PRIVATE_IP}:9200:9200"]
+    environment:
+      discovery.type: "single-node"
+      cluster.name: "huellamap-${ENVIRONMENT}"
+      ES_JAVA_OPTS: "-Xms1536m -Xmx1536m"
+      ELASTIC_PASSWORD: "${ELASTIC_PASSWORD}"
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "true"
+      xpack.security.http.ssl.certificate: "certs/server.pem"
+      xpack.security.http.ssl.key: "certs/server.key"
+      xpack.security.http.ssl.certificate_authorities: "certs/ca.pem"
+    volumes:
+      - ${DATA_DIR}/elasticsearch:/usr/share/elasticsearch/data
+      - ${DATA_DIR}/tls/elasticsearch:/usr/share/elasticsearch/config/certs:ro
+    mem_limit: 3g
+    healthcheck:
+      # 401 means that HTTPS and authentication are working.
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' --cacert config/certs/ca.pem https://localhost:9200 | grep -q 401"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+    logging: *logging
+
+  proxy:
+    image: nginx:1.27.3-alpine@sha256:814a8e88df978ade80e584cc5b333144b9372a8e3c98872d07137dbf3b44d0e4
+    container_name: huellamap-proxy
+    restart: unless-stopped
+    ports: ["${PRIVATE_IP}:8443:8443"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${DATA_DIR}/tls/proxy:/etc/nginx/tls:ro
+    mem_limit: 64m
+    logging: *logging

@@ -52,15 +52,15 @@ variable "data_egress_cidr_blocks" {
 }
 
 variable "data_kafka_port" {
-  description = "TCP port of the Apache Kafka broker"
+  description = "TLS port of the Apache Kafka broker. There is no plain port."
   type        = number
-  default     = 9092
+  default     = 9094
 }
 
 variable "data_ports" {
   description = "TCP ports of the data tier, reachable only from the application security group"
   type        = list(number)
-  default     = [5432, 9200, 9092]
+  default     = [9200, 9094]
 }
 
 variable "data_postgres_port" {

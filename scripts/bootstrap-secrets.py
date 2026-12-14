@@ -23,6 +23,7 @@ GENERATED = (
     "search/db-password",
     "search/elasticsearch-password",
     "analytics/db-password",
+    "data/elastic-password",
     "automation/N8N_DB_PASSWORD",
     "automation/N8N_AUTOMATION_DB_PASSWORD",
     "automation/N8N_WEBHOOK_SECRET",
