@@ -80,9 +80,12 @@ variable "ecr_repositories" {
   type        = any
 
   default = {
-    identity-service = {}
-    reports-service  = {}
-    search-service   = {}
+    identity-service  = {}
+    reports-service   = {}
+    search-service    = {}
+    analytics-service = {}
+    storage-renewer   = {}
+    web               = {}
   }
 }
 

@@ -71,6 +71,11 @@ variables {
   release_images = {
     identity-service = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     reports-service  = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    web              = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+
+  web_ecs = {
+    execution_role_arn = "arn:aws:iam::222222222222:role/WebExecution"
   }
 }
 
@@ -90,6 +95,11 @@ run "fresh_prod_account" {
   assert {
     condition     = aws_s3_bucket_public_access_block.report_photos[0].block_public_policy && module.reports_http_api[0].target_group_arn == null
     error_message = "The clean photos bucket must block public access."
+  }
+
+  assert {
+    condition     = aws_ecs_task_definition.web["live"].task_role_arn == null
+    error_message = "The web must not receive AWS credentials."
   }
 }
 
