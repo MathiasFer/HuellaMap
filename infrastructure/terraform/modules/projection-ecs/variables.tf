@@ -14,6 +14,7 @@ variable "config" {
     database_user        = string
     database_secret_arn  = string
     kafka_bootstrap      = string
+    consumer_enabled     = optional(bool, false)
     cors_origins         = set(string)
     desired_count        = number
     cpu                  = number

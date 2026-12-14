@@ -1,47 +1,52 @@
-# Temporary storage for a database restore. Enable it before the restore and disable it afterwards: the bucket
-# is then deleted, which AWS only allows when it is empty.
+# Temporary storage for a database restore or backup. scripts/clean_account.py creates the bucket, enables this
+# protection, and removes both when it ends. See photos.tf for why the bucket is not a Terraform resource.
 variable "database_restore_storage" {
-  description = "Creates the temporary encrypted bucket used by scripts/run-database-bootstrap.py --restore."
+  description = "Protects the temporary bucket of a database restore or backup."
   type        = bool
   default     = false
 }
 
-resource "aws_s3_bucket" "database_restore" {
-  count         = var.database_restore_storage ? 1 : 0
-  bucket        = "${var.project_name}-restore-${var.environment}-${var.expected_account_id}"
-  force_destroy = false
-  tags          = var.extra_tags
+locals {
+  restore_bucket     = "${var.project_name}-restore-${var.environment}-${var.expected_account_id}"
+  restore_buckets    = var.database_restore_storage ? [local.restore_bucket] : []
+  restore_bucket_arn = "arn:aws:s3:::${local.restore_bucket}"
+}
 
-  depends_on = [terraform_data.account_guard]
+resource "terraform_data" "database_restore" {
+  count = length(local.restore_buckets)
 
   lifecycle {
     precondition {
       condition     = var.database_bootstrap != null
-      error_message = "The restore storage is only used by the database bootstrap task."
+      error_message = "The restore storage is only used by the database tasks."
     }
   }
+
+  depends_on = [terraform_data.account_guard]
 }
 
 resource "aws_s3_bucket_public_access_block" "database_restore" {
-  count                   = length(aws_s3_bucket.database_restore)
-  bucket                  = aws_s3_bucket.database_restore[count.index].id
+  count                   = length(local.restore_buckets)
+  bucket                  = local.restore_buckets[count.index]
   block_public_acls       = true
   ignore_public_acls      = true
   block_public_policy     = true
   restrict_public_buckets = true
+
+  depends_on = [terraform_data.database_restore]
 }
 
 resource "aws_s3_bucket_ownership_controls" "database_restore" {
-  count  = length(aws_s3_bucket.database_restore)
-  bucket = aws_s3_bucket.database_restore[count.index].id
+  count  = length(local.restore_buckets)
+  bucket = local.restore_buckets[count.index]
   rule {
     object_ownership = "BucketOwnerEnforced"
   }
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "database_restore" {
-  count  = length(aws_s3_bucket.database_restore)
-  bucket = aws_s3_bucket.database_restore[count.index].id
+  count  = length(local.restore_buckets)
+  bucket = local.restore_buckets[count.index]
   rule {
     bucket_key_enabled = true
     apply_server_side_encryption_by_default {
@@ -52,8 +57,8 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "database_restore"
 
 # Safety net if the operator's computer stops before the verified cleanup.
 resource "aws_s3_bucket_lifecycle_configuration" "database_restore" {
-  count  = length(aws_s3_bucket.database_restore)
-  bucket = aws_s3_bucket.database_restore[count.index].id
+  count  = length(local.restore_buckets)
+  bucket = local.restore_buckets[count.index]
   rule {
     id     = "expire"
     status = "Enabled"
@@ -68,8 +73,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "database_restore" {
 }
 
 resource "aws_s3_bucket_policy" "database_restore" {
-  count  = length(aws_s3_bucket.database_restore)
-  bucket = aws_s3_bucket.database_restore[count.index].id
+  count  = length(local.restore_buckets)
+  bucket = local.restore_buckets[count.index]
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -78,7 +83,7 @@ resource "aws_s3_bucket_policy" "database_restore" {
         Effect    = "Deny"
         Principal = "*"
         Action    = "s3:*"
-        Resource  = [aws_s3_bucket.database_restore[count.index].arn, "${aws_s3_bucket.database_restore[count.index].arn}/*"]
+        Resource  = [local.restore_bucket_arn, "${local.restore_bucket_arn}/*"]
         Condition = { Bool = { "aws:SecureTransport" = "false" } }
       },
       {
@@ -87,7 +92,7 @@ resource "aws_s3_bucket_policy" "database_restore" {
         Effect    = "Deny"
         Principal = "*"
         Action    = "s3:GetObject"
-        Resource  = "${aws_s3_bucket.database_restore[count.index].arn}/*"
+        Resource  = "${local.restore_bucket_arn}/*"
         Condition = { StringNotEquals = { "s3:authType" = "REST-QUERY-STRING" } }
       },
       {
@@ -95,7 +100,7 @@ resource "aws_s3_bucket_policy" "database_restore" {
         Effect    = "Deny"
         Principal = "*"
         Action    = "s3:GetObject"
-        Resource  = "${aws_s3_bucket.database_restore[count.index].arn}/*"
+        Resource  = "${local.restore_bucket_arn}/*"
         Condition = { NumericGreaterThan = { "s3:signatureAge" = "900000" } }
       },
     ]

@@ -139,8 +139,10 @@ run "storage_broker_feeds_reports_intermediary" {
 
   variables {
     storage_broker = {
-      ami_id        = "ami-0123456789abcdef0"
-      renewer_image = "111111111111.dkr.ecr.us-east-1.amazonaws.com/huellamap/renewal@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      ami_id                = "ami-0123456789abcdef0"
+      instance_profile_name = "BrokerHost"
+      role_name             = "BrokerHost"
+      renewer_image         = "111111111111.dkr.ecr.us-east-1.amazonaws.com/huellamap/renewal@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
     }
     reports_ecs_intermediary = {
       mode               = "intermediary"

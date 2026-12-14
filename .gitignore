@@ -11,6 +11,7 @@
 !infrastructure/terraform/environments/*/env.tfvars
 backend.local.hcl
 backend.prod.local.hcl
+/.bootstrap/
 crash.log
 crash.*.log
 override.tf

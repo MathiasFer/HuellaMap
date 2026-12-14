@@ -148,6 +148,7 @@ output "database_bootstrap" {
     region          = var.aws_region
     cluster         = aws_ecs_cluster.bootstrap["task"].arn
     task_definition = aws_ecs_task_definition.database_bootstrap["task"].arn
+    backup_task     = aws_ecs_task_definition.database_backup["task"].arn
     subnets         = module.networking.public_subnet_ids
     security_group  = aws_security_group.database_bootstrap["task"].id
     transfer_bucket = one(aws_s3_bucket_policy.database_restore[*].bucket)

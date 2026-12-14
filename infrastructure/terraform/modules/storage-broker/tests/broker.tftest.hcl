@@ -43,6 +43,8 @@ variables {
   reports_secret_parameter_prefix = "/huellamap/qa/reports-service/ecs"
   renewer_image                   = "111111111111.dkr.ecr.us-east-1.amazonaws.com/huellamap/reports-service@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   client_security_group_id        = "sg-00000000000000002"
+  instance_profile_name           = "LabInstanceProfile"
+  role_name                       = "LabRole"
 }
 
 run "qa_two_az_private_broker" {

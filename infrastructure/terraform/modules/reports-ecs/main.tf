@@ -38,7 +38,7 @@ resource "terraform_data" "guard" {
         ) : local.intermediary ? (
         var.region == "us-east-1" && (var.clean_bootstrap || var.environment == "qa") &&
         (var.clean_bootstrap ? startswith(var.config.execution_role_arn, local.role_path) : var.config.execution_role_arn == local.lab_role) &&
-        (var.environment == "qa" || var.academy_lab_role || basename(var.config.execution_role_arn) != "LabRole") &&
+        (!var.clean_bootstrap || var.academy_lab_role || basename(var.config.execution_role_arn) != "LabRole") &&
         var.config.task_role_arn == null
         ) : (
         startswith(var.config.execution_role_arn, local.role_path) &&
@@ -231,5 +231,7 @@ resource "aws_ecs_service" "this" {
     aws_vpc_security_group_ingress_rule.data_from_task,
     aws_vpc_security_group_egress_rule.intermediary,
     aws_vpc_security_group_ingress_rule.intermediary,
+    aws_vpc_security_group_egress_rule.events,
+    aws_vpc_security_group_ingress_rule.events,
   ]
 }

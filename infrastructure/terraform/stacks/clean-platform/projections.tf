@@ -79,7 +79,8 @@ module "projection_ecs" {
   region      = var.aws_region
   cluster_arn = one(module.reports_ecs_intermediary[*].cluster_arn)
   config = merge(each.value, {
-    image_digest = lookup(var.release_images, "${each.key}-service", null)
+    image_digest     = lookup(var.release_images, "${each.key}-service", null)
+    consumer_enabled = var.events["${each.key}_consumer"]
   })
   repository_url      = try(module.ecr.repository_urls["${each.key}-service"], "")
   vpc_id              = module.networking.vpc_id

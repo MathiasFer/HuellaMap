@@ -46,6 +46,7 @@ module "reports_ecs_intermediary" {
   repository_url   = module.ecr.repository_urls["reports-service"]
   config = merge(var.reports_ecs_intermediary, {
     image_digest = lookup(var.release_images, "reports-service", null)
+    events       = local.reports_events
     }, {
     intermediary = merge(
       var.reports_ecs_intermediary.intermediary,
@@ -58,7 +59,7 @@ module "reports_ecs_intermediary" {
     )
     environment = merge(var.reports_ecs_intermediary.environment, {
       REPORTS_DB_URL                      = "jdbc:postgresql://${one(module.postgres_rds[*].address)}:5432/reports?sslmode=verify-full&sslrootcert=/tmp/reports-rds.pem"
-      REPORTS_STORAGE_BROKER_SIGNING_HOST = "${one(aws_s3_bucket.report_photos[*].bucket)}.s3.${var.aws_region}.amazonaws.com"
+      REPORTS_STORAGE_BROKER_SIGNING_HOST = "${coalesce(var.photo_bucket_name, "disabled")}.s3.${var.aws_region}.amazonaws.com"
     })
   })
   vpc_id                  = module.networking.vpc_id

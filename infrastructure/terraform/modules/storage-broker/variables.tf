@@ -84,13 +84,11 @@ variable "ami_id" {
 variable "instance_profile_name" {
   description = "Existing instance profile of the hosts."
   type        = string
-  default     = "LabInstanceProfile"
 }
 
 variable "role_name" {
   description = "Existing role of that profile, which must be able to assume itself with a session policy."
   type        = string
-  default     = "LabRole"
 }
 
 variable "instance_type" {

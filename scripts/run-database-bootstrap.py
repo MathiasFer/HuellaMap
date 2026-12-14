@@ -73,41 +73,46 @@ def clean(region, bucket):
 
 
 def run(config, dumps, timeout):
+    run_task(config, config["task_definition"], ("fetch", "bootstrap"), timeout,
+             [{"name": "fetch", "environment": [{"name": "RESTORE_DUMPS", "value": json.dumps(dumps)}]}])
+
+
+def run_task(config, task_definition, containers, timeout, overrides=()):
+    """Start a one-off task and wait until every container ends without errors."""
     region = config["region"]
-    family = config["task_definition"].rsplit("/", 1)[1].rsplit(":", 1)[0]
+    family = task_definition.rsplit("/", 1)[1].rsplit(":", 1)[0]
     if aws(region, "ecs", "list-tasks", "--cluster", config["cluster"], "--family", family)["taskArns"]:
-        raise SystemExit("A database bootstrap task is already running")
+        raise SystemExit(f"The task {family} is already running")
     request = {
-        "cluster": config["cluster"], "taskDefinition": config["task_definition"], "launchType": "FARGATE", "count": 1,
+        "cluster": config["cluster"], "taskDefinition": task_definition, "launchType": "FARGATE", "count": 1,
         "networkConfiguration": {"awsvpcConfiguration": {
             "subnets": config["subnets"], "securityGroups": [config["security_group"]], "assignPublicIp": "ENABLED"}},
-        "overrides": {"containerOverrides": [
-            {"name": "fetch", "environment": [{"name": "RESTORE_DUMPS", "value": json.dumps(dumps)}]}]},
+        "overrides": {"containerOverrides": list(overrides)},
     }
     started = aws(region, "ecs", "run-task", "--cli-input-json", json.dumps(request))
     if started.get("failures") or len(started.get("tasks", [])) != 1:
-        raise SystemExit("ECS did not start the database bootstrap task")
+        raise SystemExit(f"ECS did not start the task {family}")
     task = started["tasks"][0]["taskArn"]
     try:
-        wait(config, task, family, timeout)
+        wait(config, task, family, containers, timeout)
     except BaseException:
         # Also after Ctrl+C: never leave a task writing to the databases.
         aws(region, "ecs", "stop-task", "--cluster", config["cluster"], "--task", task)
         raise
 
 
-def wait(config, task, family, timeout):
+def wait(config, task, family, containers, timeout):
     region = config["region"]
     deadline = time.monotonic() + timeout
     while True:
         described = aws(region, "ecs", "describe-tasks", "--cluster", config["cluster"], "--tasks", task)["tasks"]
         if described and described[0]["lastStatus"] == "STOPPED":
             codes = {container["name"]: container.get("exitCode") for container in described[0]["containers"]}
-            if codes != {"fetch": 0, "bootstrap": 0}:
-                raise SystemExit(f"Database bootstrap failed: {codes}. Read the log group /ecs/{family}.")
+            if any(codes.get(name) != 0 for name in containers):
+                raise SystemExit(f"The task {family} failed: {codes}. Read its CloudWatch log group.")
             return
         if time.monotonic() > deadline:
-            raise SystemExit("Database bootstrap timed out and was stopped")
+            raise SystemExit(f"The task {family} timed out and was stopped")
         time.sleep(10)
 
 
