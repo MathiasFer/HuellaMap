@@ -133,11 +133,12 @@ resource "aws_ecs_task_definition" "qa_identity" {
       mountPoints = [{ sourceVolume = "rds-ca", containerPath = "/run/rds-ca", readOnly = false }]
     },
     {
-      name         = "identity"
-      image        = "${module.ecr.repository_urls["identity-service"]}@${each.value.digest}"
-      essential    = true
-      entryPoint   = ["/opt/keycloak/bin/kc.sh"]
-      command      = ["start", "--optimized"]
+      name       = "identity"
+      image      = "${module.ecr.repository_urls["identity-service"]}@${each.value.digest}"
+      essential  = true
+      entryPoint = ["/opt/keycloak/bin/kc.sh"]
+      # The realm is imported only if it does not exist. realm.tf applies later changes.
+      command      = ["start", "--optimized", "--import-realm"]
       dependsOn    = [{ containerName = "rds-ca", condition = "SUCCESS" }]
       portMappings = [{ containerPort = 8080, protocol = "tcp" }]
       mountPoints  = [{ sourceVolume = "rds-ca", containerPath = "/run/rds-ca", readOnly = true }]
