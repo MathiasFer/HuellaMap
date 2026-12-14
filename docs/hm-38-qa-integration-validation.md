@@ -215,3 +215,20 @@ notification. `event_id` is the receipt's primary key, so a redelivered event ca
 
 Isolated (Unit and Functional jobs; already wired in `deploy-qa.yml`, listed in
 [hm-37-selective-delivery.md](hm-37-selective-delivery.md)).
+
+## Pending blocker before PROD: ECS rollback
+
+Observed 2026-12-14 in Deploy QA runs 49192740873 and 49197010974.
+
+"Restore active release after failed deployment or QA gates" restores the EC2 baseline (frontend) and the SSM
+`active` pointer. It does not move ECS services. Identity, Reports, Search and Analytics keep the revision the
+protected Terraform release applied. The restore step's runtime verification then fails, because ECS does not run
+the baseline digests.
+
+Recovery in QA is a new Terraform release with the previous digests. PROD needs an ECS-aware rollback, or an
+explicitly approved manual rollback procedure, before ECS services are promoted. This is tracked here and is not
+part of the HM-38 QA fixes.
+
+QA RDS schema: the Reports ECS task runs with `SPRING_FLYWAY_ENABLED=false`. On 2026-12-14 the owner approved
+migrations V4–V8 and applied them once, through a one-off task cloned from the live service. A snapshot was taken
+first. PROD needs the same explicit migration step before Reports moves to ECS there.

@@ -109,11 +109,49 @@ def validate(plan, manifest):
         check_fields(service_change, {"task_definition"}, ecs)
         allowed.update({task, ecs})
     allowed.update(kafka_tls_changes(managed, projection_images(manifest)))
+    allowed.update(geocoding_route_changes(managed))
     for address, change in managed.items():
         require(change["actions"] == ["no-op"] or address in allowed,
                 f"Unexpected planned resource action: {address}")
     check_deposed(deposed, managed, allowed)
     return sorted(allowed)
+
+
+GEOCODING_PATH = "/api/geocoding/*"
+REPORTS_ROUTE_RULES = tuple(f'module.reports_ecs_intermediary[0].aws_lb_listener_rule.{rule}["live"]'
+                            for rule in ("intermediary_public", "intermediary_api"))
+
+
+def without_geocoding(conditions):
+    """Listener rule conditions in a canonical order, with the approved geocoding path removed."""
+    result = []
+    for block in conditions or []:
+        block = json.loads(json.dumps(block))
+        for pattern in block.get("path_pattern") or []:
+            pattern["values"] = sorted(value for value in pattern.get("values") or [] if value != GEOCODING_PATH)
+        result.append(json.dumps(block, sort_keys=True))
+    return sorted(result)
+
+
+def geocoding_route_changes(managed):
+    """HM-38: Reports on ECS also serves /api/geocoding/*. The only approved listener rule change is
+    adding that path to the two existing Reports rules; host, other paths, priority and action stay."""
+    allowed = set()
+    for address in REPORTS_ROUTE_RULES:
+        if address not in managed or managed[address]["actions"] == ["no-op"]:
+            continue
+        change = managed[address]
+        require(change["actions"] == ["update"], f"Unexpected action on {address}")
+        check_fields(change, {"condition"}, address)
+        require(not marked((change.get("after_unknown") or {}).get("condition")), f"Unknown route condition in {address}")
+        before, after = change["before"].get("condition"), change["after"].get("condition")
+        paths = [value for block in after or [] for pattern in block.get("path_pattern") or []
+                 for value in pattern.get("values") or []]
+        require(paths.count(GEOCODING_PATH) == 1 and "/api/reports" in paths,
+                f"Only the geocoding path may be added to {address}")
+        require(without_geocoding(before) == without_geocoding(after), f"Unexpected route change in {address}")
+        allowed.add(address)
+    return allowed
 
 
 def check_deposed(deposed, managed, allowed):
