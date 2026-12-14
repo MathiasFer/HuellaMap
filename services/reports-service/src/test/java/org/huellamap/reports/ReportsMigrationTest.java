@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.Set;
+
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationInfoService;
 import org.flywaydb.core.api.MigrationState;
@@ -23,8 +25,8 @@ class ReportsMigrationTest {
 
         ReportsMigration.Assessment assessment = ReportsMigration.assess(info);
 
-        assertEquals("[3]", assessment.ahead());
-        assertEquals("[2]", assessment.pending());
+        assertEquals(Set.of("3"), assessment.ahead());
+        assertEquals(Set.of("2"), assessment.pending());
     }
 
     @Test
@@ -38,8 +40,8 @@ class ReportsMigrationTest {
 
         ReportsMigration.Assessment assessment = ReportsMigration.assess(info);
 
-        assertEquals("[]", assessment.ahead());
-        assertEquals("[]", assessment.pending());
+        assertEquals(Set.of(), assessment.ahead());
+        assertEquals(Set.of(), assessment.pending());
     }
 
     private static MigrationInfo migration(String version, MigrationState state) {

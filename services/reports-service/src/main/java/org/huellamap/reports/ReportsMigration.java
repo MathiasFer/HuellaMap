@@ -26,8 +26,12 @@ public final class ReportsMigration {
             System.err.println("Unsupported REPORTS_MIGRATE_MODE: " + mode);
             return 2;
         }
+        return run(mode, required("REPORTS_DB_URL"), required("REPORTS_DB_USER"), required("REPORTS_DB_PASSWORD"));
+    }
+
+    static int run(String mode, String url, String user, String password) {
         Flyway flyway = Flyway.configure()
-            .dataSource(required("REPORTS_DB_URL"), required("REPORTS_DB_USER"), required("REPORTS_DB_PASSWORD"))
+            .dataSource(url, user, password)
             .locations("classpath:db/migration")
             .load();
         if ("migrate".equals(mode)) {
@@ -68,7 +72,7 @@ public final class ReportsMigration {
         Set<String> pending = versions(info.pending());
         Set<String> ahead = new TreeSet<>(applied);
         ahead.removeAll(resolved);
-        return new Assessment(applied.toString(), resolved.toString(), pending.toString(), ahead.toString());
+        return new Assessment(applied, resolved, pending, ahead);
     }
 
     private static Set<String> versions(MigrationInfo[] migrations) {
@@ -90,6 +94,6 @@ public final class ReportsMigration {
         return value;
     }
 
-    record Assessment(String applied, String resolved, String pending, String ahead) {
+    record Assessment(Set<String> applied, Set<String> resolved, Set<String> pending, Set<String> ahead) {
     }
 }
