@@ -18,6 +18,13 @@ BINDINGS = {
     ),
 }
 TASK_METADATA = {"arn", "arn_without_revision", "id", "revision", "tags_all"}
+# HM-38: runtime settings a tested image requires and the live revision lacks. Only this exact name and
+# value may be added to the application container; nothing may be changed or removed.
+APPROVED_ENVIRONMENT = {
+    "reports-service": {
+        "REPORTS_STORAGE_BROKER_SIGNING_HOST": "huellamap-reports-qa-485209667102.s3.us-east-1.amazonaws.com",
+    },
+}
 
 
 def require(condition, message):
@@ -51,6 +58,16 @@ def ecs_defaults(entry):
     return entry
 
 
+def approved_environment(service, old, new):
+    """Adds to the previous container the approved settings the new one carries with their exact value."""
+    current = {item["name"] for item in old.get("environment") or []}
+    rendered = {item["name"]: item.get("value") for item in new.get("environment") or []}
+    additions = [{"name": name, "value": value} for name, value in APPROVED_ENVIRONMENT.get(service, {}).items()
+                 if name not in current and rendered.get(name) == value]
+    if additions:
+        old["environment"] = sorted((old.get("environment") or []) + additions, key=lambda item: item["name"])
+
+
 def container_settings(entries):
     provider_empty_lists = {"environment", "mountPoints", "portMappings", "systemControls", "volumesFrom"}
     return [{key: value for key, value in ecs_defaults(entry).items()
@@ -79,6 +96,7 @@ def validate(plan, manifest):
             continue
         require(old["image"].startswith(f"{REGISTRY}/huellamap/{service}@sha256:"), "Invalid previous image")
         old["image"] = expected[service]
+        approved_environment(service, old, application[0])
         require(container_settings(before) == container_settings(containers), f"Unexpected container configuration change for {service}")
         require(change["actions"] == ["create", "delete"], f"Expected a new task revision for {service}")
         check_fields(change, TASK_METADATA | {"container_definitions"}, task)
