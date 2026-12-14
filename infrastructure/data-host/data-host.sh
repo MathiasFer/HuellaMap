@@ -130,6 +130,46 @@ configure() {
   [[ "$(elastic elastic "$password" PUT /_security/user/huellamap_search "{\"password\":\"$search\",\"roles\":[\"huellamap_search\"]}")" == 200 ]] || fail "Elasticsearch user"
 }
 
+# webhook: HTTP status of a delivery without a token. 401 means that the workflow is active and protected.
+webhook() { curl -s -o /dev/null -w '%{http_code}' -m 5 -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:5678/webhook/huellamap-report || :; }
+wait_for_n8n() {
+  for _ in $(seq 1 180); do
+    if curl -fs -o /dev/null -m 5 http://127.0.0.1:5678/healthz/readiness; then return; fi
+    sleep 2
+  done
+  fail "n8n did not start"
+}
+in_n8n() { docker exec -i huellamap-n8n sh -ec "umask 077; file=\$(mktemp); trap 'rm -f \"\$file\"' EXIT; cat > \"\$file\"; $1" >/dev/null 2>&1; }
+
+# Imports the versioned workflow and its credentials. Repeated only when one of them changes, or when the
+# database does not have the active workflow.
+workflow() {
+  local token password marker="$DATA_DIR/n8n-workflow.sha256" current
+  token="$(secret automation/N8N_WEBHOOK_SECRET)"; password="$(secret automation/N8N_AUTOMATION_DB_PASSWORD)"
+  [[ "$token$password" =~ ^[A-Za-z0-9_-]+$ ]] || fail "the n8n secrets contain unsupported characters"
+  current="$( { cat "$ROOT/workflow.json"; printf '%s|%s|%s' "$token" "$password" "$N8N_DB_HOST"; } | sha256sum)"
+  wait_for_n8n
+  if [[ "$(cat "$marker" 2>/dev/null || :)" == "$current" ]]; then
+    for _ in $(seq 1 30); do if [[ "$(webhook)" == 401 ]]; then return; fi; sleep 2; done
+  fi
+  in_n8n 'n8n import:credentials --input="$file"' <<JSON || fail "n8n credentials"
+[{"id":"huellamap-webhook-jwt","name":"HuellaMap Reports JWT","type":"jwtAuth",
+  "data":{"keyType":"passphrase","secret":"$token","algorithm":"HS256"}},
+ {"id":"huellamap-automation-db","name":"HuellaMap Automation DB","type":"postgres",
+  "data":{"host":"$N8N_DB_HOST","port":5432,"database":"n8n","user":"automation_workflow","password":"$password",
+          "ssl":"require","allowUnauthorizedCerts":false,"maxConnections":10}}]
+JSON
+  in_n8n 'n8n import:workflow --input="$file"' < "$ROOT/workflow.json" || fail "n8n workflow"
+  docker exec huellamap-n8n n8n update:workflow --id=f27cc3ed279a3e43 --active=true >/dev/null 2>&1 || fail "n8n workflow activation"
+  docker restart huellamap-n8n >/dev/null
+  wait_for_n8n
+  for _ in $(seq 1 60); do
+    if [[ "$(webhook)" == 401 ]]; then printf '%s\n' "$current" > "$marker"; echo "imported the n8n workflow"; return; fi
+    sleep 2
+  done
+  fail "the n8n webhook is not active"
+}
+
 apply() {
   mountpoint -q "$DATA_DIR" || fail "$DATA_DIR is not mounted; refusing to write on the root volume"
   environment_file
@@ -139,6 +179,7 @@ apply() {
   compose up --detach --remove-orphans --wait --wait-timeout 600 kafka elasticsearch
   configure
   compose up --detach
+  workflow
   # Other services read these values when their tasks start, so publish them only once everything works.
   publish kafka/ca-pem SecureString "$TLS/ca.pem"
   publish search/elasticsearch-ca-pem SecureString "$TLS/ca.pem"
@@ -188,6 +229,7 @@ verify() {
 
   out="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$TLS/ca.pem" "https://$PRIVATE_IP:8443/")"; expect "the proxy hides the n8n editor" '^404$'
   out="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$TLS/ca.pem" "https://$PRIVATE_IP:8443/webhook/huellamap-report")"; expect "the webhook only accepts POST" '^403$'
+  out="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$TLS/ca.pem" -X POST -d '{}' "https://$PRIVATE_IP:8443/webhook/huellamap-report")"; expect "the workflow is active and refuses a delivery without a token" '^401$'
 }
 
 case "${1:-}" in

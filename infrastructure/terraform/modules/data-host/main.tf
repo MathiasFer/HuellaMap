@@ -6,11 +6,12 @@ locals {
   user_data = templatefile("${path.module}/user-data.sh.tftpl", {
     volume_id = aws_ebs_volume.this.id
     files = { for name, content in {
-      "compose.yaml" = file("${local.files}/compose.yaml")
-      "nginx.conf"   = file("${local.files}/nginx.conf")
-      "data-host.sh" = file("${local.files}/data-host.sh")
-      "n8n.yaml"     = file("${path.module}/../../../../automation/n8n/compose.yaml")
-      "host.env"     = <<-ENV
+      "compose.yaml"  = file("${local.files}/compose.yaml")
+      "nginx.conf"    = file("${local.files}/nginx.conf")
+      "data-host.sh"  = file("${local.files}/data-host.sh")
+      "n8n.yaml"      = file("${path.module}/../../../../automation/n8n/compose.yaml")
+      "workflow.json" = file("${path.module}/../../../../automation/n8n/huellamap-report-webhook.json")
+      "host.env"      = <<-ENV
         PROJECT=${var.project_name}
         ENVIRONMENT=${var.environment}
         AWS_REGION=${var.region}
@@ -20,7 +21,7 @@ locals {
         N8N_DB_HOST=${var.rds_host}
         N8N_DB_CA_SHA256=${var.config.rds_ca_sha256}
       ENV
-    } : name => base64encode(replace(content, "\r\n", "\n")) }
+    } : name => trimsuffix(replace(content, "\r\n", "\n"), "\n") }
   })
 }
 

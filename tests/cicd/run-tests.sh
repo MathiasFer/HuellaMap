@@ -28,6 +28,7 @@ run_suite "bootstrap-github-environments" "$SCRIPT_DIR/test-bootstrap-github-env
 run_suite "bootstrap-secrets" "$SCRIPT_DIR/test-bootstrap-secrets.py"
 run_suite "database-bootstrap" "$SCRIPT_DIR/test-database-bootstrap.sh"
 run_suite "run-database-bootstrap" "$SCRIPT_DIR/test-run-database-bootstrap.py"
+run_suite "realm-reconcile" "$SCRIPT_DIR/test-realm-reconcile.sh"
 run_suite "storage-broker-session" "$SCRIPT_DIR/test-storage-broker-session.py"
 run_suite "web-image" "$SCRIPT_DIR/test-web-image.py"
 run_suite "release" "$SCRIPT_DIR/test-release.sh"

@@ -25,7 +25,10 @@ chmod 755 "$compose"
 
 install -d -m 755 /opt/huellamap
 %{ for name, content in files ~}
-echo '${content}' | base64 -d > /opt/huellamap/${name}
+# Plain text compresses much better than Base64, and user data is limited to 16 KiB.
+cat > /opt/huellamap/${name} <<'HUELLAMAP_FILE'
+${content}
+HUELLAMAP_FILE
 %{ endfor ~}
 
 # Containers are started by this unit and not by Docker alone, so a start without the volume is refused.

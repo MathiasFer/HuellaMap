@@ -15,7 +15,8 @@ separate Spring Boot identity API or custom login theme.
 - Existing release readiness URL remains `/auth/realms/master/.well-known/openid-configuration`.
 - The HuellaMap realm is imported at first creation and is not re-imported over an existing realm.
   Existing users and passwords are therefore not replaced by ordinary container restarts or image
-  deployments. Later realm-policy changes require an explicit Keycloak administration change.
+  deployments. In the clean stack, a one-off task (`infrastructure/realm/reconcile.py`) applies later
+  changes of the realm file. In the previous stack they are an explicit administration change.
 - Keycloak uses PostgreSQL at the existing `keycloak` database and `keycloak` role. No database
   server or Terraform resource is added here.
 - `JAVA_OPTS_APPEND` caps the JVM heap at 512 MiB. The local Compose stack has a 1 GiB memory
