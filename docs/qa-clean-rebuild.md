@@ -198,6 +198,7 @@ Approved by the owner on 2026-12-14:
 | 6 | Same Terraform modules for QA and PROD, separate states | Section 6 |
 | 7 | No pilot dependencies | Own cluster and neutral names before the pilots are dropped (section 6) |
 | 8 | All 13 manual configurations automated | Section 5. The external DNS record stays outside the account and is verified by the bootstrap |
+| 9 | The web container proxies `/api/search` and `/api/analytics` to the HTTP API | Same origin for the browser, the `Authorization` header passes through unchanged, and the upstream address is container configuration, so QA and PROD use the same web artifact |
 
 Implementing the rebuild needs separate approval.
 
