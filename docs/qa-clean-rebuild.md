@@ -1,6 +1,6 @@
 # QA preservation and clean rebuild
 
-Status: proposal, 2026-12-14. Nothing here has been implemented.
+Status: design decisions approved by the owner on 2026-12-14 (section 11). Nothing here has been implemented.
 Source: read-only capture of live QA, release `qa-a3c8457152b5-49211302461-1` (commit `a3c8457`).
 
 ## 1. Goal
@@ -99,7 +99,7 @@ Terraform cannot see most of these because they live inside hosts, databases or 
 | 6 | RDS databases, roles, grants, PostGIS, n8n `automation` schema | Python scripts run on a host | One idempotent bootstrap task |
 | 7 | Reports migrations | Service runs with Flyway disabled; V4-V8 were applied by a one-off task | Migration step before the service starts. Codex has one in progress |
 | 8 | SSM secrets | Created by several scripts; names are scattered | Generate per environment from one declared list, without storing values in state |
-| 9 | Storage broker certificates and hosts | `provision-qa-reports-broker.py`. Server certificates expire 2027-01-10, CAs 2027-03-11 | Automated issue and renewal, if the broker stays |
+| 9 | Storage broker certificates and hosts | `provision-qa-reports-broker.py`. Server certificates expire 2027-01-10, CAs 2027-03-11 | Automated issue and renewal |
 | 10 | n8n deployment, workflow and credentials | `deploy-n8n.sh` | Called by the bootstrap |
 | 11 | Keycloak realm | Optional scopes added by script. **`search-service-audience` is in Git but missing in live QA** | Idempotent realm reconciliation after restore |
 | 12 | ACM certificate and public DNS | Requested and validated by hand | Terraform certificate. The external DNS record stays a documented step |
@@ -121,6 +121,7 @@ Required changes:
 2. Give services their own cluster and neutral names; then drop pilots, EC2 fences and activation markers.
 3. Use the same resources in both environments. Only sizes, counts, names, retention and protection differ.
 4. Test each module offline with QA and PROD inputs.
+5. Keep one state per environment, in its own account. Share code, never state.
 
 ## 7. Bootstrap order
 
@@ -148,23 +149,24 @@ isolated, and there are no shared services or on-premises links to connect. A tr
 attachments would cost about USD 73 per month at list price (from memory, to be confirmed), more than a
 whole Academy budget.
 
-**Recommendation:** keep one VPC per environment and describe the system as event-driven with Kafka as
-broker. Finish Kafka (items 1 and 2) instead of redesigning the network. Reconsider only if three or
+**Decision:** keep one VPC per environment, with Kafka as the integration hub. The system is event-driven;
+it is not a network Hub-and-Spoke. Finish Kafka (items 1 and 2) instead of redesigning the network. Reconsider only if three or
 more VPCs need shared services.
 
-## 9. Minimum-cost topology
+## 9. Approved topology
 
-Estimates from list prices, not from billing: current QA about USD 0.49 per hour, proposed about 0.26.
-
+- Two load balancers at first, as proven today: a public one, and an internal one behind the HTTP API.
+- Reports reaches photos only through the storage broker. No broad `LabRole` access for the application.
+- The web runs in a small Fargate container behind the public load balancer. No EC2 group for the web.
 - One data host for Kafka, Elasticsearch and n8n, with reduced memory to be tested.
-- `db.t4g.micro`; four Fargate services; everything stopped outside working sessions.
-- One load balancer instead of three, subject to the decisions below.
+- `db.t4g.micro` and everything stopped outside working sessions.
 
-Two limits are already recorded in ADR 0009 and the code:
+Estimated from list prices, not from billing: about USD 0.42 per hour running, against 0.49 today. Keeping
+the broker (about 0.12) and the second load balancer (about 0.03) accounts for the difference from the
+earlier 0.26 estimate. Stopping everything between sessions therefore matters more than the sizes.
 
-- The HTTP API could not reach an internet-facing ALB. Since HM-44 requires the gateway, a single load
-  balancer means an internal one with the web and `/auth` also behind the gateway. That is untested.
-- `reports-ecs` rejects `LabRole` as application role. Removing the storage broker needs an explicit exception.
+ADR 0009 records that the HTTP API could not reach an internet-facing load balancer. Moving to a single
+one needs a test first and is not planned.
 
 ## 10. Coordination with Codex
 
@@ -176,14 +178,25 @@ Reviewed: `7a754b9` (CI/CD optimization) and the uncommitted work in `maintenanc
 | `qa_release_images`, `qa_require_release_images`, `qa_ecs_require_ec2_fence` | QA-specific. Use neutral names so PROD can share the modules |
 | `compute_frontend_only` | Keeps an EC2 group only to serve the web. Acceptable as a transition, not as the target |
 | `run-reports-ecs-task.py` | Accepts only a QA manifest. Parameterize it for PROD |
-| Push trigger | `7a754b9` removes it, but `dev` and `qa` still have it: **merging to `qa` deploys until that commit lands** |
+| Push trigger | `7a754b9` removes it, but `dev` and `qa` still have it. A merge to `qa` that includes that commit does not deploy; any earlier one does |
 | Parked QA | Do not run the release, rollback or Deploy QA workflows while ECS is at 0 and RDS is stopped |
 
 Suggested ownership: Codex takes sections 5 (items 1-10, 12 and 13) and 6. Claude takes branch policy,
 incremental delivery and this document. Item 11 is open.
 
-## 11. Open decisions
+## 11. Decisions
 
-1. Ingress: gateway with one internal ALB (needs a test), or keep two ALBs (proven, about USD 0.03 per hour more).
-2. Storage broker: keep it, or accept `LabRole` for Reports (saves about USD 0.12 per hour, broader access).
-3. Web hosting: a small Fargate container is recommended.
+Approved by the owner on 2026-12-14:
+
+| # | Decision | Consequence |
+|---|---|---|
+| 1 | No network Hub-and-Spoke | One isolated VPC per environment (section 8) |
+| 2 | Kafka is the integration hub | Finish its TLS, persistence and topics in code (section 5, items 1 and 2) |
+| 3 | Two load balancers at first | No ingress redesign during the rebuild (section 9) |
+| 4 | Photo access stays restricted | Keep the broker and automate its certificates (section 5, item 9) |
+| 5 | Web on a small Fargate container | Needs an image, a service and a listener rule; `compute_frontend_only` becomes unnecessary |
+| 6 | Same Terraform modules for QA and PROD, separate states | Section 6 |
+| 7 | No pilot dependencies | Own cluster and neutral names before the pilots are dropped (section 6) |
+| 8 | All 13 manual configurations automated | Section 5. The external DNS record stays outside the account and is verified by the bootstrap |
+
+Implementing the rebuild needs separate approval.
