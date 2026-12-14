@@ -90,6 +90,11 @@ run "fresh_qa_account" {
   }
 
   assert {
+    condition     = aws_ecs_task_definition.realm["live"].task_role_arn == null && output.realm_task.account == "111111111111"
+    error_message = "The realm task must not receive AWS credentials."
+  }
+
+  assert {
     condition     = aws_ecs_cluster.identity[0].name == "huellamap-qa-identity-fargate" && output.photo_bucket_name == "huellamap-qa-111111111111-photos"
     error_message = "The clean stack should use the account-scoped inputs and a dedicated cluster."
   }

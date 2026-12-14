@@ -91,11 +91,6 @@ run "fresh_prod_account" {
     condition     = aws_s3_bucket_public_access_block.report_photos[0].block_public_policy && module.reports_http_api[0].target_group_arn == null
     error_message = "The clean photos bucket must block public access."
   }
-
-  assert {
-    condition     = aws_ecs_task_definition.realm["live"].task_role_arn == null && output.realm_task.account == "222222222222"
-    error_message = "The realm task must not receive AWS credentials."
-  }
 }
 
 run "prod_rejects_lab_role_without_the_academy_decision" {
