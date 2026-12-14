@@ -20,7 +20,10 @@ module "postgres_rds" {
   config             = var.postgres_rds
   tags               = var.extra_tags
 
-  application_security_group_ids = { for sg in aws_security_group.qa_identity : "identity" => sg.id }
+  application_security_group_ids = merge(
+    { for sg in aws_security_group.qa_identity : "identity" => sg.id },
+    { for sg in aws_security_group.database_bootstrap : "bootstrap" => sg.id },
+  )
 
   depends_on = [terraform_data.account_guard, terraform_data.clean_ecs_bootstrap]
 }
