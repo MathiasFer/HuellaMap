@@ -62,15 +62,13 @@ module "reports_ecs_intermediary" {
       REPORTS_STORAGE_BROKER_SIGNING_HOST = "${coalesce(var.photo_bucket_name, "disabled")}.s3.${var.aws_region}.amazonaws.com"
     })
   })
-  vpc_id                  = module.networking.vpc_id
-  public_subnet_ids       = module.networking.public_subnet_ids
-  alb_arn                 = module.load_balancer.load_balancer_arn
-  alb_security_group_id   = module.security.alb_security_group_id
-  closed_listener_port    = 18080
-  open_alb_listener_ports = var.alb_listener_ports
-  data_security_group_id  = module.security.data_security_group_id
-  data_ports              = [var.data_postgres_port, var.data_kafka_port]
-  tags                    = var.extra_tags
+  vpc_id                 = module.networking.vpc_id
+  public_subnet_ids      = module.networking.public_subnet_ids
+  alb_arn                = module.load_balancer.load_balancer_arn
+  alb_security_group_id  = module.security.alb_security_group_id
+  data_security_group_id = module.security.data_security_group_id
+  data_ports             = [var.data_postgres_port, var.data_kafka_port]
+  tags                   = var.extra_tags
   intermediary_routes = var.reports_ecs_intermediary.mode == "intermediary" ? {
     forward                   = var.reports_ecs_intermediary.forward_reports
     public_hostname           = local.qa_identity_origin

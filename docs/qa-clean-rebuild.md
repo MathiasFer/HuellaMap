@@ -222,9 +222,10 @@ with QA and PROD inputs, no AWS access.
 | D | D1 Bootstrap runner | Runs section 7 in order, can be repeated, ends with a plan without changes | All above | - |
 | D | D2 Pilot removal | Delete increments 48 and 49 and the 18080 listener | A1 | - |
 
-All the tasks of groups A to C and D1 are implemented and tested offline. None has run in a real new account yet.
+All the tasks are implemented and tested offline. None has run in a real new account yet.
 `scripts/clean_account.py` runs section 7 and is described in [account-replacement.md](account-replacement.md).
-D2 is the only group left.
+
+The previous `platform` stack and its synthetic service stay until the new QA is validated. They are the only users of port 18080.
 
 Releases reach the clean stack through `scripts/clean_account.py up --release`. `targets.json` and the deployment workflows
 still belong to the previous design and to its accounts: their account check stops them in any other one.

@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "infrastructure/storage-broker"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infrastructure/storage-broker"))
 import renewal_client
 import renewal_issuer
 import renew_task_identity

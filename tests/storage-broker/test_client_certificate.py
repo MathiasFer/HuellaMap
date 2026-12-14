@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-source = Path(__file__).resolve().parents[3] / "infrastructure/storage-broker/client_certificate.py"
+source = Path(__file__).resolve().parents[2] / "infrastructure/storage-broker/client_certificate.py"
 spec = importlib.util.spec_from_file_location("client_certificate", source)
 certificates = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(certificates)
