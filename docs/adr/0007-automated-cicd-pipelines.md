@@ -70,7 +70,7 @@ CI/CD must satisfy the following hard constraints:
      and verify scripts, bounded polling for every remote command, and ALB
      target-health verification through `DescribeTargetHealth`. Optional
      `public_url` input is forwarded to the deploy as `--public-url`.
-   - `deploy-prod.yml` - push to `prod`: runs the `promotion-gate` job (see
+   - `deploy-prod.yml` - manual dispatch on `prod` with the exact release ID: runs the `promotion-gate` job (see
      decision 5), resolves the exact QA release for the approved head commit,
      rewrites its environment to `prod`, exports the QA images and the QA
      frontend artifact as workflow artifacts, re-pushes the images to the
@@ -252,7 +252,7 @@ CI/CD must satisfy the following hard constraints:
     | `dev -> qa` PR | `qa-candidate.yml` | Builds the release candidate once (four service images saved as archives, web bundle, `candidate.json` with tree, head SHA, image config digests and archive/bundle SHA-256). Four separately required jobs: **Unit Tests**, **Functional Tests**, **Load Tests** and **End-to-End Tests**. Load and End-to-End run against that exact candidate in a disposable environment (`tests/ephemeral/compose.yaml`, `scripts/candidate-stack.sh`): Keycloak, Reports, Search, Analytics, Kafka, PostgreSQL, Elasticsearch, S3-compatible storage and the web bundle behind a TLS gateway, with disposable accounts. No AWS credentials. |
     | push to `qa` | `deploy-qa.yml` | **Verify approved candidate evidence**: the `qa` head must be the merge commit of one merged `dev -> qa` PR; its successful QA Candidate attempt must cover that PR head, the merge tree, and all four jobs in the same attempt. Then it loads the tested archives (no rebuild), pushes the changed ones, and checks that each ECR image config digest equals the tested one. It reuses the tested web bundle, deploys, verifies health and serving tasks, runs **Live Load Acceptance** and **Live E2E Acceptance**, and rolls back on failure. The seal binds `quality_gates.candidate` (run, attempt, tree, head, `candidate.json` SHA-256, image config digests and web bundle SHA-256) and the live acceptance results. |
     | `qa -> prod` PR | `prod-promotion-gates.yml` | **Unit Tests Gate**, **Functional Tests Gate**, **Load Tests Gate** and **E2E Tests Gate** verify the sealed QA evidence of the PR head and the matching candidate attempt. Nothing is rebuilt or rerun. |
-    | push to `prod` | `deploy-prod.yml` | Revalidates the SSM manifest against the sealed artifact, the Deploy QA run and the candidate run (`scripts/select-qa-release.sh`), reruns the four gates, then promotes the exact QA digests. |
+    | dispatch on `prod` with the exact release ID | `deploy-prod.yml` | Revalidates the SSM manifest against the sealed artifact, the Deploy QA run and the candidate run (`scripts/select-qa-release.sh`), reruns the four gates, then promotes the exact QA digests. |
 
     Evidence is rejected when the candidate attempt, PR head, merge tree,
     image config digest or web bundle checksum does not match, when the

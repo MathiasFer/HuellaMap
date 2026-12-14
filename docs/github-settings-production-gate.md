@@ -1,6 +1,6 @@
 # Production Approval Gate - GitHub Settings
 
-- Ticket: HM-22
+- Ticket: HM-22. Branch policy and increments added on 2026-12-14.
 - Related: ADR 0007 (automated CI/CD pipelines), `deploy-prod.yml`
 
 This document describes the Production promotion approval model for HuellaMap:
@@ -10,9 +10,9 @@ repository's GitHub plan.
 
 ## Model
 
-Promotion to Production is always a pull request `qa -> prod` that is merged
-with an APPROVED review verdict. The `deploy-prod.yml` workflow then runs on
-the merge commit and re-proves, in its `promotion-gate` job, that the commit it
+A Production deployment always comes from a pull request `qa -> prod` that is merged
+with an APPROVED review verdict. Merging does not deploy. The owner then dispatches
+`deploy-prod.yml` on `prod` with the exact QA release ID. The workflow re-proves, in its `promotion-gate` job, that the commit it
 is running on is exactly the merge commit of that approved, merged pull
 request:
 
@@ -26,10 +26,44 @@ Because the gate compares SHAs exactly, a `workflow_dispatch` (or any other
 manual trigger) on any commit other than an approved `qa -> prod` merge commit
 fails closed before any Production secret or artifact is touched.
 
+The same job requires the `prod` environment to have a reviewer, self-review prevention and restricted
+branches. GitHub creates a missing environment without protection, so the workflow checks before using it.
+
+## Branch policy
+
+`scripts/branch-policy.sh`, run by the `Validate Branch Policy` check:
+
+| Source | Target | Title |
+| --- | --- | --- |
+| `feature/HM-<n>-slug` | `dev` | `HM-<n>: text` |
+| `fix/`, `docs/`, `maintenance/` + `HM-<n>-slug` | `dev` | `HM-<n>: text`, same key |
+| `fix/`, `docs/`, `maintenance/` + `slug` | `dev` | `fix:`, `docs:`, `maintenance:`, `ci:`, `chore:`, `build:`, `test:` or `refactor:`, with an optional scope |
+| `dev` | `qa` | any |
+| `qa` | `prod` | any |
+| `release/prod-<NN>-slug`, when authorized | `prod` | `PROD <NN>: text`, same number |
+
+**Authorizing an increment.** The owner sets the repository variable `PROD_RELEASE_BRANCH` to the exact
+branch name. One increment is allowed at a time. While the variable is empty, every `release/*` branch is
+rejected. Clear it after the merge.
+
+## Incremental promotion
+
+An increment brings reviewed QA content to `prod` in slices. It is a code merge, not a release.
+
+- Every path it changes must be byte-identical to `qa`, including file modes and deletions
+  (`scripts/release-increment.py`).
+- Unit, Functional, Load and End-to-End Tests run on its exact merge tree. The same four gates verify that run.
+- A service joins Functional, Load and End-to-End Tests once its `Dockerfile` is in the tree, and the web once
+  `frontend/index.html` is. Before that only unit tests run. The check summary lists what is not covered.
+- It has no live QA acceptance and no release seal. `release-evidence.py` still accepts only the full scope,
+  and `promotion_gate_check` accepts only `qa`, so an increment can never be deployed.
+
 ## Workflow-code controls (in the repository)
 
 | Control | Where | Effect |
 | --- | --- | --- |
+| Manual start only | `deploy-prod.yml` trigger | No push or merge starts a deployment; the release ID must match the approved revision |
+| Protected environment check | `promotion_environment_check` | Fails if `prod` is missing or unprotected |
 | Exact merge-SHA gate | `deploy-prod.yml` `promotion-gate` job | Manual triggers on non-approved commits abort |
 | Review verdict aggregation | `scripts/lib/promotion.sh` | Latest state per reviewer wins; `CHANGES_REQUESTED` blocks |
 | Environment gating on deploy jobs | `environment: prod` on `resolve-qa-release`, `promote-images`, `deploy`, `finalize` | GitHub waits for environment approval before the job starts |
@@ -61,7 +95,7 @@ Create two environments with exactly these names (they match the workflow
 | Environment | Required reviewers | Deployment branches/tags | Secrets |
 | --- | --- | --- | --- |
 | `qa` | none | `qa` (selected branches: `qa`) | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` |
-| `prod` | at least 1 required reviewer | `prod` (selected branches: `prod`) | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` |
+| `prod` | at least 1 required reviewer, self-review prevented | `prod` (selected branches: `prod`) | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` |
 
 Notes:
 
@@ -87,14 +121,14 @@ Notes:
 The professor requires **four mandatory quality gates** to succeed in CI/CD
 **before production promotion**:
 
-| # | Gate | Required check on the `dev -> qa` PR | Required check on the `qa -> prod` PR |
+| # | Gate | Required check on the `dev -> qa` PR | Required check on PRs to `prod` |
 | --- | --- | --- | --- |
 | 1 | Unit tests | `Unit Tests` | `Unit Tests Gate` |
 | 2 | Functional tests | `Functional Tests` | `Functional Tests Gate` |
 | 3 | Load tests | `Load Tests` | `Load Tests Gate` |
 | 4 | E2E tests | `End-to-End Tests` | `E2E Tests Gate` |
 
-The tests run once, on the `dev -> qa` PR, against the exact candidate (ADR 0007
+For a release, the tests run once, on the `dev -> qa` PR, against the exact candidate (ADR 0007
 decision 13). Deploy QA verifies that evidence and adds live acceptance. The
 `qa -> prod` gates and Deploy Production verify the sealed evidence again.
 
@@ -139,7 +173,8 @@ Rules:
 | Scenario | Outcome |
 | --- | --- |
 | Both layers configured (recommended) | Merged, approved PR + environment approval -> promotion proceeds |
-| Workflow gate only (no environment reviewers) | Manual `workflow_dispatch` on a non-approved commit is still rejected by the SHA gate; an approved merge commit starts without a second human confirmation |
+| Workflow gate only (no environment reviewers) | Nothing is deployed: the environment check fails closed |
+| Increment merged to `prod` | Nothing is deployed, and a dispatch on that commit is rejected |
 | Environment reviewers only (workflow edited/disabled) | GitHub still demands reviewer approval, but nothing proves the running commit is the reviewed merge commit |
 | Admin bypasses branch protection and pushes directly | Direct push to `prod` has no `merge_commit_sha`; the SHA gate fails closed (promotion cannot start) unless the admin also edits the workflow |
 

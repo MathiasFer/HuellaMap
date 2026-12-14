@@ -41,6 +41,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: qa
     outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      artifact_id: ${{ steps.plan-artifact.outputs.artifact-id }}
       plan_sha256: ${{ steps.plan.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -136,14 +138,26 @@ jobs:
           [[ "$primary" == "$PLAN_FINGERPRINT" ]]
           tf=(terraform -chdir=infrastructure/terraform/stacks/platform)
           "${tf[@]}" init -input=false -backend-config=../../environments/qa/backend.hcl >/dev/null
-          "${tf[@]}" plan -lock=true -lock-timeout=120s -var-file=../../environments/qa/env.tfvars -out="$work/candidate.tfplan" >/dev/null
+          # Supply the reviewed digest map without rewriting tracked Terraform configuration.
+          jq -e '{qa_release_images: ((.services + (.projections // [])) |
+            map({key: .name, value: .digest}) | from_entries)}' "$work/release.json" > "$work/release.tfvars.json"
+          status=0
+          "${tf[@]}" plan -detailed-exitcode -lock=true -lock-timeout=120s -var-file=../../environments/qa/env.tfvars -var-file="$work/release.tfvars.json" -out="$work/candidate.tfplan" >/dev/null || status=$?
+          [[ "$status" == 0 || "$status" == 2 ]] || exit "$status"
           "${tf[@]}" show -json "$work/candidate.tfplan" |
             python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$status" == 0 ]]; then
+            echo "changes=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changes=true" >> "$GITHUB_OUTPUT"
           digest="$(sha256sum "$work/candidate.tfplan" | cut -d ' ' -f 1)"
           printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           printf 'Saved plan SHA-256: %s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
           gpg --batch --trust-model always --recipient "$PLAN_FINGERPRINT" --output "$work/candidate.tfplan.gpg" --encrypt "$work/candidate.tfplan"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: plan-artifact
+        if: steps.plan.outputs.changes == 'true'
         with:
           name: qa-ecs-plan-${{ github.run_attempt }}
           path: |
@@ -155,7 +169,7 @@ jobs:
   apply:
     name: Apply approved QA ECS saved plan
     needs: plan
-    if: github.ref == 'refs/heads/qa'
+    if: github.ref == 'refs/heads/qa' && needs.plan.outputs.changes == 'true'
     runs-on: ubuntu-latest
     environment: qa-terraform-apply
     steps:
@@ -164,9 +178,13 @@ jobs:
         with:
           terraform_version: 1.17.2
           terraform_wrapper: false
+      - name: Require the approved plan artifact identifier
+        env:
+          PLAN_ARTIFACT_ID: ${{ needs.plan.outputs.artifact_id }}
+        run: '[[ "$PLAN_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
         with:
-          name: qa-ecs-plan-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.plan.outputs.artifact_id }}
           path: ${{ runner.temp }}/qa-release
       - uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722
         with:

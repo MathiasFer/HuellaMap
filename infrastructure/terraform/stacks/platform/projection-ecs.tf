@@ -76,11 +76,13 @@ module "projection_ecs" {
   for_each = var.projection_ecs
   source   = "../../modules/projection-ecs"
 
-  service             = each.key
-  name                = "${var.project_name}-${var.environment}-${each.key}"
-  region              = var.aws_region
-  cluster_arn         = one(module.reports_ecs_intermediary[*].cluster_arn)
-  config              = each.value
+  service     = each.key
+  name        = "${var.project_name}-${var.environment}-${each.key}"
+  region      = var.aws_region
+  cluster_arn = one(module.reports_ecs_intermediary[*].cluster_arn)
+  config = merge(each.value, {
+    image_digest = lookup(var.environment == "qa" ? var.qa_release_images : {}, "${each.key}-service", each.value.image_digest)
+  })
   repository_url      = try(module.ecr.repository_urls["${each.key}-service"], "")
   vpc_id              = module.networking.vpc_id
   subnet_ids          = module.networking.public_subnet_ids

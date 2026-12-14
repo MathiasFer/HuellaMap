@@ -57,12 +57,14 @@ module "reports_ecs_intermediary" {
   count  = var.reports_ecs_intermediary == null ? 0 : 1
   source = "../../modules/reports-ecs"
 
-  name                    = "${var.project_name}-${var.environment}-reports"
-  environment             = var.environment
-  account_id              = var.expected_account_id
-  region                  = var.aws_region
-  repository_url          = module.ecr.repository_urls["reports-service"]
-  config                  = var.reports_ecs_intermediary
+  name           = "${var.project_name}-${var.environment}-reports"
+  environment    = var.environment
+  account_id     = var.expected_account_id
+  region         = var.aws_region
+  repository_url = module.ecr.repository_urls["reports-service"]
+  config = merge(var.reports_ecs_intermediary, {
+    image_digest = lookup(var.environment == "qa" ? var.qa_release_images : {}, "reports-service", var.reports_ecs_intermediary.image_digest)
+  })
   vpc_id                  = module.networking.vpc_id
   public_subnet_ids       = module.networking.public_subnet_ids
   alb_arn                 = module.load_balancer.load_balancer_arn

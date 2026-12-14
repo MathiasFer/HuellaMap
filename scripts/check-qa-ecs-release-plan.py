@@ -5,6 +5,10 @@ from pathlib import Path
 import re
 import sys
 
+REPORTS_PATHS = json.loads((Path(__file__).resolve().parents[1] /
+                            "infrastructure/terraform/modules/reports-ecs/serving-paths.json")
+                           .read_text(encoding="utf-8"))
+
 ACCOUNT = "485209667102"
 REGISTRY = f"{ACCOUNT}.dkr.ecr.us-east-1.amazonaws.com"
 BINDINGS = {
@@ -117,7 +121,7 @@ def validate(plan, manifest):
     return sorted(allowed)
 
 
-GEOCODING_PATH = "/api/geocoding/*"
+GEOCODING_PATH, = set(REPORTS_PATHS) - {"/api/reports", "/api/reports/*"}
 REPORTS_ROUTE_RULES = tuple(f'module.reports_ecs_intermediary[0].aws_lb_listener_rule.{rule}["live"]'
                             for rule in ("intermediary_public", "intermediary_api"))
 

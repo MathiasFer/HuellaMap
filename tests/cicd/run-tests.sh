@@ -25,6 +25,7 @@ run_suite() {
 run_suite "account-guard" "$SCRIPT_DIR/test-account-guard.sh"
 run_suite "release" "$SCRIPT_DIR/test-release.sh"
 run_suite "promotion" "$SCRIPT_DIR/test-promotion.sh"
+run_suite "branch-policy" "$SCRIPT_DIR/test-branch-policy.sh"
 run_suite "deploy-services" "$SCRIPT_DIR/test-deploy-services.sh"
 run_suite "rds-activation" "$SCRIPT_DIR/test-rds-activation.sh"
 run_suite "rds-activation-publisher" "$SCRIPT_DIR/test-rds-activation-publisher.py"

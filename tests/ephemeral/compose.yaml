@@ -80,11 +80,26 @@ services:
     ports: ["127.0.0.1:${CANDIDATE_S3_PORT:-19333}:5000"]
 
   s3-init:
-    extends: { file: ../../services/reports-service/compose.yaml, service: s3-init }
+    # Self-contained: the stack must also start for an increment that does not include Reports yet.
+    image: amazon/aws-cli:2.27.49
+    entrypoint: ["/bin/sh", "-c"]
     environment:
       AWS_ACCESS_KEY_ID: candidate-only
       AWS_SECRET_ACCESS_KEY: candidate-only-storage
+      AWS_DEFAULT_REGION: us-east-1
       REPORTS_S3_BUCKET: huellamap-reports-candidate
+    command:
+      - |
+        set -eu
+        ready=false
+        for attempt in $$(seq 1 30); do
+          if aws --endpoint-url http://s3mock:5000 s3api list-buckets >/dev/null 2>&1; then ready=true; break; fi
+          sleep 2
+        done
+        if [ "$$ready" != true ]; then echo "S3 mock did not become ready." >&2; exit 1; fi
+        if ! aws --endpoint-url http://s3mock:5000 s3api head-bucket --bucket "$$REPORTS_S3_BUCKET" >/dev/null 2>&1; then
+          aws --endpoint-url http://s3mock:5000 s3api create-bucket --bucket "$$REPORTS_S3_BUCKET"
+        fi
     depends_on: { s3mock: { condition: service_started } }
 
   elasticsearch:
@@ -160,4 +175,4 @@ services:
       - ${CANDIDATE_WORK:-./unset}/tls:/etc/nginx/tls:ro
       - ${CANDIDATE_WORK:-./unset}/web:/usr/share/nginx/html:ro
     ports: ["127.0.0.1:${CANDIDATE_HTTPS_PORT:-19443}:443"]
-    depends_on: [identity-service, reports-service, search-service, analytics-service]
+    depends_on: [identity-service]

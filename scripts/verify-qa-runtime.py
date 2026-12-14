@@ -5,6 +5,10 @@ from pathlib import Path
 import subprocess
 import sys
 
+REPORTS_PATHS = json.loads((Path(__file__).resolve().parents[1] /
+                            "infrastructure/terraform/modules/reports-ecs/serving-paths.json")
+                           .read_text(encoding="utf-8"))
+
 
 LIVE = {
     "identity-service": ("huellamap-qa-identity-fargate", "huellamap-qa-identity", "identity",
@@ -30,9 +34,7 @@ def require_serving_rule(group, name):
                     data[0]["LoadBalancerArns"][0])["Listeners"]
     private = name == "huellamap-qa-reports-api"
     path = "/auth" if name == "huellamap-qa-identity-ecs" else "/api/reports"
-    paths = {path, path + "/*"}
-    if path == "/api/reports":
-        paths.add("/api/geocoding/*")  # Reports on ECS also serves geocoding (reports-ecs reports_paths).
+    paths = set(REPORTS_PATHS) if path == "/api/reports" else {path, path + "/*"}
     expected = {"path-pattern": paths}
     if not private:
         expected["host-header"] = {"qa.huellamap.dynv6.net"}

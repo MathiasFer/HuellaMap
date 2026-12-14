@@ -53,22 +53,40 @@ def record(directory, tree, head, base):
     images = {}
     for service in SERVICES:
         archive = directory / "images" / f"{service}.tar"
+        if not archive.exists():
+            continue
         images[service] = {"image_id": image_id(archive), "archive_sha256": digest(archive)}
+    if "identity-service" not in images:
+        raise ValueError("The candidate must include Identity")
+    fingerprints = directory / "build-inputs.json"
+    if fingerprints.exists():
+        inputs = json.loads(fingerprints.read_text(encoding="utf-8"))
+        if set(inputs) != set(images) or any(not re.fullmatch("[a-f0-9]{64}", key) for key in inputs.values()):
+            raise ValueError("Missing or invalid image input fingerprints")
+        for service, key in inputs.items():
+            images[service]["build_inputs_sha256"] = key
     candidate = {"schema": 1, "tree": tree, "head_sha": head, "base_sha": base, "images": images,
-                 "frontend": {"sha256": digest(directory / "frontend.tgz")}}
+                 "frontend": None}
+    if (directory / "frontend.tgz").exists():
+        candidate["frontend"] = {"sha256": digest(directory / "frontend.tgz")}
     (directory / "candidate.json").write_text(json.dumps(candidate, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return candidate
 
 
 def verify_archives(directory):
     candidate = json.loads((directory / "candidate.json").read_text(encoding="utf-8"))
-    if set(candidate["images"]) != set(SERVICES):
-        raise ValueError("candidate.json must list exactly the four service images")
+    images = set(candidate["images"])
+    if "identity-service" not in images or not images <= set(SERVICES):
+        raise ValueError("Candidate requires Identity and can include only recognized services")
+    if set(p.stem for p in (directory / "images").glob("*.tar")) != images:
+        raise ValueError("Candidate archive scope differs from its manifest")
     for service, entry in candidate["images"].items():
         archive = directory / "images" / f"{service}.tar"
         if digest(archive) != entry["archive_sha256"] or image_id(archive) != entry["image_id"]:
             raise ValueError(f"{service} archive does not match candidate.json")
-    if digest(directory / "frontend.tgz") != candidate["frontend"]["sha256"]:
+    web = directory / "frontend.tgz"
+    if web.exists() != (candidate["frontend"] is not None) or (
+            web.exists() and digest(web) != candidate["frontend"]["sha256"]):
         raise ValueError("frontend archive does not match candidate.json")
     return candidate
 
@@ -111,17 +129,19 @@ def accounts(env_file):
     web["webOrigins"] = sorted(set(web.get("webOrigins", [])) | {origin})
     web.setdefault("attributes", {})["post.logout.redirect.uris"] = "+"
     call("PUT", f"{realm}/clients/{web['id']}", web, token=token)
-    # Load-test token client: disposable, direct grants, only in this stack.
-    call("POST", f"{realm}/clients", {"clientId": "candidate-load", "publicClient": True, "directAccessGrantsEnabled": True,
-                                      "standardFlowEnabled": False,
-                                      # basic carries the UUID subject and roles the realm roles Analytics requires.
-                                      "defaultClientScopes": ["basic", "roles"],
-                                      "optionalClientScopes": ["analytics-service-audience", "search-service-audience"]},
-         token=token)
-    organization = call("GET", f"{realm}/roles/ORGANIZATION", token=token)
+    analytics = os.environ.get("CANDIDATE_ANALYTICS_ENABLED", "true") == "true"
+    if analytics:
+        # Load-test token client: disposable, direct grants, only in this stack.
+        call("POST", f"{realm}/clients", {"clientId": "candidate-load", "publicClient": True, "directAccessGrantsEnabled": True,
+                                          "standardFlowEnabled": False,
+                                          # basic carries the UUID subject and roles the realm roles Analytics requires.
+                                          "defaultClientScopes": ["basic", "roles"],
+                                          "optionalClientScopes": ["analytics-service-audience", "search-service-audience"]},
+             token=token)
+        organization = call("GET", f"{realm}/roles/ORGANIZATION", token=token)
     env = {"E2E_API_BASE_URL": origin, "IDENTITY_ISSUER": f"{origin}/auth/realms/huellamap",
            "SSL_CERT_FILE": os.environ["CANDIDATE_CA"], "CANDIDATE_ORIGIN": origin}
-    for label in ("USER_A", "USER_B", "ORG"):
+    for label in (("USER_A", "USER_B", "ORG") if analytics else ("USER_A", "USER_B")):
         username = f"candidate-{label.lower().replace('_', '-')}-{secrets.token_hex(4)}"
         password = "Hm37!" + secrets.token_urlsafe(24)
         call("POST", f"{realm}/users", {"username": username, "email": f"{username}@candidate.invalid",
@@ -135,7 +155,7 @@ def accounts(env_file):
         env[f"QA_E2E_{label}_USERNAME"], env[f"QA_E2E_{label}_PASSWORD"] = username, password
     Path(env_file).write_text("".join(f"{key}={value}\n" for key, value in env.items()), encoding="utf-8")
     os.chmod(env_file, 0o600)
-    print("disposable candidate accounts: 2 users, 1 organization")
+    print("disposable candidate accounts: 2 users" + (", 1 organization" if analytics else ""))
 
 
 def token(env_file):
