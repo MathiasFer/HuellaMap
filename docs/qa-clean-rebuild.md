@@ -222,6 +222,10 @@ with QA and PROD inputs, no AWS access.
 | D | D1 Bootstrap runner | Runs section 7 in order, can be repeated, ends with a plan without changes | All above | - |
 | D | D2 Pilot removal | Delete increments 48 and 49 and the 18080 listener | A1 | - |
 
+A4 tools: `bootstrap/bootstrap.ps1` (state bucket), `scripts/bootstrap-secrets.py`, `scripts/bootstrap-github-environments.py`
+and `clean-platform/certificate.tf`. Roles stay as inputs, because AWS Academy only offers `LabRole`. The clean root does
+not accept it for Reports in PROD, which is still to be decided.
+
 A1 to A4 touch different directories and can run in parallel. Only `clean-platform` wiring is shared: one `.tf` file per
 task avoids conflicts. The photo bucket (item 3) is already covered; versioning is still undecided.
 

@@ -89,8 +89,11 @@ repository. They cannot be expressed as code in this repository.
 
 ### 2. GitHub Environments
 
-Create two environments with exactly these names (they match the workflow
-`environment:` keys):
+`scripts/bootstrap-github-environments.py --repository <owner/name>` lists the four environments, secrets and
+variables that the workflows need and reports what is missing. With `--apply --reviewer <login>` it creates the
+missing environments, already protected. It does not change existing ones or handle secret values.
+
+The two deployment environments are:
 
 | Environment | Required reviewers | Deployment branches/tags | Secrets |
 | --- | --- | --- | --- |
