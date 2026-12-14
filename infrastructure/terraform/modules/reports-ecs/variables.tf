@@ -112,9 +112,20 @@ variable "intermediary_routes" {
   description = "Existing QA public and API Gateway listeners for the intermediary workload."
   type = object({
     forward                   = bool
+    public_hostname           = optional(string, "qa.huellamap.dynv6.net")
     public_listener_arn       = string
     private_listener_arn      = string
     private_security_group_id = string
   })
   default = null
+}
+
+variable "clean_bootstrap" {
+  type    = bool
+  default = false
+}
+
+variable "project_name" {
+  type    = string
+  default = "huellamap"
 }

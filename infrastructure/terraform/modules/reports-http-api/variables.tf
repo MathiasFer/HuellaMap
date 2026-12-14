@@ -55,3 +55,9 @@ variable "projection_routes" {
     error_message = "Projection routes support only Search and Analytics."
   }
 }
+
+variable "legacy_origin" {
+  description = "Keep the legacy EC2 target and its security rules."
+  type        = bool
+  default     = true
+}
