@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -434,6 +435,9 @@ class GeneratedInputTest(unittest.TestCase):
             if not known:
                 # As in a new account: what AWS assigns is unknown while planning.
                 text = text.replace("  override_during = plan\n", "")
+            text = text.replace('  mock_resource "aws_security_group" {', (
+                '  mock_resource "aws_ecr_repository" {\n    defaults = { repository_url = "%s.dkr.ecr.us-east-1.amazonaws.com/one" }\n  }\n\n'
+                '  mock_resource "aws_security_group" {') % account)
             cases = [(stage, {}) for stage in clean_account.STAGES]
             cases += [("foundation", {"transfer_storage": True}), ("running", {"events": dict.fromkeys(clean_account.EVENTS, True)})]
             for number, (stage, extra) in enumerate(cases):
@@ -451,13 +455,48 @@ class GeneratedInputTest(unittest.TestCase):
                         text += (f'  override_data {{\n    target = module.storage_broker[0].data.aws_subnet.selected["{name}"]\n'
                                  f"    values = {json.dumps(subnet)}\n  }}\n")
                 text += "}\n"
-            with self.subTest(environment=environment, known=known), tempfile.TemporaryDirectory(dir=clean_account.STACK, prefix="generated-") as folder:
-                Path(folder, "account.tftest.hcl").write_text(text, encoding="utf-8")
-                result = subprocess.run(["terraform", f"-chdir={clean_account.STACK}", "test", "-no-color", "-verbose",
-                                         f"-test-directory={Path(folder).name}"], capture_output=True, text=True, encoding="utf-8")
-                self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-4000:])
-                self.assertIn(f"{len(cases)} passed", result.stdout)
-                self.assertEqual(set(re.findall(r"\b[0-9]{12}\b", result.stdout)), {account}, "another account appears in the plan")
+            with self.subTest(environment=environment, known=known):
+                output = self.run_test(clean_account.STACK, text, len(cases))
+                self.assertEqual(set(re.findall(r"\b[0-9]{12}\b", output)), {account}, "another account appears in the plan")
+                if known:
+                    self.check_container_order(text, len(cases))
+
+    def run_test(self, stack, text, cases):
+        with tempfile.TemporaryDirectory(dir=stack, prefix="generated-") as folder:
+            Path(folder, "account.tftest.hcl").write_text(text, encoding="utf-8")
+            result = subprocess.run(
+                ["terraform", f"-chdir={stack}", "test", "-no-color", "-verbose", f"-test-directory={Path(folder).name}"],
+                capture_output=True, text=True, encoding="utf-8",
+                env={"TF_DATA_DIR": str(clean_account.STACK / ".terraform"), **os.environ})
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-4000:])
+        self.assertIn(f"{cases} passed", result.stdout)
+        return result.stdout
+
+    def check_container_order(self, text, cases):
+        """AWS returns the containers of a task in another order, so the tasks that reuse them must not depend on it."""
+        conditions = {
+            "database_backup": (("foundation", "data", "identity", "services", "running"), """
+      [for item in jsondecode(aws_ecs_task_definition.database_backup["task"].container_definitions) : item.name] == ["fetch", "dump", "upload"] &&
+      sort([for item in jsondecode(aws_ecs_task_definition.database_backup["task"].container_definitions)[1].secrets : item.name]) == tolist(["PGPASSWORD", "PGUSER"])"""),
+            "realm": (("identity", "services", "running"), """
+      jsondecode(aws_ecs_task_definition.realm["live"].container_definitions)[0].name == "rds-ca" &&
+      contains([for item in jsondecode(aws_ecs_task_definition.realm["live"].container_definitions)[1].secrets : item.name], "KC_DB_PASSWORD")"""),
+        }
+        for stages, condition in conditions.values():
+            for stage in stages:
+                text = re.sub(rf'(\nrun "{stage}_\d+" {{\n)', lambda found: (
+                    f"{found[1]}  assert {{\n    condition = ({condition}\n    )\n"
+                    '    error_message = "The task reuses the wrong container."\n  }\n'), text)
+        with tempfile.TemporaryDirectory(dir=clean_account.STACK.parent, prefix="generated-") as folder:
+            stack = Path(folder, "..").resolve() / Path(folder).name
+            shutil.copytree(clean_account.STACK, stack, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".terraform", "tests", "generated-*"))
+            for name, resource in (("database.tf", '"aws_ecs_task_definition" "database_bootstrap"'),
+                                   ("identity.tf", '"aws_ecs_task_definition" "qa_identity"')):
+                before, task = (stack / name).read_text(encoding="utf-8").split(f"resource {resource}", 1)
+                changed = task.replace("jsonencode([", "jsonencode(reverse([", 1).replace("\n  ])\n", "\n  ]))\n", 1)
+                self.assertNotEqual(changed, task)
+                (stack / name).write_text(f"{before}resource {resource}{changed}", encoding="utf-8")
+            self.run_test(stack, text, cases)
 
 
 if __name__ == "__main__":
