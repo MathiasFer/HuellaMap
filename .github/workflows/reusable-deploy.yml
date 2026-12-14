@@ -11,20 +11,11 @@ on:
         description: Target environment (qa or prod)
         required: true
         type: string
-      expected_account_id:
-        description: AWS account id the environment credentials must resolve to
-        required: true
-        type: string
       manifest_artifact:
         description: Name of the release manifest artifact from this workflow run.
         type: string
         required: false
         default: release-manifest
-      public_url:
-        description: Public base URL of the environment entry point, injected as HUELLAMAP_PUBLIC_URL. Empty until the environment domain exists.
-        required: false
-        type: string
-        default: ""
       frontend_only:
         description: Restore only the web release and skip EC2 microservice and database activation paths
         type: boolean
@@ -42,6 +33,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py "${{ inputs.environment }}" >> "$GITHUB_ENV"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
         with:
@@ -53,7 +47,6 @@ jobs:
       - name: Verify AWS account
         shell: bash
         env:
-          EXPECTED_ACCOUNT_ID: ${{ inputs.expected_account_id }}
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
@@ -93,7 +86,6 @@ jobs:
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
           INSTANCE_IDS: ${{ steps.targets.outputs.instance_ids }}
-          PUBLIC_URL: ${{ inputs.public_url }}
           FRONTEND_ONLY: ${{ inputs.frontend_only }}
         run: |
           set -euo pipefail
@@ -279,10 +271,9 @@ jobs:
         if: inputs.validation_only
         env:
           TARGET_ENV: ${{ inputs.environment }}
-          PUBLIC_URL: ${{ inputs.public_url }}
           BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
         run: |
           set -euo pipefail
-          [[ "$TARGET_ENV" == qa && "$PUBLIC_URL" == https://qa.huellamap.dynv6.net ]]
+          [[ "$TARGET_ENV" == qa && -n "$PUBLIC_URL" ]]
           python3 scripts/verify-qa-runtime.py dist/release.json "$BINDINGS"
           curl --fail --silent --show-error --max-time 15 "$PUBLIC_URL/health" >/dev/null

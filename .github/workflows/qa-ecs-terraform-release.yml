@@ -100,6 +100,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           fetch-depth: 0
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.17.2
@@ -123,7 +125,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: "485209667102"
+          allowed-account-ids: ${{ env.EXPECTED_ACCOUNT_ID }}
       - name: Resolve the immutable release or rollback manifest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -136,7 +138,7 @@ jobs:
           set -euo pipefail
           source scripts/lib/account-guard.sh
           source scripts/lib/release.sh
-          verify_aws_account 485209667102 qa
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" qa
           [[ "$MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]]
           mkdir -m 700 "$RUNNER_TEMP/qa-release"
           manifest="$RUNNER_TEMP/qa-release/release.json"
@@ -209,13 +211,13 @@ jobs:
           printf '%s\n' "$PLAN_PUBLIC_KEY" | gpg --batch --import >/dev/null
           primary="$(gpg --batch --with-colons --list-keys | awk -F: '$1=="pub"{read_fpr=1;next} read_fpr && $1=="fpr"{print $10;read_fpr=0}')"
           [[ "$primary" == "$PLAN_FINGERPRINT" ]]
-          tf=(terraform -chdir=infrastructure/terraform/stacks/platform)
-          "${tf[@]}" init -input=false -backend-config=../../environments/qa/backend.hcl >/dev/null
+          tf=(terraform -chdir="$TF_STACK_DIR")
+          "${tf[@]}" init -input=false -backend-config="$TF_BACKEND_FILE" >/dev/null
           # Supply the reviewed digest map without rewriting tracked Terraform configuration.
-          jq -e '{qa_release_images: ((.services + (.projections // [])) |
+          jq -e --arg images "$TF_IMAGES_VARIABLE" '{($images): ((.services + (.projections // [])) |
             map({key: .name, value: .digest}) | from_entries)}' "$work/release.json" > "$work/release.tfvars.json"
           status=0
-          "${tf[@]}" plan -detailed-exitcode -lock=true -lock-timeout=120s -var-file=../../environments/qa/env.tfvars -var-file="$work/release.tfvars.json" -out="$work/candidate.tfplan" >/dev/null || status=$?
+          "${tf[@]}" plan -detailed-exitcode -lock=true -lock-timeout=120s -var-file="$TF_VARIABLES_FILE" -var-file="$work/release.tfvars.json" -out="$work/candidate.tfplan" >/dev/null || status=$?
           [[ "$status" == 0 || "$status" == 2 ]] || exit "$status"
           plan_flag=""
           if [[ "${{ inputs.operation }}" == "release" && "${{ inputs.reports_bootstrap }}" == "true" ]]; then
@@ -251,6 +253,8 @@ jobs:
     environment: qa-terraform-apply
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.17.2
@@ -269,7 +273,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.QA_TF_APPLY_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.QA_TF_APPLY_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: "485209667102"
+          allowed-account-ids: ${{ env.EXPECTED_ACCOUNT_ID }}
       - name: Verify and apply the exact plan, then check serving tasks
         env:
           PLAN_PRIVATE_KEY: ${{ secrets.QA_TERRAFORM_PLAN_PRIVATE_KEY }}
@@ -283,7 +287,7 @@ jobs:
           set -euo pipefail
           umask 077
           source scripts/lib/account-guard.sh
-          verify_aws_account 485209667102 qa
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" qa
           work="$RUNNER_TEMP/qa-release"
           export GNUPGHOME="$(mktemp -d)"
           trap 'rm -rf "$GNUPGHOME"; rm -f "$work/candidate.tfplan" "$work/apply.log"' EXIT
@@ -293,8 +297,8 @@ jobs:
           gpg --batch --output "$work/candidate.tfplan" --decrypt "$work/candidate.tfplan.gpg"
           printf '%s  %s\n' "$EXPECTED_PLAN" "$work/candidate.tfplan" | sha256sum -c -
           printf '%s  %s\n' "$MANIFEST_SHA" "$work/release.json" | sha256sum -c -
-          tf=(terraform -chdir=infrastructure/terraform/stacks/platform)
-          "${tf[@]}" init -input=false -backend-config=../../environments/qa/backend.hcl >/dev/null
+          tf=(terraform -chdir="$TF_STACK_DIR")
+          "${tf[@]}" init -input=false -backend-config="$TF_BACKEND_FILE" >/dev/null
           bootstrap_flag=""
           if [[ "$OPERATION" == "release" && "${{ inputs.reports_bootstrap }}" == "true" ]]; then
             bootstrap_flag="--bootstrap"
@@ -309,7 +313,7 @@ jobs:
             --cluster huellamap-qa-reports \
             --service reports \
             --region us-east-1 \
-            --expected-account 485209667102 \
+            --expected-account "$EXPECTED_ACCOUNT_ID" \
             $bootstrap_flag | tee -a "$GITHUB_STEP_SUMMARY"
           gate_status="${PIPESTATUS[0]}"
           set -e

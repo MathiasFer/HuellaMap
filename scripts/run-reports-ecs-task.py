@@ -247,7 +247,7 @@ def main():
     parser.add_argument("--cluster", required=True)
     parser.add_argument("--service", required=True)
     parser.add_argument("--region", default="us-east-1")
-    parser.add_argument("--expected-account", default="485209667102")
+    parser.add_argument("--expected-account", required=True)
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--bootstrap", action="store_true")
     args = parser.parse_args()

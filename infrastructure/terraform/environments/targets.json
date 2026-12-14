@@ -1,0 +1,4 @@
+{
+  "qa": {"account_id": "485209667102", "stack": "platform", "public_host": "qa.huellamap.dynv6.net"},
+  "prod": {"account_id": "911352156609", "stack": "platform", "public_host": ""}
+}

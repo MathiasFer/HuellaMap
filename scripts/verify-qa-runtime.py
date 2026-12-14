@@ -5,11 +5,15 @@ from pathlib import Path
 import subprocess
 import sys
 
+import deployment_target
+
 REPORTS_PATHS = json.loads((Path(__file__).resolve().parents[1] /
                             "infrastructure/terraform/modules/reports-ecs/serving-paths.json")
                            .read_text(encoding="utf-8"))
 
 
+TARGET = deployment_target.load("qa")
+REPORTS_API = "huellamap-qa-reports-pilot" if TARGET["stack"] == "platform" else "huellamap-qa-reports"
 LIVE = {
     "identity-service": ("huellamap-qa-identity-fargate", "huellamap-qa-identity", "identity",
                          {"huellamap-qa-identity-ecs"}),
@@ -37,7 +41,7 @@ def require_serving_rule(group, name):
     paths = set(REPORTS_PATHS) if path == "/api/reports" else {path, path + "/*"}
     expected = {"path-pattern": paths}
     if not private:
-        expected["host-header"] = {"qa.huellamap.dynv6.net"}
+        expected["host-header"] = {TARGET["public_host"]}
     matched = []
     for listener in listeners:
         if not private and listener["Protocol"] != "HTTPS":
@@ -52,7 +56,7 @@ def require_serving_rule(group, name):
         raise ValueError("Expected exactly one canonical serving route")
     if private:
         apis = aws("apigatewayv2", "get-apis")["Items"]
-        ids = [api["ApiId"] for api in apis if api["Name"] == "huellamap-qa-reports-pilot"]
+        ids = [api["ApiId"] for api in apis if api["Name"] == REPORTS_API]
         if len(ids) != 1:
             raise ValueError("Expected one QA Reports HTTP API")
         integrations = aws("apigatewayv2", "get-integrations", "--api-id", ids[0])["Items"]
@@ -113,7 +117,7 @@ def main():
         with open(sys.argv[1], encoding="utf-8") as source:
             manifest = json.load(source)
         bindings = json.loads(sys.argv[2])
-        if manifest["environment"] != "qa" or aws("sts", "get-caller-identity")["Account"] != "485209667102":
+        if manifest["environment"] != "qa" or aws("sts", "get-caller-identity")["Account"] != TARGET["account_id"]:
             raise ValueError("Runtime verification is restricted to the QA account")
         if {entry["name"] for entry in manifest["services"]} != set(bindings):
             raise ValueError("Every candidate service needs an approved ECS runtime binding")

@@ -226,6 +226,11 @@ A4 tools: `bootstrap/bootstrap.ps1` (state bucket), `scripts/bootstrap-secrets.p
 and `clean-platform/certificate.tf`. Roles stay as inputs, because AWS Academy only offers `LabRole`. The clean root does
 not accept it for Reports in PROD, which is still to be decided.
 
+B2: `infrastructure/terraform/environments/targets.json` sets the account, stack and public host of each environment.
+Moving QA to a new account means changing that file and adding `clean-platform.tfvars` and `clean-platform.backend.hcl`.
+Still tied to the previous design: publishing the web to EC2 (A3), the n8n scripts (A2, C2) and a PROD version of the
+Terraform release workflow.
+
 A1 to A4 touch different directories and can run in parallel. Only `clean-platform` wiring is shared: one `.tf` file per
 task avoids conflicts. The photo bucket (item 3) is already covered; versioning is still undecided.
 

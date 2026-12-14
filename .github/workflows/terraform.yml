@@ -8,6 +8,8 @@ on:
       - prod
     paths:
       - "infrastructure/terraform/**"
+      - "infrastructure/database-bootstrap/**"
+      - "automation/n8n/db/**"
       - "scripts/check-terraform-plan.py"
       - ".github/workflows/terraform.yml"
   workflow_dispatch:
@@ -63,6 +65,13 @@ jobs:
       - name: Test the existing Identity deployment definition with a mocked provider
         working-directory: infrastructure/terraform/stacks/platform
         run: terraform test -filter=tests/identity-reconciliation.tftest.hcl -var-file=../../environments/qa/env.tfvars
+
+      - name: Validate and test the clean stack with a mocked provider
+        working-directory: infrastructure/terraform/stacks/clean-platform
+        run: |
+          terraform init -backend=false
+          terraform validate
+          terraform test
 
   terraform:
     name: Terraform ${{ github.event.inputs.action }}
