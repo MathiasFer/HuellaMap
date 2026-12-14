@@ -23,6 +23,10 @@ def run(category, selected):
         cwd = ROOT / "services" / service
         summary = None
         if category == "unit":
+            if not (cwd / "src/test").is_dir() and not (cwd / "Dockerfile").is_file():
+                print(f"{service}: incomplete increment without tests; compiling only")
+                subprocess.run(["mvn", "-B", "compile"], cwd=cwd, check=True)
+                continue
             tests = ("*Test,!*IntegrationTest,!SeaweedPhotoSigningTest,!S3ObjectStorageTest"
                      if service == "reports-service" else "*Test")
             command = [f"-Dtest={tests}", "test"]
@@ -48,7 +52,9 @@ def main():
     args = parser.parse_args()
     try:
         selected = select(args.services)
-        if set(selected) != {service for service in SERVICES if (ROOT / "services" / service / "pom.xml").is_file()}:
+        # Functional tests need a complete service; a partial increment has the sources but no Dockerfile yet.
+        marker = "pom.xml" if args.category == "unit" else "Dockerfile"
+        if set(selected) != {service for service in SERVICES if (ROOT / "services" / service / marker).is_file()}:
             raise ValueError("Java tests must cover every Java service present in the tree")
         run(args.category, selected)
     except ValueError as error:

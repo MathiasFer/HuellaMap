@@ -1,10 +1,14 @@
 name: Deploy Production
 
+# Merging to prod never deploys. The owner dispatches this workflow on prod with the exact QA release ID,
+# and the protected prod environment must approve it. release/prod-* merges cannot be deployed.
 on:
-  push:
-    branches:
-      - prod
   workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact validated QA release ID to promote
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -61,13 +65,14 @@ jobs:
     # Intentionally runs WITHOUT an environment: this job holds no secrets and
     # only proves that Production is being deployed through an APPROVED, merged
     # qa -> prod pull request whose merge commit is exactly the commit this
-    # workflow runs on. Every downstream job needs its output, so neither the
-    # push trigger nor workflow_dispatch can bypass the approval.
+    # workflow runs on. Every downstream job needs its output, so
+    # workflow_dispatch cannot bypass the approval.
     name: Production promotion gate
     needs: detect-changes
     if: needs.detect-changes.outputs.has_services == 'true'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -75,6 +80,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Require a protected prod environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/promotion.sh
+          # GitHub silently creates a missing environment without protection, so check before using it.
+          gh api "repos/$GITHUB_REPOSITORY/environments/prod" | promotion_environment_check
 
       - name: Verify the approved qa to prod pull request
         id: gate
@@ -182,6 +196,7 @@ jobs:
         shell: bash
         env:
           EXPECTED_COMMIT: ${{ needs.promotion-gate.outputs.head_sha }}
+          EXPECTED_RELEASE: ${{ inputs.release_id }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -196,6 +211,10 @@ jobs:
           bash scripts/select-qa-release.sh "$EXPECTED_COMMIT" "$GITHUB_SHA" dist/qa-release.json
           RELEASE_SELECTED_FILE=dist/qa-release.json
           RELEASE_SELECTED_ID="$(jq -er .release_id "$RELEASE_SELECTED_FILE")"
+          if [[ "$RELEASE_SELECTED_ID" != "$EXPECTED_RELEASE" ]]; then
+            echo "::error::The approved revision is release $RELEASE_SELECTED_ID, not the requested $EXPECTED_RELEASE."
+            exit 1
+          fi
           qa_run_id="$(jq -er .quality_gates.workflow_run_id "$RELEASE_SELECTED_FILE")"
           {
             echo "### Verified QA quality gates"

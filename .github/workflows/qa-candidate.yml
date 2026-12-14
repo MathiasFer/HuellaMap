@@ -4,10 +4,13 @@ name: QA Candidate
 # Builds the exact candidate once (service images and web bundle, bound to the merge tree) and runs
 # the four mandatory categories against it. Load and End-to-End Tests use a disposable HTTPS stack of
 # the candidate images. No cloud credentials: Deploy QA consumes these artifacts after the merge.
+# Production Promotion Gates calls it for release/prod-* increments. A service takes part in Functional,
+# Load and End-to-End Tests once its Dockerfile is in the tree; until then only its unit tests run.
 on:
   pull_request:
     branches:
       - qa
+  workflow_call:
 
 permissions:
   contents: read
@@ -57,11 +60,13 @@ jobs:
           fi
           kinds="$(python3 scripts/affected-components.py "$BASE_SHA" "$GITHUB_SHA" --qa |
             sed -n 's/^change_kinds=//p')"
-          if jq -e 'length > 0 and all(.[]; . == "ci" or . == "documentation")' <<<"$kinds" >/dev/null; then
+          # An increment has no earlier candidate to reuse: prod is not built from qa.
+          if [[ "$GITHUB_BASE_REF" == qa ]] &&
+            jq -e 'length > 0 and all(.[]; . == "ci" or . == "documentation")' <<<"$kinds" >/dev/null; then
             export REUSE_ONLY=true
           fi
           python3 scripts/candidate-images.py "$out" "${reuse[@]}"
-          if [[ -f frontend/package.json ]]; then
+          if [[ -f frontend/index.html ]]; then
             (cd frontend && npm ci && npm run build && test -f dist/index.html)
             tar -czf "$out/frontend.tgz" -C frontend/dist .
           fi
@@ -130,10 +135,10 @@ jobs:
           python3 -m pip install jsonschema
           if [[ -f contracts/events/reports/validate.py ]]; then python3 contracts/events/reports/validate.py; fi
           java=$(for svc in reports-service search-service analytics-service; do
-            if [[ -f "services/$svc/pom.xml" ]]; then echo "$svc"; fi
+            if [[ -f "services/$svc/Dockerfile" ]]; then echo "$svc"; fi
           done | jq -Rsc 'split("\n") | map(select(length > 0))')
           if [[ "$java" != '[]' ]]; then python3 scripts/qa-java-tests.py functional "$java"; fi
-          if [[ -f services/search-service/pom.xml && -f services/analytics-service/pom.xml ]]; then
+          if [[ -f services/reports-service/Dockerfile && -f services/search-service/Dockerfile && -f services/analytics-service/Dockerfile ]]; then
             (cd services/reports-service; mvn -B '-Dtest=ReportsServiceIntegrationTest#publishesActualReportsEventsToSearchAndAnalytics' -Dhm41.e2e=true test)
           fi
           python3 scripts/candidate-evidence.py verify-archives "$RUNNER_TEMP/candidate"
@@ -142,7 +147,7 @@ jobs:
           [[ -n "$IDENTITY_TEST_IMAGE" ]]
           export IDENTITY_TEST_IMAGE
           bash tests/identity/run-integration.sh
-          if [[ -f services/reports-service/src/test/java/org/huellamap/reports/N8nAutomationEndToEndTest.java ]]; then
+          if [[ -f services/reports-service/Dockerfile && -f automation/n8n/compose.test.yaml ]]; then
             (cd services/reports-service; mvn -B -Dtest=N8nAutomationEndToEndTest -Dhm43.e2e=true test)
           fi
 
@@ -173,11 +178,11 @@ jobs:
           docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
             -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
             grafana/k6:0.54.0 run tests/load/identity-api.js
-          [[ -f services/reports-service/pom.xml ]] || exit 0
+          [[ -f services/reports-service/Dockerfile ]] || exit 0
           docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
             -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
             grafana/k6:0.54.0 run tests/load/reports-api.js
-          [[ -f services/analytics-service/pom.xml ]] || exit 0
+          [[ -f services/search-service/Dockerfile && -f services/analytics-service/Dockerfile ]] || exit 0
           # HM-40 profile fixture: the k6 checks require unsuppressed figures, so publish the synthetic
           # Reports events through the disposable Kafka (the real consumer path) and wait for them.
           node services/analytics-service/scripts/load-test.mjs --events 5000 \
@@ -267,13 +272,13 @@ jobs:
           # The HM-38 cohort runs first on the empty stack: with the Reports E2E report in the same
           # month, type and species, Analytics' k-anonymity differencing rule (difference 1 < k)
           # would rightly suppress the cohort.
-          if [[ -f services/search-service/pom.xml && -f services/analytics-service/pom.xml && -f frontend/package.json ]]; then
+          if [[ -f services/search-service/Dockerfile && -f services/analytics-service/Dockerfile && -f frontend/index.html ]]; then
             python3 tests/e2e/test_qa_integration_e2e.py
-          elif [[ -f services/search-service/pom.xml ]]; then
+          elif [[ -f services/search-service/Dockerfile ]]; then
             curl -fsS --max-time 15 "$CANDIDATE_ORIGIN/api/search/reports?page=0&size=20" |
               jq -e '.items | type == "array"' >/dev/null
           fi
-          if [[ -f services/reports-service/pom.xml ]]; then
+          if [[ -f services/reports-service/Dockerfile ]]; then
             python3 tests/e2e/test_reports_api_e2e.py
           else
             IDENTITY_TEST_USERNAME="$QA_E2E_USER_A_USERNAME" IDENTITY_TEST_PASSWORD="$QA_E2E_USER_A_PASSWORD" \

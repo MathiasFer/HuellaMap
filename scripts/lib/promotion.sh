@@ -44,6 +44,29 @@ else:
 '
 }
 
+# --- Protected environment ----------------------------------------------------
+#
+# promotion_environment_check
+#
+# Reads the GitHub environment document from stdin. Fails unless deployments need a reviewer
+# other than the person who started them and only selected branches may use the environment.
+promotion_environment_check() {
+  python3 -c '
+import json, sys
+
+try:
+    environment = json.load(sys.stdin)
+    reviews = [rule for rule in environment["protection_rules"] if rule["type"] == "required_reviewers"]
+    protected = (environment["name"] == "prod" and environment["deployment_branch_policy"] is not None
+                 and any(rule["reviewers"] and rule["prevent_self_review"] is True for rule in reviews))
+except (ValueError, KeyError, TypeError):
+    protected = False
+if not protected:
+    sys.exit("::error::Environment prod must exist with a required reviewer, self-review prevention and "
+             "restricted deployment branches; promotion fails closed.")
+'
+}
+
 # --- Promotion gate -----------------------------------------------------------
 #
 # promotion_gate_check <base_ref> <head_ref> <merged> <verdict> <merge_commit_sha> <target_sha>
