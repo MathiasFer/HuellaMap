@@ -6,8 +6,8 @@
     Runs every Terraform operation with the environment specific backend
     configuration, variable file and initialization data directory.
 
-    - The stack code under stacks\platform is identical for QA and PROD.
-    - Only environments\<environment>\backend.hcl and env.tfvars differ.
+    - environments\targets.json selects the stack of each environment.
+    - Only the backend and variable files of environments\<environment> differ.
     - The AWS account is validated before init, plan, apply, output or destroy.
     - Credentials are never printed and never stored by this script.
     - The bootstrap directory is never touched by the formatting action.
@@ -58,12 +58,17 @@ $ErrorActionPreference = "Continue"
 # Assert-LastExit would then always read 0 and miss Terraform failures.
 
 $TerraformRoot = $PSScriptRoot
-$StackDir = Join-Path $TerraformRoot "stacks\platform"
+$Stack = (Get-Content -LiteralPath (Join-Path $TerraformRoot "environments\targets.json") -Raw | ConvertFrom-Json).$Environment.stack
+if ($Stack -notin @("platform", "clean-platform")) { throw "Unknown stack for $Environment in targets.json." }
+$FilePrefix = if ($Stack -eq "platform") { "" } else { "$Stack." }
+$VarFileName = if ($Stack -eq "platform") { "env.tfvars" } else { "$Stack.tfvars" }
+$BackendFileName = "${FilePrefix}backend.hcl"
+$StackDir = Join-Path $TerraformRoot "stacks\$Stack"
 $EnvironmentDir = Join-Path $TerraformRoot ("environments\" + $Environment)
 
 $RelativeEnvironment = "../../environments/$Environment"
-$VarFile = "$RelativeEnvironment/env.tfvars"
-$BackendFile = "$RelativeEnvironment/backend.hcl"
+$VarFile = "$RelativeEnvironment/$VarFileName"
+$BackendFile = "$RelativeEnvironment/$BackendFileName"
 $PlanFile = "$RelativeEnvironment/$Environment.tfplan"
 
 # Session environment variables changed by this script. They are captured
@@ -229,8 +234,8 @@ try {
     $env:TF_DATA_DIR = Join-Path $EnvironmentDir ".terraform"
 
     if ($requiresBackend) {
-        $backendFilePath = Join-Path $EnvironmentDir "backend.hcl"
-        $varFilePath = Join-Path $EnvironmentDir "env.tfvars"
+        $backendFilePath = Join-Path $EnvironmentDir $BackendFileName
+        $varFilePath = Join-Path $EnvironmentDir $VarFileName
 
         Assert-EnvironmentFiles -BackendFilePath $backendFilePath -VarFilePath $varFilePath
 

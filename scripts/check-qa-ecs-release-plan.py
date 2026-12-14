@@ -5,11 +5,14 @@ from pathlib import Path
 import re
 import sys
 
+import deployment_target
+
 REPORTS_PATHS = json.loads((Path(__file__).resolve().parents[1] /
                             "infrastructure/terraform/modules/reports-ecs/serving-paths.json")
                            .read_text(encoding="utf-8"))
 
-ACCOUNT = "485209667102"
+TARGET = deployment_target.load("qa")
+ACCOUNT = TARGET["account_id"]
 REGISTRY = f"{ACCOUNT}.dkr.ecr.us-east-1.amazonaws.com"
 BINDINGS = {
     "identity-service": (
@@ -67,7 +70,7 @@ def approved_environment(service, old, new):
     current = {item["name"] for item in old.get("environment") or []}
     rendered = {item["name"]: item.get("value") for item in new.get("environment") or []}
     additions = [{"name": name, "value": value} for name, value in APPROVED_ENVIRONMENT.get(service, {}).items()
-                 if name not in current and rendered.get(name) == value]
+                 if TARGET["stack"] == "platform" and name not in current and rendered.get(name) == value]
     if additions:
         old["environment"] = sorted((old.get("environment") or []) + additions, key=lambda item: item["name"])
 
@@ -137,13 +140,40 @@ def validate(plan, manifest):
                 f"Expected references to the new revision for {service}")
         check_fields(service_change, {"task_definition"}, ecs)
         allowed.update({task, ecs})
-    allowed.update(kafka_tls_changes(managed, projection_images(manifest)))
-    allowed.update(geocoding_route_changes(managed))
+    if TARGET["stack"] == "clean-platform":
+        allowed.update(projection_rollouts(managed, projection_images(manifest)))
+    else:
+        allowed.update(kafka_tls_changes(managed, projection_images(manifest)))
+        allowed.update(geocoding_route_changes(managed))
     for address, change in managed.items():
         require(change["actions"] == ["no-op"] or address in allowed,
                 f"Unexpected planned resource action: {address}")
     check_deposed(deposed, managed, allowed)
     return sorted(allowed)
+
+
+def projection_rollouts(managed, approved):
+    """Clean stack: a projection changes only to the image tested for this release."""
+    allowed = set()
+    for service in ("search", "analytics"):
+        module = f'module.projection_ecs["{service}"].'
+        task, ecs = module + "aws_ecs_task_definition.this", module + "aws_ecs_service.this"
+        if task not in managed or managed[task]["actions"] == ["no-op"]:
+            continue
+        change, service_change = managed[task], managed[ecs]
+        require(change["actions"] == ["create", "delete"] and service_change["actions"] == ["update"],
+                f"Expected only a new task revision for {service}")
+        check_fields(change, TASK_METADATA | {"container_definitions"}, task)
+        check_fields(service_change, {"task_definition"}, ecs)
+        before = json.loads(change["before"]["container_definitions"])
+        after = json.loads(change["after"]["container_definitions"])
+        application = [entry for entry in before if entry["name"] == service]
+        require(len(application) == 1 and service in approved, f"{service} is not in this release")
+        application[0]["image"] = approved[service]
+        require(container_settings(before) == container_settings(after),
+                f"Unexpected container configuration change for {service}")
+        allowed.update({task, ecs})
+    return allowed
 
 
 GEOCODING_PATH, = set(REPORTS_PATHS) - {"/api/reports", "/api/reports/*"}

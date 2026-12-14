@@ -56,11 +56,9 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'lib\aws-credentials.ps1')
 
-$accountMap = @{
-    qa   = '485209667102'
-    prod = '911352156609'
-}
-$expectedAccount = $accountMap[$Environment]
+$targets = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../infrastructure/terraform/environments/targets.json') -Raw | ConvertFrom-Json
+$expectedAccount = $targets.$Environment.account_id
+if ($expectedAccount -notmatch '^[0-9]{12}$') { throw "Invalid account for $Environment in targets.json." }
 if (-not $AwsProfile) { $AwsProfile = "huellamap-$Environment" }
 if (-not $GitHubEnvironment) { $GitHubEnvironment = $Environment }
 

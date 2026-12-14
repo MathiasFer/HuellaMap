@@ -117,6 +117,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
         with:
@@ -130,7 +133,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
-          verify_aws_account "485209667102" "qa"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "qa"
 
       - name: Guard branch and log in to ECR
         shell: bash
@@ -230,7 +233,7 @@ jobs:
           sha256="$(sha256sum dist/frontend.tgz | awk '{print $1}')"
           frontend_verify_checksum dist/frontend.tgz "$sha256" > /dev/null
 
-          bucket="huellamap-frontend-qa-485209667102"
+          bucket="$FRONTEND_BUCKET"
           key="releases/${GITHUB_SHA}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/frontend.tgz"
           aws s3api put-object --bucket "$bucket" --key "$key" --body dist/frontend.tgz --if-none-match "*" >/dev/null
 
@@ -422,8 +425,6 @@ jobs:
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       environment: qa
-      expected_account_id: "485209667102"
-      public_url: "https://qa.huellamap.dynv6.net"
       manifest_artifact: release-manifest-${{ github.run_attempt }}
       validation_only: ${{ needs.build.outputs.validation_only == 'true' }}
     secrets: inherit
@@ -487,10 +488,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+
       - name: Load test the public read-only Reports API
         shell: bash
         env:
-          QA_BASE_URL: https://qa.huellamap.dynv6.net
+          QA_BASE_URL: ${{ env.PUBLIC_URL }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/qa-load"
@@ -518,6 +522,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+
       - name: Configure AWS credentials for read-only origin discovery
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
         with:
@@ -529,12 +536,12 @@ jobs:
       - name: Verify QA account and origin TLS before using test credentials
         shell: bash
         env:
-          QA_HOST: qa.huellamap.dynv6.net
-          QA_ISSUER: https://qa.huellamap.dynv6.net/auth/realms/huellamap
+          QA_HOST: ${{ env.PUBLIC_HOST }}
+          QA_ISSUER: ${{ env.PUBLIC_URL }}/auth/realms/huellamap
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
-          verify_aws_account "485209667102" "qa"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "qa"
 
           load_balancer_arn="$(aws elbv2 describe-load-balancers \
             --names huellamap-qa-alb \
@@ -574,8 +581,8 @@ jobs:
       - name: Run authenticated PKCE, ownership, CRUD, and private image E2E
         shell: bash
         env:
-          E2E_API_BASE_URL: https://qa.huellamap.dynv6.net
-          IDENTITY_ISSUER: https://qa.huellamap.dynv6.net/auth/realms/huellamap
+          E2E_API_BASE_URL: ${{ env.PUBLIC_URL }}
+          IDENTITY_ISSUER: ${{ env.PUBLIC_URL }}/auth/realms/huellamap
           IDENTITY_CLIENT_ID: huellamap-web
           IDENTITY_REDIRECT_URI: http://localhost:5173/oidc/callback
           IDENTITY_FORWARD_HEADERS: "false"
@@ -592,7 +599,7 @@ jobs:
           python="$RUNNER_TEMP/browser-tests/bin/python"
           "$python" -m pip install playwright==1.57.0
           "$python" -m playwright install --with-deps chromium
-          "$python" tests/e2e/test_qa_browser_smoke.py https://qa.huellamap.dynv6.net
+          "$python" tests/e2e/test_qa_browser_smoke.py "$PUBLIC_URL"
 
       # HM-38 live Search, Analytics, propagation and dashboard checks. Opt-in until QA routes
       # Search and Analytics and the QA realm offers analytics-service-audience; release evidence
@@ -601,8 +608,8 @@ jobs:
         if: vars.QA_LIVE_INTEGRATION_E2E == 'true'
         shell: bash
         env:
-          E2E_API_BASE_URL: https://qa.huellamap.dynv6.net
-          IDENTITY_ISSUER: https://qa.huellamap.dynv6.net/auth/realms/huellamap
+          E2E_API_BASE_URL: ${{ env.PUBLIC_URL }}
+          IDENTITY_ISSUER: ${{ env.PUBLIC_URL }}/auth/realms/huellamap
           IDENTITY_CLIENT_ID: huellamap-web
           IDENTITY_REDIRECT_URI: http://localhost:5173/oidc/callback
           IDENTITY_FORWARD_HEADERS: "false"
@@ -629,6 +636,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
         with:
@@ -647,7 +657,7 @@ jobs:
           set -euo pipefail
           source scripts/lib/account-guard.sh
           source scripts/lib/release.sh
-          verify_aws_account "485209667102" "qa"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "qa"
           base="/huellamap/qa/app/releases"
           current="$(aws ssm get-parameter --name "$base/active" --query Parameter.Value --output text)"
           release_recovery_guard "$BASELINE" "$CANDIDATE" "$current"
@@ -735,6 +745,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
         with:
@@ -748,7 +761,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
-          verify_aws_account "485209667102" "qa"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "qa"
 
       - name: Download release manifest artifact
         uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
