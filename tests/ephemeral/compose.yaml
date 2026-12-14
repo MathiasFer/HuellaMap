@@ -160,4 +160,4 @@ services:
       - ${CANDIDATE_WORK:-./unset}/tls:/etc/nginx/tls:ro
       - ${CANDIDATE_WORK:-./unset}/web:/usr/share/nginx/html:ro
     ports: ["127.0.0.1:${CANDIDATE_HTTPS_PORT:-19443}:443"]
-    depends_on: [identity-service, reports-service, search-service, analytics-service]
+    depends_on: [identity-service]

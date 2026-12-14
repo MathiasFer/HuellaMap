@@ -84,6 +84,20 @@ def deliverable(paths):
     return result
 
 
+def change_kinds(paths):
+    kinds = set()
+    for path in paths:
+        if path.startswith("docs/") or path.lower().endswith(".md"):
+            kinds.add("documentation")
+        elif path.startswith(("infrastructure/", "compose.yaml")):
+            kinds.add("infrastructure")
+        elif deliverable([path]) or path.startswith(("contracts/", "apps/")):
+            kinds.add("application")
+        else:
+            kinds.add("ci")
+    return kinds
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
@@ -98,6 +112,7 @@ def main():
     print("components=" + json.dumps(sorted(selected), separators=(",", ":")))
     print("services=" + json.dumps(services, separators=(",", ":")))
     if args.qa:
+        print("change_kinds=" + json.dumps(sorted(change_kinds(paths)), separators=(",", ":")))
         artifacts = deliverable(paths)
         print("build_components=" + json.dumps(sorted(artifacts), separators=(",", ":")))
         print("build_services=" + json.dumps(sorted(artifacts & SERVICES), separators=(",", ":")))

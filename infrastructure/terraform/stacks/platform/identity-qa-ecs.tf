@@ -19,7 +19,9 @@ variable "identity_qa_ecs" {
 }
 
 locals {
-  qa_identity        = var.identity_qa_ecs == null ? {} : { live = var.identity_qa_ecs }
+  qa_identity = var.identity_qa_ecs == null ? {} : { live = merge(var.identity_qa_ecs, {
+    digest = lookup(var.environment == "qa" ? var.qa_release_images : {}, "identity-service", var.identity_qa_ecs.digest)
+  }) }
   qa_identity_origin = "qa.huellamap.dynv6.net"
 }
 

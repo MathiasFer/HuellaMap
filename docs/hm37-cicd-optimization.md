@@ -1,0 +1,32 @@
+# QA delivery optimization
+
+Deploy QA runs on manual dispatch. A promotion into QA therefore validates the pull request candidate without starting a live deployment. Stage the reviewed merge commit with the existing stage-only input when images must be published. Use its immutable manifest and SHA-256 with the protected Terraform workflow. After an approved apply, dispatch Deploy QA on the same ref to validate and seal that candidate. A validation-only dispatch checks unchanged serving tasks and health and skips SSM deployment and automatic rollback. Unit, Functional, Load and E2E still require new successful evidence for the exact tree and run attempt.
+
+## Approve the reusable image archive
+
+Set the repository variables QA_APPROVED_CANDIDATE_RUN, QA_APPROVED_CANDIDATE_ATTEMPT and QA_APPROVED_CANDIDATE_SHA256 from the candidate associated with a reviewed, validated QA release. The SHA-256 is over candidate.json. The run must be a successful QA Candidate run, and its archives must match their recorded hashes. CI and documentation-only candidates require matching provenance for every deployed image. Introduce missing provenance as a deliberate approved application candidate. Renew the reference before the artifact expires. A changed base image or build argument invalidates reuse.
+
+## Transition Terraform digest inputs
+
+The protected workflow reads image digests from the approved manifest and supplies them to the saved Terraform plan. Existing checked-in defaults are a compatibility fallback during transition. Start from a complete manifest whose digests match the deployed services, include unchanged projection entries, and confirm a locked no-op plan. Before relying on manifest inputs for subsequent QA revisions, update each other canonical QA Terraform entry point to supply the active manifest map and enable qa_require_release_images. This guard rejects a plan with missing or incomplete digests. Keep the transition opt-in until those entry points are ready, since plans using old defaults could propose a rollback. An expired, missing or changed saved plan requires a new plan and owner approval.
+
+## Incremental release candidates
+
+A candidate must include Identity. It includes other service images and the web archive when present. Identity-only candidates run configuration, isolated OIDC functional tests, discovery and JWKS load, and authenticated OIDC E2E. More complete candidates add the relevant checks present in the tree. The current full-topology live seal and PROD promotion contract remain in place. Align their incremental scope rules with the branch and promotion owner before promoting any partial release. ECS rollback and controlled Flyway migrations remain separate work.
+
+## Local acceptance evidence
+
+Identity-only used the same local image configuration digest sha256:96dce2a215c443eafddf62dc1b834df93ca9dffb2c10331428c6950efcfbd2fc. Unit passed 7/7 realm tests. Functional passed registration, restart persistence, refresh rotation and reuse rejection, logout, access-token expiration, SSO maximum and idle expiration. The initial expiration check failed. Measuring elapsed time with a monotonic clock fixed the test, and the complete Functional rerun passed. E2E passed existing-user login, PKCE S256, state and nonce, and JWT signature, issuer, audience and subject.
+
+Local k6 ran 10 virtual users for 30 seconds against HTTPS discovery and JWKS. All 26,080 requests and checks passed with zero HTTP failures, p95 24.43 ms and 835.64 requests per second. This is local evidence for Identity only.
+
+Delivery tests passed 23 cases across the two suites. The simulated CI-only change reused all four approved archives with zero builds. Reports code and webhook changes rebuilt Reports alone. A shared event contract change rebuilt Reports, Search and Analytics. Missing or corrupt provenance, stale evidence and mismatched digests were rejected. Terraform formatting and offline validation passed. In an empty local Terraform fixture, the approved Identity manifest produced exit 0. Missing, malformed and out-of-scope inputs produced exit 1. A workflow simulation verified that exit 0 omits apply and its approval, exit 2 enters the protected path, and an error fails closed. The download references the exact plan artifact ID. Retry recovery has not been exercised in GitHub Actions.
+
+## Empty-account bootstrap and continuation
+
+1. Keep branch and promotion edits with Claude. The existing branch policy requires a feature/HM-number branch for PRs to dev. Agree on the publication branch or an independently reviewed policy change. Preserve manual approval and require all four gates from the exact attempt with a matching tree, declared scope, immutable digests, configuration fingerprints and serving evidence. The current live seal accepts only the full topology. Add partial live acceptance with Claude before promoting a partial release. A partial release cannot supply evidence for a broader scope.
+2. For a replacement QA account, start with an empty locked backend and fresh account-specific configuration. Parameterize the account, region, backend, ECR, SSM and ECS mappings in the workflow guards and plan/runtime validators before using them. Review the minimum ECS, RDS, network and ingress resources for the declared scope. Leave historical state, recovery hosts, pilots and migration infrastructure out of the new design.
+3. Provision the target repositories. Import the reviewed immutable artifacts and verify their target manifest and platform configuration digests. Supply private tfvars JSON with qa_require_release_images enabled and qa_release_images containing all and only the in-scope services. Set any required compatibility digest fields to the same approved values. Review the initial creation plan separately from the ECS revision-only validator. This bootstrap has only been tested locally at the input-validation boundary. Obtain new QA evidence for the new runtime and configuration.
+4. Before enabling the manifest-required guard in an existing environment, update every canonical QA plan entry point to supply the active manifest map. Seed the approved candidate archive variables and verify an approved no-op plan. Keep Deploy QA on explicit dispatch. Confirm artifact retry and the four gates in a future authorized run, and keep rollback ECS, Flyway and PROD infrastructure separate.
+
+The protected QA release remains qa-a3c8457152b5-49211302461-1. No AWS operation or GitHub run was performed for this validation.

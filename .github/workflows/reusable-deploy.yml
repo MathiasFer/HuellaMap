@@ -3,6 +3,10 @@ name: Reusable Deploy
 on:
   workflow_call:
     inputs:
+      validation_only:
+        description: Verify unchanged QA serving tasks and health without deployment
+        type: boolean
+        default: false
       environment:
         description: Target environment (qa or prod)
         required: true
@@ -59,6 +63,7 @@ jobs:
           path: dist
 
       - name: Discover healthy ASG instances
+        if: ${{ !inputs.validation_only }}
         id: targets
         shell: bash
         env:
@@ -79,6 +84,7 @@ jobs:
           echo "instance_ids=$ids_json" >> "$GITHUB_OUTPUT"
 
       - name: Deploy release to instances over SSM
+        if: ${{ !inputs.validation_only }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -143,6 +149,7 @@ jobs:
           done
 
       - name: Verify deployment on instances over SSM
+        if: ${{ !inputs.validation_only }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -198,6 +205,7 @@ jobs:
           done
 
       - name: Verify ALB target health
+        if: ${{ !inputs.validation_only }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -236,6 +244,7 @@ jobs:
           done
 
       - name: Deployment summary
+        if: ${{ !inputs.validation_only }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -250,3 +259,16 @@ jobs:
             echo "- Containers verified on every instance."
             echo "- ALB target health verified."
           } >> "$GITHUB_STEP_SUMMARY"
+
+
+      - name: Verify the unchanged QA deployment without mutating it
+        if: inputs.validation_only
+        env:
+          TARGET_ENV: ${{ inputs.environment }}
+          PUBLIC_URL: ${{ inputs.public_url }}
+          BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_ENV" == qa && "$PUBLIC_URL" == https://qa.huellamap.dynv6.net ]]
+          python3 scripts/verify-qa-runtime.py dist/release.json "$BINDINGS"
+          curl --fail --silent --show-error --max-time 15 "$PUBLIC_URL/health" >/dev/null
