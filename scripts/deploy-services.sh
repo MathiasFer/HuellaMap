@@ -11,7 +11,8 @@ usage() {
 Usage: deploy-services.sh --environment <qa|prod>
                           (--manifest-file <path> | --manifest-b64 <base64> | --from-active)
                           [--project-dir <path>] [--wait-timeout <seconds>]
-                          [--public-url <url>] [--render-only [--registry <host>]]
+                          [--public-url <url>] [--frontend-only]
+                          [--render-only [--registry <host>]]
 USAGE
 }
 
@@ -24,6 +25,7 @@ public_url=""
 registry_arg=""
 from_active=false
 render_only=false
+frontend_only=false
 secrets_present=false
 
 while [[ $# -gt 0 ]]; do
@@ -58,6 +60,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --from-active)
       from_active=true
+      shift
+      ;;
+    --frontend-only)
+      frontend_only=true
       shift
       ;;
     --render-only)
@@ -113,6 +119,10 @@ if ((manifest_sources > 1)); then
 fi
 if [[ "$from_active" == true && "$render_only" == true ]]; then
   echo "::error::--from-active cannot be combined with --render-only." >&2
+  exit 2
+fi
+if [[ "$frontend_only" == true && "$render_only" == true ]]; then
+  echo "::error::--frontend-only cannot be combined with --render-only." >&2
   exit 2
 fi
 if ! [[ "$wait_timeout" =~ ^[0-9]+$ ]] || [[ "$wait_timeout" -lt 1 ]]; then
@@ -356,7 +366,7 @@ if [[ "$from_active" == true ]]; then
     echo "::error::Timed out waiting for the deploy lock in $project_dir." >&2
     exit 1
   fi
-  if ! resolve_registry; then
+  if [[ "$frontend_only" != true ]] && ! resolve_registry; then
     echo "::error::Could not resolve the ECR registry from the validated deployment configuration." >&2
     exit 1
   fi
@@ -378,11 +388,15 @@ else
 fi
 
 manifest_validate "$manifest_file" "$environment" >/dev/null
-if [[ "$from_active" != true ]] && ! resolve_registry; then
+if [[ "$frontend_only" != true && "$from_active" != true ]] && ! resolve_registry; then
   echo "::error::Could not resolve the ECR registry from the validated deployment configuration." >&2
   exit 1
 fi
-resolve_service_arrays
+if [[ "$frontend_only" == true ]]; then
+  services=()
+else
+  resolve_service_arrays
+fi
 
 # --- Durable RDS activation (service-specific, fail closed) -------------------
 # Every release and replacement-host boot consults the durable activation
@@ -409,47 +423,51 @@ for service in "${services[@]}"; do
 done
 
 # --- Docker and Compose availability -----------------------------------------
-if ! command -v curl >/dev/null 2>&1; then
-  dnf install -y curl >/dev/null
-fi
+if ((${#services[@]} > 0)); then
+  if ! command -v curl >/dev/null 2>&1; then
+    dnf install -y curl >/dev/null
+  fi
 
-if ! systemctl is-active --quiet docker; then
-  systemctl start docker
-fi
-systemctl is-active --quiet docker
+  if ! systemctl is-active --quiet docker; then
+    systemctl start docker
+  fi
+  systemctl is-active --quiet docker
 
-if ! docker compose version >/dev/null 2>&1; then
-  echo "Docker Compose plugin missing; installing pinned release v2.29.7..."
-  mkdir -p /usr/local/lib/docker/cli-plugins
-  curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
-    https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64
-  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-  docker compose version >/dev/null
+  if ! docker compose version >/dev/null 2>&1; then
+    echo "Docker Compose plugin missing; installing pinned release v2.29.7..."
+    mkdir -p /usr/local/lib/docker/cli-plugins
+    curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
+      https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64
+    chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+    docker compose version >/dev/null
+  fi
 fi
 
 # --- Service secrets (optional, never printed) --------------------------------
-secrets_file="$project_dir/.app-secrets.env"
-: >"$secrets_file"
-chmod 600 "$secrets_file"
-for service in "${services[@]}"; do
-  secret_path="/huellamap/${environment}/app/secrets/${service}"
-  if secret_value="$(aws ssm get-parameter --name "$secret_path" --with-decryption \
-    --query Parameter.Value --output text 2>/dev/null)"; then
-    while IFS= read -r line; do
-      [[ -z "$line" ]] && continue
-      if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-        echo "::error::Secret parameter $secret_path contains a malformed line; refusing to deploy." >&2
-        rm -f "$secrets_file"
-        exit 1
-      fi
-      printf '%s\n' "$line" >>"$secrets_file"
-    done <<<"$secret_value"
-    secrets_present=true
-    echo "Loaded secrets for $service from $secret_path (values not logged)."
+if ((${#services[@]} > 0)); then
+  secrets_file="$project_dir/.app-secrets.env"
+  : >"$secrets_file"
+  chmod 600 "$secrets_file"
+  for service in "${services[@]}"; do
+    secret_path="/huellamap/${environment}/app/secrets/${service}"
+    if secret_value="$(aws ssm get-parameter --name "$secret_path" --with-decryption \
+      --query Parameter.Value --output text 2>/dev/null)"; then
+      while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+          echo "::error::Secret parameter $secret_path contains a malformed line; refusing to deploy." >&2
+          rm -f "$secrets_file"
+          exit 1
+        fi
+        printf '%s\n' "$line" >>"$secrets_file"
+      done <<<"$secret_value"
+      secrets_present=true
+      echo "Loaded secrets for $service from $secret_path (values not logged)."
+    fi
+  done
+  if [[ "$secrets_present" != true ]]; then
+    rm -f "$secrets_file"
   fi
-done
-if [[ "$secrets_present" != true ]]; then
-  rm -f "$secrets_file"
 fi
 
 # --- Frontend artifact sync (optional, checksum-verified, atomic swap) --------

@@ -199,9 +199,10 @@ def verify(manifest, attested, commit, run_id, now, target=None):
         raise ValueError("Candidate evidence is stale or dated in the future")
 
 
-def verify_jobs(pages, attempt, category=None):
+def verify_jobs(pages, attempt, category=None, prefix=""):
     jobs = [job for page in pages for job in page["jobs"]]
-    names = {CATEGORY_JOBS[category]} if category else ACTIONS_JOBS
+    # prefix: the caller job name GitHub puts before the jobs of a reusable workflow.
+    names = {prefix + CATEGORY_JOBS[category]} if category else ACTIONS_JOBS
     for name in names:
         matches = [job for job in jobs if job["name"] == name]
         if len(matches) != 1 or any(
@@ -212,10 +213,10 @@ def verify_jobs(pages, attempt, category=None):
 
 
 def main():
-    if len(sys.argv) == 5 and sys.argv[1] == "verify-category":
+    if len(sys.argv) in (5, 6) and sys.argv[1] == "verify-category":
         try:
             verify_jobs(json.loads(Path(sys.argv[4]).read_text(encoding="utf-8")),
-                        sys.argv[3], sys.argv[2])
+                        sys.argv[3], sys.argv[2], *sys.argv[5:])
         except (OSError, ValueError, TypeError, KeyError) as error:
             raise SystemExit(f"Quality gate rejected: {error}") from error
         return

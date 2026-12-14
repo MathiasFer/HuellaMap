@@ -78,6 +78,31 @@ def container_settings(entries):
              if key not in provider_empty_lists or value != []} for entry in entries]
 
 
+def validate_bootstrap(plan, manifest):
+    """A fresh ECS/RDS environment may create resources, but it never destroys state or rolls images back."""
+    require(plan.get("complete") is True and not plan.get("errored"), "Incomplete Terraform plan")
+    expected = images(manifest)
+    rows = [row for row in plan["resource_changes"] if row["mode"] == "managed" and not row.get("deposed")]
+    managed = {row["address"]: row["change"] for row in rows}
+    _, service, _ = BINDINGS["reports-service"]
+    for address, change in managed.items():
+        actions = change["actions"]
+        allowed = (["create"], ["no-op"], ["update"]) if address == service else (["create"], ["no-op"])
+        require(actions in allowed,
+                f"Bootstrap plan may not replace, delete or update {address}: {actions}")
+    for name, (task, _, container) in BINDINGS.items():
+        require(task in managed, f"Bootstrap plan is missing the {name} task definition")
+        containers = json.loads(managed[task]["after"]["container_definitions"])
+        application = [entry for entry in containers if entry["name"] == container]
+        require(len(application) == 1 and application[0]["image"] == expected[name],
+                f"Bootstrap {name} task definition does not match the manifest")
+    if service in managed and managed[service]["actions"] == ["create"]:
+        require(managed[service]["after"].get("desired_count") == 0,
+                "Bootstrap must create Reports with desired_count=0")
+    return sorted(address for address, change in managed.items()
+                  if change["actions"] != ["no-op"])
+
+
 def validate(plan, manifest):
     require(plan.get("complete") is True and not plan.get("errored"), "Incomplete Terraform plan")
     expected = images(manifest)
@@ -311,11 +336,12 @@ def check_fields(change, allowed, address):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--bootstrap", action="store_true")
     args = parser.parse_args()
     try:
         plan = json.load(sys.stdin)
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        changes = validate(plan, manifest)
+        changes = validate_bootstrap(plan, manifest) if args.bootstrap else validate(plan, manifest)
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(1, f"QA release plan rejected: {error}\n")
     print("\n".join(changes) or "No ECS changes required.")

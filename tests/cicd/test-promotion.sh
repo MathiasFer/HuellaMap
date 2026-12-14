@@ -173,6 +173,26 @@ gate_fails "an uppercase SHA is rejected" \
 gate_fails "a missing target SHA is rejected" \
   "$base" "$head_ref" true APPROVED "$sha_merge" ""
 
+# --- promotion_environment_check ----------------------------------------------
+environment='{"name":"prod","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"type":"User"}]}]}'
+environment_is() {
+  local got=unprotected
+  if printf '%s' "$3" | promotion_environment_check >/dev/null 2>&1; then got=protected; fi
+  if [[ "$got" == "$2" ]]; then pass "$1"; else fail "$1 (expected $2, got $got)"; fi
+}
+environment_is "a protected prod environment is accepted" protected "$environment"
+environment_is "no reviewer is rejected" unprotected "${environment/'{"type":"User"}'/}"
+environment_is "self-review is rejected" unprotected "${environment/'"prevent_self_review":true'/'"prevent_self_review":false'}"
+environment_is "any deployment branch is rejected" unprotected \
+  '{"name":"prod","deployment_branch_policy":null,"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"type":"User"}]}]}'
+environment_is "no protection rules are rejected" unprotected '{"name":"prod","deployment_branch_policy":null,"protection_rules":[]}'
+environment_is "another environment is rejected" unprotected "${environment/prod/qa}"
+environment_is "a missing environment is rejected" unprotected '{"message":"Not Found"}'
+environment_is "an empty answer is rejected" unprotected ""
+
+gate_fails "a release increment cannot be deployed" \
+  "$base" "release/prod-01-identity" true APPROVED "$sha_merge" "$sha_merge"
+
 if ((failures > 0)); then
   echo "$failures promotion assertion(s) failed."
   exit 1

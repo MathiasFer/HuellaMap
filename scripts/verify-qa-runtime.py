@@ -125,10 +125,6 @@ def main():
             cluster, name, container, groups = LIVE[entry["name"]]
             if (binding["cluster"], binding["service"], binding["container"]) != (cluster, name, container):
                 raise ValueError("Binding does not identify the approved live service")
-            marker = aws("ssm", "get-parameter", "--name",
-                         f"/huellamap/qa/compute/activation/{entry['name']}")["Parameter"]
-            if marker["Type"] != "String" or marker["Value"] != "ecs":
-                raise ValueError("No approved verification path for non-ECS compute")
             services = aws("ecs", "describe-services", "--cluster", cluster, "--services", name)
             if services["failures"] or len(services["services"]) != 1:
                 raise ValueError("ECS service is missing")

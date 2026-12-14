@@ -91,6 +91,6 @@ printf '%s' '${deploy_script_gzip_b64}' | base64 -d | gzip -d > /opt/huellamap/a
 chmod 755 /opt/huellamap/app/lib/release.sh
 chmod 700 /opt/huellamap/app/deploy-services.sh
 
-/opt/huellamap/app/deploy-services.sh --environment ${environment} --from-active
+/opt/huellamap/app/deploy-services.sh --environment ${environment} --from-active${frontend_only ? " --frontend-only" : ""}
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] HM-20 user data finished successfully"

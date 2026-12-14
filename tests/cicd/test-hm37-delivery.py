@@ -570,6 +570,48 @@ class DeliveryTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         qa_release.validate(altered, manifest)
 
+    def test_bootstrap_plan_allows_creates_but_not_destruction(self):
+        manifest = {"environment": "qa", "services": [
+            {"name": service, "repository": f"huellamap/{service}", "digest": "sha256:" + "a" * 64}
+            for service in qa_release.BINDINGS
+        ]}
+        images = qa_release.images(manifest)
+        reports = "module.reports_ecs_intermediary[0].aws_ecs_task_definition.this"
+        service = "module.reports_ecs_intermediary[0].aws_ecs_service.this"
+        identity = 'aws_ecs_task_definition.qa_identity["live"]'
+        plan = {"complete": True, "errored": False, "resource_changes": [
+            {"address": reports, "mode": "managed", "change": {
+                "actions": ["create"], "before": None,
+                "after": {"container_definitions": qa_release.json.dumps(
+                    [{"name": "reports", "image": images["reports-service"]}])}}},
+            {"address": service, "mode": "managed", "change": {
+                "actions": ["create"], "before": None, "after": {"desired_count": 0}}},
+            {"address": identity, "mode": "managed", "change": {
+                "actions": ["create"], "before": None,
+                "after": {"container_definitions": qa_release.json.dumps(
+                    [{"name": "identity", "image": images["identity-service"]}])}}},
+        ]}
+        self.assertEqual(qa_release.validate_bootstrap(plan, manifest), sorted([reports, service, identity]))
+        for action in (["delete"], ["create", "delete"]):
+            altered = deepcopy(plan)
+            altered["resource_changes"][1]["change"]["actions"] = action
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                qa_release.validate_bootstrap(altered, manifest)
+        altered = deepcopy(plan)
+        altered["resource_changes"][0]["change"]["after"]["container_definitions"] = qa_release.json.dumps(
+            [{"name": "reports", "image": "repo@sha256:" + "0" * 64}])
+        with self.assertRaises(ValueError):
+            qa_release.validate_bootstrap(altered, manifest)
+        altered = deepcopy(plan)
+        altered["resource_changes"][1]["change"]["after"]["desired_count"] = 1
+        with self.assertRaises(ValueError):
+            qa_release.validate_bootstrap(altered, manifest)
+        altered = deepcopy(plan)
+        altered["resource_changes"][2]["change"]["after"]["container_definitions"] = qa_release.json.dumps(
+            [{"name": "identity", "image": "repo@sha256:" + "0" * 64}])
+        with self.assertRaises(ValueError):
+            qa_release.validate_bootstrap(altered, manifest)
+
     def test_plan_refuses_unapproved_and_destructive_actions(self):
         row = {"address": "example", "mode": "managed", "change": {"actions": ["update"]}}
         self.assertTrue(terraform.unauthorized({"resource_changes": [row]}, {}))

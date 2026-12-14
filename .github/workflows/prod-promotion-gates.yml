@@ -4,6 +4,9 @@ name: Production Promotion Gates
 # Nothing is rebuilt or retested here. The gates read GitHub evidence only (no AWS
 # secrets on pull requests); Deploy Production revalidates it against the SSM
 # release record after the merge and promotes the exact approved artifacts.
+#
+# release/prod-* increment: QA evidence belongs to a different tree, so the four categories run here on
+# the exact merge tree and the same four gates verify them. An increment never deploys.
 on:
   pull_request:
     branches:
@@ -20,6 +23,7 @@ concurrency:
 jobs:
   resolve:
     name: Resolve approved QA evidence
+    if: github.event.pull_request.head.ref == 'qa'
     runs-on: ubuntu-latest
     outputs:
       candidate_run_id: ${{ steps.resolve.outputs.candidate_run_id }}
@@ -60,9 +64,16 @@ jobs:
           echo "candidate_attempt=$candidate_attempt" >> "$GITHUB_OUTPUT"
           echo "QA evidence: Deploy QA run $run_id attempt $attempt; QA Candidate run $candidate_run attempt $candidate_attempt." >> "$GITHUB_STEP_SUMMARY"
 
+  increment:
+    name: Increment tests
+    if: startsWith(github.event.pull_request.head.ref, 'release/prod-')
+    uses: ./.github/workflows/qa-candidate.yml
+
   gates:
     name: ${{ matrix.name }}
-    needs: resolve
+    needs: [resolve, increment]
+    # Always report: GitHub counts a skipped required check as passed.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -80,14 +91,21 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify this category in the pre-merge candidate attempt bound to the QA release
+      - name: Verify this category in the exact run that tested the promoted content
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           RUN: ${{ needs.resolve.outputs.candidate_run_id }}
           ATTEMPT: ${{ needs.resolve.outputs.candidate_attempt }}
           CATEGORY: ${{ matrix.category }}
         run: |
           set -euo pipefail
-          [[ "$RUN" =~ ^[1-9][0-9]*$ && "$ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          prefix=()
+          if [[ "$HEAD_REF" == release/prod-* ]]; then
+            RUN="$GITHUB_RUN_ID" ATTEMPT="$GITHUB_RUN_ATTEMPT" prefix=("Increment tests / ")
+          elif [[ "$HEAD_REF" != qa ]]; then
+            echo "::error::Only qa or a release/prod-* increment can be promoted to prod."; exit 1
+          fi
+          [[ "$RUN" =~ ^[1-9][0-9]*$ && "$ATTEMPT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::No approved QA evidence was resolved."; exit 1; }
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT/jobs" > "$RUNNER_TEMP/jobs.json"
-          python3 scripts/release-evidence.py verify-category "$CATEGORY" "$ATTEMPT" "$RUNNER_TEMP/jobs.json"
+          python3 scripts/release-evidence.py verify-category "$CATEGORY" "$ATTEMPT" "$RUNNER_TEMP/jobs.json" "${prefix[@]}"

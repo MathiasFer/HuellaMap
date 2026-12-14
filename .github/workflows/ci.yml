@@ -29,7 +29,12 @@ jobs:
         id: detect
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/affected-components.py "$BASE_SHA" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          INCREMENT: ${{ github.base_ref == 'prod' && startsWith(github.head_ref, 'release/prod-') }}
+        run: |
+          set -euo pipefail
+          options=()
+          if [[ "$INCREMENT" == true ]]; then options+=(--increment); fi
+          python3 scripts/affected-components.py "$BASE_SHA" "$GITHUB_SHA" "${options[@]}" >> "$GITHUB_OUTPUT"
 
   scripts-syntax:
     name: Script syntax
@@ -101,6 +106,7 @@ jobs:
           bash tests/cicd/run-tests.sh
           python3 tests/cicd/test-hm37-delivery.py
           python3 tests/cicd/test-qa-build-reuse.py
+          python3 tests/cicd/test-release-increment.py
 
       - name: Run PowerShell credential tests
         shell: pwsh

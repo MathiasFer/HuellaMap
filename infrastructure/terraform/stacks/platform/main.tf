@@ -59,6 +59,7 @@ module "compute" {
   instance_warmup             = var.compute_instance_warmup
   root_volume_size            = var.compute_root_volume_size
   associate_public_ip_address = var.compute_associate_public_ip_address
+  frontend_only               = var.compute_frontend_only
 
   tags = merge(var.extra_tags, {
     Ticket = "HM-20"
