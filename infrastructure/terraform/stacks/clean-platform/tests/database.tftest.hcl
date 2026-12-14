@@ -43,7 +43,7 @@ run "bootstrap_task_is_opt_in" {
   }
 
   assert {
-    condition     = length(aws_ecs_task_definition.database_bootstrap) == 0 && output.database_bootstrap == null
+    condition     = length(aws_ecs_task_definition.database_bootstrap) == 0 && length(aws_s3_bucket.database_restore) == 0 && output.database_bootstrap == null
     error_message = "The database bootstrap must be disabled by default."
   }
 }
@@ -56,6 +56,7 @@ run "bootstrap_task_uses_the_secrets_of_its_environment" {
       execution_role_arn = "arn:aws:iam::222222222222:role/Bootstrap"
       rds_ca_sha256      = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
     }
+    database_restore_storage = true
   }
 
   override_data {
@@ -70,6 +71,15 @@ run "bootstrap_task_uses_the_secrets_of_its_environment" {
       startswith(secret.valueFrom, "arn:aws:secretsmanager:us-east-1:222222222222:secret:admin:")
     ])
     error_message = "Every secret must belong to the environment and account of the stack."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket.database_restore[0].bucket == "huellamap-restore-prod-222222222222" &&
+      aws_s3_bucket.database_restore[0].force_destroy == false &&
+      one(one(aws_s3_bucket_server_side_encryption_configuration.database_restore[0].rule).apply_server_side_encryption_by_default).sse_algorithm == "aws:kms"
+    )
+    error_message = "The restore storage must be encrypted and refuse deletion while it has contents."
   }
 
   assert {

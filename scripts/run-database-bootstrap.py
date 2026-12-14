@@ -5,8 +5,10 @@
   python3 scripts/run-database-bootstrap.py --config bootstrap.json --expected-account <id> [--restore reports=reports.dump]
 
 Without --restore it prepares empty databases. It can be repeated. With --restore each decrypted dump is
-copied to the private photo bucket, read by the task through an address that expires in 15 minutes, and
-deleted at the end, also when the task fails. A database that already has tables is never overwritten.
+copied to the temporary encrypted bucket (database_restore_storage = true), read by the task through an
+address that expires in 15 minutes, and deleted at the end, also when the task fails. The command fails if it
+cannot confirm that nothing is left. Then set database_restore_storage = false to delete the bucket. A
+database that already has tables is never overwritten.
 """
 import argparse
 import hashlib
@@ -43,6 +45,33 @@ def restore_files(values):
     return files
 
 
+def check_storage(region, bucket):
+    """Refuse a bucket that is public, keeps old versions or is not encrypted with KMS."""
+    public = aws(region, "s3api", "get-public-access-block", "--bucket", bucket)["PublicAccessBlockConfiguration"]
+    rules = aws(region, "s3api", "get-bucket-encryption", "--bucket", bucket)["ServerSideEncryptionConfiguration"]["Rules"]
+    encryption = {rule["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"] for rule in rules}
+    if len(public) != 4 or not all(public.values()) or encryption != {"aws:kms"} or \
+            aws(region, "s3api", "get-bucket-versioning", "--bucket", bucket).get("Status"):
+        raise SystemExit("The restore bucket must be private, encrypted with KMS and without versions")
+
+
+def clean(region, bucket):
+    """Delete every dump and confirm it. The bucket has no other use."""
+    failed = False
+    try:
+        aws(region, "s3", "rm", f"s3://{bucket}/", "--recursive", "--only-show-errors", raw=True)
+        for upload in aws(region, "s3api", "list-multipart-uploads", "--bucket", bucket).get("Uploads", []):
+            aws(region, "s3api", "abort-multipart-upload", "--bucket", bucket, "--key", upload["Key"],
+                "--upload-id", upload["UploadId"])
+        failed = bool(aws(region, "s3api", "list-object-versions", "--bucket", bucket).get("Versions")
+                      or aws(region, "s3api", "list-multipart-uploads", "--bucket", bucket).get("Uploads"))
+    except SystemExit:
+        failed = True
+    if failed:
+        raise SystemExit(f"CLEANUP NOT CONFIRMED: delete the contents of s3://{bucket} now")
+    print("Restore storage is empty")
+
+
 def run(config, dumps, timeout):
     region = config["region"]
     family = config["task_definition"].rsplit("/", 1)[1].rsplit(":", 1)[0]
@@ -59,6 +88,16 @@ def run(config, dumps, timeout):
     if started.get("failures") or len(started.get("tasks", [])) != 1:
         raise SystemExit("ECS did not start the database bootstrap task")
     task = started["tasks"][0]["taskArn"]
+    try:
+        wait(config, task, family, timeout)
+    except BaseException:
+        # Also after Ctrl+C: never leave a task writing to the databases.
+        aws(region, "ecs", "stop-task", "--cluster", config["cluster"], "--task", task)
+        raise
+
+
+def wait(config, task, family, timeout):
+    region = config["region"]
     deadline = time.monotonic() + timeout
     while True:
         described = aws(region, "ecs", "describe-tasks", "--cluster", config["cluster"], "--tasks", task)["tasks"]
@@ -68,7 +107,6 @@ def run(config, dumps, timeout):
                 raise SystemExit(f"Database bootstrap failed: {codes}. Read the log group /ecs/{family}.")
             return
         if time.monotonic() > deadline:
-            aws(region, "ecs", "stop-task", "--cluster", config["cluster"], "--task", task)
             raise SystemExit("Database bootstrap timed out and was stopped")
         time.sleep(10)
 
@@ -89,21 +127,23 @@ def main(argv=None):
         raise SystemExit("The active credentials do not belong to the expected account")
     bucket = config["transfer_bucket"]
     if files and not bucket:
-        raise SystemExit("A restore needs the photo bucket of the clean stack")
-    if files and aws(region, "s3api", "get-bucket-versioning", "--bucket", bucket).get("Status"):
-        raise SystemExit("The bucket keeps old versions, so the dumps could not be deleted")
+        raise SystemExit("A restore needs database_restore_storage = true in the clean stack")
+    if files:
+        check_storage(region, bucket)
 
-    prefix = f"s3://{bucket}/database-bootstrap/{secrets.token_hex(16)}/"
+    prefix = f"s3://{bucket}/{secrets.token_hex(16)}/"
     dumps = []
     try:
         for name, (path, digest) in files.items():
-            aws(region, "s3", "cp", path, f"{prefix}{name}.dump", "--sse", "AES256", "--only-show-errors", raw=True)
+            aws(region, "s3", "cp", path, f"{prefix}{name}.dump", "--sse", "aws:kms", "--only-show-errors", raw=True)
             url = aws(region, "s3", "presign", f"{prefix}{name}.dump", "--expires-in", str(URL_SECONDS), raw=True)
+            if "X-Amz-Signature=" not in url:
+                raise SystemExit("AWS CLI version 2 is required to sign the temporary address")
             dumps.append({"name": name, "url": url, "sha256": digest})
         run(config, dumps, args.timeout)
     finally:
         if files:
-            aws(region, "s3", "rm", prefix, "--recursive", "--only-show-errors", raw=True)
+            clean(region, bucket)
     print("Databases ready" + (f"; restored: {', '.join(files)}" if files else ""))
 
 

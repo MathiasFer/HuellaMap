@@ -22,10 +22,11 @@ class RunDatabaseBootstrapTest(unittest.TestCase):
         self.config.write_text(json.dumps({
             "account": ACCOUNT, "region": "us-east-1", "cluster": "arn:cluster", "security_group": "sg-1",
             "task_definition": "arn:aws:ecs:us-east-1:1:task-definition/db-bootstrap:3", "subnets": ["subnet-1"],
-            "transfer_bucket": "photos"}), encoding="utf-8")
+            "transfer_bucket": "restore"}), encoding="utf-8")
         self.dump = self.root / "reports.dump"
         self.dump.write_bytes(b"PGDMP data")
         self.calls, self.exit_code, self.running, self.versioning, self.account = [], 0, [], {}, ACCOUNT
+        self.left, self.algorithm = {}, "aws:kms"
 
     def aws(self, _region, *args, raw=False):
         self.calls.append(args)
@@ -34,7 +35,11 @@ class RunDatabaseBootstrapTest(unittest.TestCase):
             "list-tasks": {"taskArns": self.running}, "run-task": {"tasks": [{"taskArn": "arn:task"}], "failures": []},
             "describe-tasks": {"tasks": [{"lastStatus": "STOPPED", "containers": [
                 {"name": "fetch", "exitCode": 0}, {"name": "bootstrap", "exitCode": self.exit_code}]}]},
-            "presign": "https://photos.example/reports.dump?signature",
+            "presign": "https://restore.example/reports.dump?X-Amz-Signature=x",
+            "get-public-access-block": {"PublicAccessBlockConfiguration": dict.fromkeys("abcd", True)},
+            "get-bucket-encryption": {"ServerSideEncryptionConfiguration": {"Rules": [
+                {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": self.algorithm}}]}},
+            "list-object-versions": self.left, "list-multipart-uploads": {},
         }.get(args[1], "")
 
     def run_main(self, *args):
@@ -60,10 +65,17 @@ class RunDatabaseBootstrapTest(unittest.TestCase):
                     self.run_main("--restore", f"reports={self.dump}")
                 uploaded = next(call for call in self.calls if call[1] == "cp")
                 removed = next(call for call in self.calls if call[1] == "rm")
-                self.assertTrue(uploaded[3].startswith(removed[2]) and len(removed[2]) > len("s3://photos/database-bootstrap/"))
+                self.assertTrue(uploaded[3].startswith(removed[2]))
+                self.assertEqual("stop-task" in self.operations(), bool(self.exit_code))
+                self.assertIn("list-object-versions", self.operations())
                 request = json.loads(next(call for call in self.calls if call[1] == "run-task")[3])
                 dumps = json.loads(request["overrides"]["containerOverrides"][0]["environment"][0]["value"])
                 self.assertEqual([dump["name"] for dump in dumps], ["reports"])
+
+    def test_fails_when_the_cleanup_is_not_confirmed(self):
+        self.left = {"Versions": [{"Key": "reports.dump"}]}
+        with self.assertRaisesRegex(SystemExit, "CLEANUP NOT CONFIRMED"):
+            self.run_main("--restore", f"reports={self.dump}")
 
     def test_refuses_unsafe_requests_before_starting_a_task(self):
         plain = self.root / "encrypted.gpg"
@@ -75,7 +87,10 @@ class RunDatabaseBootstrapTest(unittest.TestCase):
         self.versioning = {"Status": "Enabled"}
         with self.assertRaises(SystemExit):
             self.run_main("--restore", f"reports={self.dump}")
-        self.versioning, self.running = {}, ["arn:other"]
+        self.versioning, self.algorithm = {}, "AES256"
+        with self.assertRaises(SystemExit):
+            self.run_main("--restore", f"reports={self.dump}")
+        self.running = ["arn:other"]
         with self.assertRaises(SystemExit):
             self.run_main()
         self.running, self.account = [], "222222222222"
