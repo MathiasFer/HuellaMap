@@ -1,5 +1,5 @@
 [Unit]
-Description=HM-36 local Reports client certificate issuer
+Description=HuellaMap local Reports client certificate issuer
 Before=hm36-storage-broker.service
 
 [Service]

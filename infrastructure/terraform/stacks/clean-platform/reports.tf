@@ -13,10 +13,10 @@ variable "reports_ecs_intermediary" {
     synthetic_load_seconds = optional(number, 0)
     forward_reports        = optional(bool, false)
     intermediary = optional(object({
-      origin                = string
-      security_group_id     = string
+      origin                = optional(string)
+      security_group_id     = optional(string)
       rds_security_group_id = optional(string)
-      renewer_image         = string
+      renewer_image         = optional(string)
       rds_ca_sha256         = string
     }))
     autoscaling = optional(object({
@@ -45,9 +45,15 @@ module "reports_ecs_intermediary" {
   config = merge(var.reports_ecs_intermediary, {
     image_digest = lookup(var.release_images, "reports-service", null)
     }, {
-    intermediary = merge(var.reports_ecs_intermediary.intermediary, {
-      rds_security_group_id = one(module.postgres_rds[*].security_group_id)
-    })
+    intermediary = merge(
+      var.reports_ecs_intermediary.intermediary,
+      local.storage_broker_intermediary == null ? {} : local.storage_broker_intermediary,
+      { rds_security_group_id = one(module.postgres_rds[*].security_group_id) },
+    )
+    secrets = merge(
+      var.reports_ecs_intermediary.secrets,
+      try(module.storage_broker[0].reports_secrets, {}),
+    )
     environment = merge(var.reports_ecs_intermediary.environment, {
       REPORTS_DB_URL                      = "jdbc:postgresql://${one(module.postgres_rds[*].address)}:5432/reports?sslmode=verify-full&sslrootcert=/tmp/reports-rds.pem"
       REPORTS_STORAGE_BROKER_SIGNING_HOST = "${one(aws_s3_bucket.report_photos[*].bucket)}.s3.${var.aws_region}.amazonaws.com"

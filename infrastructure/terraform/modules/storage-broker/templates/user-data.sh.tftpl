@@ -1,0 +1,81 @@
+#!/bin/bash
+set -euo pipefail
+
+exec > >(tee -a /var/log/huellamap-storage-broker.log) 2>&1
+echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] storage broker bootstrap started (role=${role})"
+umask 077
+
+if ! command -v python3 >/dev/null 2>&1 || ! command -v pip3 >/dev/null 2>&1; then
+  dnf install -y python3 python3-pip
+fi
+
+getent group hm36-storage >/dev/null || groupadd --system hm36-storage
+for identity in hm36-storage hm36-storage-cred hm36-storage-issuer; do
+  id "$${identity}" >/dev/null 2>&1 || useradd --system -g hm36-storage "$${identity}"
+done
+
+install -d -m 0755 /opt/hm36-storage
+install -d -m 0750 -g hm36-storage /etc/hm36-storage
+install -d -m 0700 -o hm36-storage-issuer /etc/hm36-storage-issuer
+
+python3 -m venv /opt/hm36-storage/venv
+/opt/hm36-storage/venv/bin/pip -q install boto3 cryptography==46.0.3
+
+printf '%s' '${payload}' | base64 -d | gzip -d > /tmp/huellamap-storage-broker.json
+python3 - <<'PY'
+import json
+from pathlib import Path
+payload = json.loads(Path("/tmp/huellamap-storage-broker.json").read_text())
+for name, data in payload.items():
+    if name.endswith(".service") or name.endswith(".timer"):
+        target = Path("/etc/systemd/system") / name
+    else:
+        target = Path("/opt/hm36-storage") / name
+    target.write_text(data)
+PY
+rm -f /tmp/huellamap-storage-broker.json
+chmod 644 /opt/hm36-storage/*.py /etc/systemd/system/hm36-storage-*.service /etc/systemd/system/hm36-storage-renew.timer
+
+/opt/hm36-storage/venv/bin/python /opt/hm36-storage/certificate_bootstrap.py \
+  --role '${role}' --region '${region}' --prefix '${certificate_prefix}' \
+  --reports-prefix '${reports_secret_prefix}' --dns '${dns_name}'
+
+chgrp hm36-storage /etc/hm36-storage/tls-v1 /etc/hm36-storage/tls-v1/*
+chmod 750 /etc/hm36-storage/tls-v1
+chmod 640 /etc/hm36-storage/tls-v1/*
+chown hm36-storage-issuer /etc/hm36-storage-issuer/renewal-ca.crt /etc/hm36-storage-issuer/renewal-ca.key
+chmod 600 /etc/hm36-storage-issuer/renewal-ca.crt /etc/hm36-storage-issuer/renewal-ca.key
+
+bind_address="$(ip -4 -o addr show scope global | awk '{split($4, address, "/"); print address[1]; exit}')"
+test -n "$${bind_address}"
+cat > /etc/hm36-storage/broker.env <<ENV
+STORAGE_BIND_ADDRESS=$${bind_address}
+STORAGE_BUCKET='${bucket_name}'
+STORAGE_PREFIX='${object_prefix}'
+STORAGE_SCOPE=clean
+STORAGE_PARAMETER_PREFIX='${certificate_prefix}'
+STORAGE_CERTIFICATE_PATH=/etc/hm36-storage
+STORAGE_SERVER_DNS='${dns_name}'
+AWS_REGION='${region}'
+REPORTS_CSR_RENEWAL_ENABLED=true
+ENV
+chgrp hm36-storage /etc/hm36-storage/broker.env
+chmod 640 /etc/hm36-storage/broker.env
+
+cat > /etc/hm36-storage-issuer/issuer.env <<ENV
+REPORTS_RENEWAL_CA=/etc/hm36-storage-issuer/renewal-ca.crt
+REPORTS_RENEWAL_CA_KEY=/etc/hm36-storage-issuer/renewal-ca.key
+REPORTS_RENEWAL_BROKER_UID=$(id -u hm36-storage)
+ENV
+chmod 640 /etc/hm36-storage-issuer/issuer.env
+
+systemctl daemon-reload
+systemctl enable --now hm36-storage-credentials.service hm36-storage-issuer.service
+for attempt in $(seq 1 30); do
+  test ! -s /run/hm36-storage-credentials/session.json || break
+  sleep 2
+done
+test -s /run/hm36-storage-credentials/session.json
+systemctl enable --now hm36-storage-broker.service hm36-storage-renew.timer
+
+echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] storage broker bootstrap finished"

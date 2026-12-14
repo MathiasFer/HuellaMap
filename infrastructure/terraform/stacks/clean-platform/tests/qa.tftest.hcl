@@ -16,6 +16,13 @@ mock_provider "aws" {
   mock_resource "aws_db_instance" {
     defaults = { address = "huellamap-qa-postgres.example.us-east-1.rds.amazonaws.com" }
   }
+
+  mock_resource "aws_lb" {
+    defaults = {
+      arn      = "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/app/huellamap-qa/0123456789abcdef"
+      dns_name = "internal-huellamap-qa-storage-broker.example"
+    }
+  }
 }
 
 variables {
@@ -90,5 +97,78 @@ run "fresh_qa_account" {
   assert {
     condition     = aws_s3_bucket_public_access_block.report_photos[0].block_public_policy && module.reports_http_api[0].target_group_arn == null
     error_message = "The clean photos bucket must block public access."
+  }
+}
+
+run "storage_broker_feeds_reports_intermediary" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  override_data {
+    target = module.storage_broker[0].data.aws_subnet.selected["primary"]
+    values = {
+      vpc_id               = "vpc-0123456789abcdef0"
+      availability_zone_id = "use1-az1"
+      cidr_block           = "10.20.0.0/24"
+    }
+  }
+
+  override_data {
+    target = module.storage_broker[0].data.aws_subnet.selected["secondary"]
+    values = {
+      vpc_id               = "vpc-0123456789abcdef0"
+      availability_zone_id = "use1-az2"
+      cidr_block           = "10.20.1.0/24"
+    }
+  }
+
+  override_resource {
+    target          = module.storage_broker[0].aws_security_group.nlb
+    values          = { id = "sg-1123456789abcdef0" }
+    override_during = plan
+  }
+
+  variables {
+    storage_broker = {
+      ami_id        = "ami-0123456789abcdef0"
+      renewer_image = "111111111111.dkr.ecr.us-east-1.amazonaws.com/huellamap/renewal@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+    reports_ecs_intermediary = {
+      mode               = "intermediary"
+      execution_role_arn = "arn:aws:iam::111111111111:role/ReportsExecution"
+      desired_count      = 0
+      intermediary = {
+        rds_ca_sha256 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+      environment = {
+        REPORTS_DB_USER         = "reports"
+        KAFKA_BOOTSTRAP_SERVERS = "127.0.0.1:1"
+        OIDC_ISSUER_URI         = "https://qa.example.org/auth/realms/huellamap"
+        OIDC_JWKS_URI           = "https://qa.example.org/auth/realms/huellamap/protocol/openid-connect/certs"
+        N8N_ENABLED             = "false"
+      }
+      secrets = {
+        REPORTS_DB_PASSWORD = "arn:aws:ssm:us-east-1:111111111111:parameter/huellamap/qa/reports-service/ecs/REPORTS_DB_PASSWORD"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(module.storage_broker) == 1 &&
+      module.storage_broker[0].security_group_id != null &&
+      can(regex("^https://.+\\.example:8443$", module.storage_broker[0].origin)) &&
+      length(module.storage_broker[0].reports_secrets) == 4
+    )
+    error_message = "Enabling storage_broker must expose the NLB origin and Reports secret ARNs."
+  }
+
+  assert {
+    condition     = output.storage_broker_origin == module.storage_broker[0].origin && length(output.storage_broker_reports_secrets) == 4
+    error_message = "The clean stack must expose the broker origin and secret ARNs."
   }
 }

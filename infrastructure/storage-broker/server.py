@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Private, SDK-backed storage intermediary. This entry point is QA-pilot only."""
+"""Private, SDK-backed storage intermediary for the scoped photo prefix."""
 from datetime import datetime, timezone
 from http import HTTPStatus as Status
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ from boto3 import Session
 from botocore.config import Config
 
 LIMIT = 5 * 1024 * 1024
-KEY = re.compile(r"report-images/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+KEY = re.compile(re.escape(OBJECT_PREFIX) + r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 DURATION = re.compile(r"seconds=([0-9]{1,3})")
 CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 PEER = ("URI", "urn:huellamap:reports:storage-pilot")
@@ -35,7 +36,7 @@ def file_stamp(path):
 
 class Storage:
     def __init__(self, bucket):
-        self.bucket = approved_bucket(bucket, os.environ.get("STORAGE_SCOPE", "pilot"))
+        self.bucket = approved_bucket(bucket)
         self.client_lock = Lock()
         self.stamp = None
         self.current = None
@@ -51,14 +52,13 @@ class Storage:
                 if expiry <= now:
                     raise ValueError("Scoped credentials expired")
                 client = Session().client(
-                    "s3", region_name="us-east-1",
+                    "s3", region_name=os.environ["AWS_REGION"],
                     aws_access_key_id=data["AccessKeyId"],
                     aws_secret_access_key=data["SecretAccessKey"],
                     aws_session_token=data["SessionToken"],
                     config=Config(signature_version="s3v4", connect_timeout=3, read_timeout=5,
                                   retries={"total_max_attempts": 1}, max_pool_connections=16,
                                   s3={"addressing_style": "virtual"}),
-                    endpoint_url="https://s3.us-east-1.amazonaws.com",
                 )
                 self.current, self.expiry, self.stamp = client, expiry, stamp
             remaining = int((self.expiry - now).total_seconds())
@@ -256,7 +256,8 @@ if __name__ == "__main__":
     if os.geteuid() == 0:
         raise SystemExit("Storage intermediary must run without root privileges")
     bind = os.environ["STORAGE_BIND_ADDRESS"]
-    if bind != "127.0.0.1" and not bind.startswith("10.10."):
-        raise SystemExit("Use a private QA listener")
+    address = ipaddress.ip_address(bind)
+    if not (address.is_private or address.is_loopback):
+        raise SystemExit("Use a private broker listener")
     with Server((bind, 8443), Storage(os.environ["STORAGE_BUCKET"])) as listener:
         listener.serve_forever()

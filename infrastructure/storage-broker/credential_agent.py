@@ -1,26 +1,20 @@
 #!/usr/bin/env python3
-"""Acquire only the scoped session; run under a separate service identity."""
-from contextlib import closing
+"""Acquire the dedicated instance identity through IMDS only."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import tempfile
 import time
 
-from storage_scope import OBJECT_PREFIX, approved_bucket
+from storage_scope import approved_bucket
 
-from boto3 import Session
-from botocore.config import Config
 from botocore.credentials import InstanceMetadataProvider
 from botocore.utils import InstanceMetadataFetcher
 
-ROLE = "arn:aws:iam::485209667102:role/LabRole"
-REGION = "us-east-1"
-ACTIONS = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-
 
 def issue(bucket, path):
-    bucket = approved_bucket(bucket, os.environ.get("STORAGE_SCOPE", "pilot"))
+    approved_bucket(bucket)
     # No environment, shared profile, ECS task credential or web identity fallback.
     provider = InstanceMetadataProvider(iam_role_fetcher=InstanceMetadataFetcher(
         timeout=2, num_attempts=2, base_url="http://169.254.169.254/",
@@ -30,21 +24,12 @@ def issue(bucket, path):
     if base is None:
         raise RuntimeError("Unavailable instance identity")
     snapshot = base.get_frozen_credentials()
-    resource = f"arn:aws:s3:::{bucket}/{OBJECT_PREFIX}*"
-    policy = {"Version": "2012-10-17", "Statement": [
-        {"Effect": "Allow", "Action": ACTIONS, "Resource": resource},
-        {"Effect": "Deny", "NotAction": ACTIONS, "Resource": "*"},
-        {"Effect": "Deny", "Action": ACTIONS, "NotResource": resource},
-    ]}
-    with closing(Session().client("sts", region_name=REGION,
-                          endpoint_url="https://sts.us-east-1.amazonaws.com",
-                          aws_access_key_id=snapshot.access_key,
-                          aws_secret_access_key=snapshot.secret_key,
-                          aws_session_token=snapshot.token,
-                          config=Config(connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 2}))) as sts:
-        session = sts.assume_role(RoleArn=ROLE, RoleSessionName="hm36-storage-sdk",
-                                  Policy=json.dumps(policy), DurationSeconds=900)["Credentials"]
-    session["Expiration"] = session["Expiration"].isoformat()
+    session = {
+        "AccessKeyId": snapshot.access_key,
+        "SecretAccessKey": snapshot.secret_key,
+        "SessionToken": snapshot.token,
+        "Expiration": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+    }
     descriptor, pending = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(descriptor, "w") as stream:
