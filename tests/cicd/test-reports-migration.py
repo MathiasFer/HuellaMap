@@ -200,6 +200,34 @@ class ReportsMigrationTest(unittest.TestCase):
                 mock.patch.object(MIGRATION, "aws"):
             self.assertEqual(MIGRATION.migrate(args, MANIFEST, "image@" + DIGEST), 1)
 
+    def test_complete_run_task_command(self):
+        network = {"awsvpcConfiguration": {
+            "subnets": ["subnet-1", "subnet-2"], "securityGroups": ["sg-1"], "assignPublicIp": "ENABLED"}}
+        answers = {
+            "describe-services": {"services": [{"taskDefinition": "arn:td", "desiredCount": 0, "runningCount": 0,
+                                                "pendingCount": 0, "networkConfiguration": network}]},
+            "describe-task-definition": {"taskDefinition": TASK},
+            "register-task-definition": {"taskDefinition": {"taskDefinitionArn": "arn:migration"}},
+            "run-task": {"tasks": [{"taskArn": "arn:task"}], "failures": []},
+            "describe-tasks": {"tasks": [{"lastStatus": "STOPPED", "containers": [{"name": "reports", "exitCode": 0}]}]},
+            "deregister-task-definition": {},
+        }
+        commands = []
+
+        def run(command, **_options):
+            commands.append(command)
+            return mock.Mock(stdout=json.dumps(answers[command[2]]))
+
+        args = mock.Mock(mode="migrate", cluster="cluster", service="reports", timeout=1, bootstrap=True)
+        with mock.patch.object(MIGRATION.subprocess, "run", run):
+            self.assertEqual(MIGRATION.migrate(args, None, "image@" + DIGEST), 0)
+        command = next(command for command in commands if command[2] == "run-task")
+        position = command.index("--network-configuration") + 1
+        self.assertEqual(json.loads(command[position]), network)
+        self.assertEqual(command[1:position] + command[position + 1:], [
+            "ecs", "run-task", "--cluster", "cluster", "--task-definition", "arn:migration", "--count", "1",
+            "--launch-type", "FARGATE", "--network-configuration", "--started-by", "reports-migration", "--output", "json"])
+
 
 if __name__ == "__main__":
     unittest.main()
