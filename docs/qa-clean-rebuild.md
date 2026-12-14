@@ -236,3 +236,22 @@ task avoids conflicts. The photo bucket (item 3) is already covered; versioning 
 
 Adding the web image changes the candidate and release evidence. Agree that contract with the promotion owner before A3
 edits `candidate-images.py`, `candidate-evidence.py` or `release-evidence.py`.
+
+## 13. Permissions in AWS Academy
+
+QA and PROD both run in AWS Academy, in separate accounts. Academy does not allow creating roles, so the only role is
+`LabRole`. The minimum supported setup is:
+
+| Part | Configuration | What limits it |
+|---|---|---|
+| ECS execution | `LabRole`. In PROD only with `academy_lab_role = true` | Used by ECS to pull images, read secrets and write logs. Containers do not receive it |
+| ECS tasks | No task role | Application containers have no AWS credentials |
+| Storage broker | `LabInstanceProfile` on two private hosts | The broker gets a 15-minute session for the photo prefix only. Its service cannot reach the instance metadata |
+| Database restore | Temporary private bucket | Short signed addresses only |
+| Accounts | QA and PROD are different | A QA credential cannot reach PROD |
+
+**Remaining risk:** Academy offers no way to separate permissions between hosts. Someone who takes full control of a
+broker or data host gets `LabRole`, including the secrets of that environment. An account outside Academy, with one role
+per service, removes it.
+
+The scoped session was proven in the QA account (`docs/hm-36-s3-fargate-access.md`). Confirm it again in each new one.

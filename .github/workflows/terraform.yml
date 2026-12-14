@@ -7,6 +7,7 @@ on:
       - qa
       - prod
     paths:
+      - "infrastructure/storage-broker/**"
       - "infrastructure/terraform/**"
       - "infrastructure/database-bootstrap/**"
       - "automation/n8n/db/**"
@@ -61,6 +62,12 @@ jobs:
 
       - name: Validate configuration
         run: terraform -chdir=infrastructure/terraform/stacks/platform validate
+
+      - name: Test the storage broker module with a mocked provider
+        working-directory: infrastructure/terraform/modules/storage-broker
+        run: |
+          terraform init -backend=false
+          terraform test
 
       - name: Test the existing Identity deployment definition with a mocked provider
         working-directory: infrastructure/terraform/stacks/platform

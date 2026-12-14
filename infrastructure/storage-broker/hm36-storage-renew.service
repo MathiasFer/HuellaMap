@@ -1,0 +1,16 @@
+[Unit]
+Description=HuellaMap storage broker server certificate renewal
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/hm36-storage/broker.env
+ExecStart=/opt/hm36-storage/venv/bin/python /opt/hm36-storage/renew_server_certificate.py
+NoNewPrivileges=yes
+# Reads the issuer's private CA and gives the new files to the broker group. Needs no network.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_CHOWN
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ReadWritePaths=/etc/hm36-storage

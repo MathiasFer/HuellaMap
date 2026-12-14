@@ -10,3 +10,12 @@ output "data_security_group_id" {
 output "frontend_bucket" {
   value = module.frontend_s3.bucket_id
 }
+output "storage_broker_origin" {
+  value = one(module.storage_broker[*].origin)
+}
+output "storage_broker_security_group_id" {
+  value = one(module.storage_broker[*].security_group_id)
+}
+output "storage_broker_reports_secrets" {
+  value = try(module.storage_broker[0].reports_secrets, {})
+}
