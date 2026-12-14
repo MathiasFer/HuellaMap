@@ -87,6 +87,8 @@ def main():
     (directory / "server.key").write_text(pem_key(server_key))
     shutil.copy2(current / "clients-ca.crt", directory / "clients-ca.crt")
     try:
+        # The umask removes the group bits given to mkdir, and the broker reads as that group.
+        os.chmod(directory, 0o750)
         shutil.chown(directory, group="hm36-storage")
         for name in ("server.crt", "server.key", "clients-ca.crt"):
             os.chmod(directory / name, 0o640)

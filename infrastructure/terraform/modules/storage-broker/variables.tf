@@ -79,6 +79,20 @@ variable "ami_id" {
   }
 }
 
+# AWS Academy does not allow creating roles. The hosts use the existing one, and the broker only receives a
+# 15-minute session limited to the photo prefix (credential_agent.py). Its service cannot reach the metadata.
+variable "instance_profile_name" {
+  description = "Existing instance profile of the hosts."
+  type        = string
+  default     = "LabInstanceProfile"
+}
+
+variable "role_name" {
+  description = "Existing role of that profile, which must be able to assume itself with a session policy."
+  type        = string
+  default     = "LabRole"
+}
+
 variable "instance_type" {
   description = "Broker host instance type."
   type        = string

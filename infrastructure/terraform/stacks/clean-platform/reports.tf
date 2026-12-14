@@ -38,10 +38,12 @@ module "reports_ecs_intermediary" {
   name            = "${var.project_name}-${var.environment}-reports"
   project_name    = var.project_name
   clean_bootstrap = true
-  environment     = var.environment
-  account_id      = var.expected_account_id
-  region          = var.aws_region
-  repository_url  = module.ecr.repository_urls["reports-service"]
+
+  academy_lab_role = var.academy_lab_role
+  environment      = var.environment
+  account_id       = var.expected_account_id
+  region           = var.aws_region
+  repository_url   = module.ecr.repository_urls["reports-service"]
   config = merge(var.reports_ecs_intermediary, {
     image_digest = lookup(var.release_images, "reports-service", null)
     }, {

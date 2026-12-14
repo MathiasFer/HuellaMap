@@ -38,7 +38,7 @@ resource "terraform_data" "guard" {
         ) : local.intermediary ? (
         var.region == "us-east-1" && (var.clean_bootstrap || var.environment == "qa") &&
         (var.clean_bootstrap ? startswith(var.config.execution_role_arn, local.role_path) : var.config.execution_role_arn == local.lab_role) &&
-        (var.environment == "qa" || basename(var.config.execution_role_arn) != "LabRole") &&
+        (var.environment == "qa" || var.academy_lab_role || basename(var.config.execution_role_arn) != "LabRole") &&
         var.config.task_role_arn == null
         ) : (
         startswith(var.config.execution_role_arn, local.role_path) &&

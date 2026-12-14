@@ -59,6 +59,7 @@ class Storage:
                     config=Config(signature_version="s3v4", connect_timeout=3, read_timeout=5,
                                   retries={"total_max_attempts": 1}, max_pool_connections=16,
                                   s3={"addressing_style": "virtual"}),
+                    endpoint_url=f"https://s3.{os.environ['AWS_REGION']}.amazonaws.com",
                 )
                 self.current, self.expiry, self.stamp = client, expiry, stamp
             remaining = int((self.expiry - now).total_seconds())

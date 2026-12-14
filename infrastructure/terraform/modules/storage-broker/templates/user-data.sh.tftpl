@@ -52,8 +52,7 @@ cat > /etc/hm36-storage/broker.env <<ENV
 STORAGE_BIND_ADDRESS=$${bind_address}
 STORAGE_BUCKET='${bucket_name}'
 STORAGE_PREFIX='${object_prefix}'
-STORAGE_SCOPE=clean
-STORAGE_PARAMETER_PREFIX='${certificate_prefix}'
+STORAGE_ROLE_ARN='${role_arn}'
 STORAGE_CERTIFICATE_PATH=/etc/hm36-storage
 STORAGE_SERVER_DNS='${dns_name}'
 AWS_REGION='${region}'

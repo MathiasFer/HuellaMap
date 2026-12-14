@@ -3,13 +3,10 @@ locals {
     primary   = var.subnet_ids[0]
     secondary = var.subnet_ids[1]
   }
-  bucket_arn    = "arn:${var.partition}:s3:::${var.bucket_name}"
-  parameter_arn = "arn:${var.partition}:ssm:${var.region}:${var.account_id}:parameter${var.certificate_parameter_prefix}"
   reports_secret_prefix = coalesce(
     var.reports_secret_parameter_prefix,
     "${var.certificate_parameter_prefix}/reports",
   )
-  reports_parameter_arn = "arn:${var.partition}:ssm:${var.region}:${var.account_id}:parameter${local.reports_secret_prefix}"
   broker_files = [
     "certificate_bootstrap.py",
     "client_certificate.py",
@@ -136,61 +133,6 @@ resource "aws_vpc_security_group_egress_rule" "host_ntp" {
   to_port           = 123
 }
 
-data "aws_iam_policy_document" "broker" {
-  statement {
-    sid       = "PhotoPrefixObjects"
-    effect    = "Allow"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["${local.bucket_arn}/${var.object_prefix}*"]
-  }
-
-  statement {
-    sid       = "BrokerCertificateParameters"
-    effect    = "Allow"
-    actions   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:PutParameter"]
-    resources = distinct(["${local.parameter_arn}/*", "${local.reports_parameter_arn}/*"])
-  }
-
-  statement {
-    sid       = "UseSsmEncryptionKey"
-    effect    = "Allow"
-    actions   = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"]
-    resources = ["*"]
-
-    condition {
-      test     = "StringEquals"
-      variable = "kms:ViaService"
-      values   = ["ssm.${var.region}.amazonaws.com"]
-    }
-  }
-}
-
-resource "aws_iam_role" "broker" {
-  name        = "${var.name}-host"
-  description = "Storage broker host identity scoped to the photo prefix and certificate parameters"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "ec2.amazonaws.com" }
-      Action    = "sts:AssumeRole"
-    }]
-  })
-  tags = var.tags
-}
-
-resource "aws_iam_role_policy" "broker" {
-  name   = "${var.name}-boundary"
-  role   = aws_iam_role.broker.id
-  policy = data.aws_iam_policy_document.broker.json
-}
-
-resource "aws_iam_instance_profile" "broker" {
-  name = "${var.name}-host"
-  role = aws_iam_role.broker.name
-  tags = var.tags
-}
-
 resource "aws_lb" "this" {
   name                             = var.name
   internal                         = true
@@ -248,7 +190,7 @@ resource "aws_instance" "this" {
   subnet_id                   = each.value
   associate_public_ip_address = var.associate_public_ip_address
   vpc_security_group_ids      = [aws_security_group.host.id]
-  iam_instance_profile        = aws_iam_instance_profile.broker.name
+  iam_instance_profile        = var.instance_profile_name
   user_data_base64            = local.user_data[each.key]
   user_data_replace_on_change = true
   monitoring                  = false
@@ -268,7 +210,7 @@ resource "aws_instance" "this" {
 
   tags = merge(var.tags, { Name = "${var.name}-${each.key}" })
 
-  depends_on = [terraform_data.guard, aws_iam_instance_profile.broker]
+  depends_on = [terraform_data.guard]
 }
 
 locals {
@@ -282,6 +224,7 @@ locals {
       certificate_prefix    = var.certificate_parameter_prefix
       reports_secret_prefix = local.reports_secret_prefix
       dns_name              = aws_lb.this.dns_name
+      role_arn              = "arn:${var.partition}:iam::${var.account_id}:role/${var.role_name}"
     })
   }
   user_data = {

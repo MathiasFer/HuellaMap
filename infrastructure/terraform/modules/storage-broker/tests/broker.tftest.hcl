@@ -75,7 +75,7 @@ run "qa_two_az_private_broker" {
       aws_instance.this["secondary"].metadata_options[0].http_tokens == "required" &&
       aws_instance.this["secondary"].root_block_device[0].encrypted &&
       length(aws_instance.this["primary"].user_data_base64) > 0 &&
-      length(aws_instance.this["primary"].user_data_base64) <= 16384
+      length(aws_instance.this["primary"].user_data_base64) <= 21848
     )
     error_message = "Broker hosts must require IMDSv2, encrypted root volumes and fit EC2 user data."
   }
@@ -147,7 +147,7 @@ run "prod_uses_account_scoped_inputs" {
 
   assert {
     condition = (
-      aws_iam_role.broker.name == "huellamap-prod-storage-broker-host" &&
+      strcontains(local.user_data_rendered["primary"], "STORAGE_ROLE_ARN='arn:aws:iam::222222222222:role/LabRole'") &&
       length(aws_vpc_security_group_ingress_rule.nlb_client) == 0 &&
       output.renewer_image == var.renewer_image
     )

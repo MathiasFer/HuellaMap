@@ -92,3 +92,23 @@ run "fresh_prod_account" {
     error_message = "The clean photos bucket must block public access."
   }
 }
+
+run "prod_rejects_lab_role_without_the_academy_decision" {
+  command = plan
+
+  variables {
+    identity_ecs = {
+      rds_ca_sha256         = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      hostname              = "prod.example.org"
+      execution_role_arn    = "arn:aws:iam::222222222222:role/LabRole"
+      database_password_arn = "arn:aws:ssm:us-east-1:222222222222:parameter/huellamap/prod/identity-service/DB_PASSWORD"
+    }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "222222222222" }
+  }
+
+  expect_failures = [terraform_data.academy_guard]
+}
