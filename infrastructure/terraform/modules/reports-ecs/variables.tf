@@ -95,12 +95,15 @@ variable "alb_security_group_id" {
   type = string
 }
 
+# Only the synthetic service of the previous platform stack needs its own listener.
 variable "closed_listener_port" {
-  type = number
+  type    = number
+  default = null
 }
 
 variable "open_alb_listener_ports" {
-  type = list(number)
+  type    = list(number)
+  default = []
 }
 
 variable "data_security_group_id" {

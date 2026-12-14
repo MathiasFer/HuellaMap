@@ -184,6 +184,9 @@ Approved by the owner on 2026-12-14:
    - Delete both from `dev` and `qa`. Only leaving them out of `prod` is not enough: the final `qa` -> `prod` merge,
      which deployment requires, would bring them back.
 
+   Done in `dev`. `tests/storage-broker/` keeps the two tests of the broker that stays. The HM-36 documents still mention
+   the deleted files as history; they are in Git before this change.
+
 Changes to the sequence when the pending branches reach `qa`:
 
 | Content | Increment |
