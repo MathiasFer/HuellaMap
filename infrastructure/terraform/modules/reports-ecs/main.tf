@@ -231,5 +231,7 @@ resource "aws_ecs_service" "this" {
     aws_vpc_security_group_ingress_rule.data_from_task,
     aws_vpc_security_group_egress_rule.intermediary,
     aws_vpc_security_group_ingress_rule.intermediary,
+    aws_vpc_security_group_egress_rule.events,
+    aws_vpc_security_group_ingress_rule.events,
   ]
 }

@@ -1,5 +1,6 @@
 locals {
-  identity_path = "/run/reports-storage/client.p12"
+  intermediary_launch = replace(file("${path.module}/launch-intermediary.sh"), "\r\n", "\n")
+  identity_path       = "/run/reports-storage/client.p12"
   identity_mount = [{
     sourceVolume  = "storage-identity"
     containerPath = "/run/reports-storage"
@@ -20,7 +21,7 @@ locals {
     mountPoints = local.identity_mount
     dependsOn   = [{ containerName = "identity-volume-init", condition = "SUCCESS" }]
     entryPoint  = ["/bin/sh", "-ec"]
-    command     = [replace(file("${path.module}/launch-intermediary.sh"), "\r\n", "\n")]
+    command     = [local.events_launch == "" ? local.intermediary_launch : "${local.events_launch}${local.intermediary_launch}"]
     environment = [for name, value in merge(var.config.environment, {
       AWS_EC2_METADATA_DISABLED       = "true"
       HUELLAMAP_STORAGE_PROVIDER      = "broker"
@@ -30,8 +31,8 @@ locals {
       REPORTS_STORAGE_BROKER_IDENTITY = local.identity_path
       REPORTS_STORAGE_BROKER_TRUST    = "/tmp/reports-broker-trust.p12"
       REPORTS_RDS_CA_SHA256           = try(var.config.intermediary.rds_ca_sha256, "")
-    }) : { name = name, value = value }]
-    secrets = [for name, arn in var.config.secrets : { name = name, valueFrom = arn } if name != "BROKER_RENEWAL_CA"]
+    }, local.events_environment) : { name = name, value = value }]
+    secrets = [for name, arn in merge(var.config.secrets, local.events_secrets) : { name = name, valueFrom = arn } if name != "BROKER_RENEWAL_CA"]
   }
   broker_sidecars = [
     {

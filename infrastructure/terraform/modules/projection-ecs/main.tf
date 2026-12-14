@@ -4,7 +4,7 @@ locals {
   environments = merge({
     format("%s_DB_URL", local.prefix)             = "jdbc:postgresql://${var.rds_host}:5432/${var.service}?sslmode=verify-full&sslrootcert=/app/rds/bundle.pem"
     format("%s_DB_USER", local.prefix)            = var.config.database_user
-    format("%s_CONSUMER_ENABLED", local.prefix)   = "false"
+    format("%s_CONSUMER_ENABLED", local.prefix)   = tostring(var.config.consumer_enabled)
     format("%s_SWAGGER_UI_ENABLED", local.prefix) = "false"
     KAFKA_BOOTSTRAP_SERVERS                       = var.config.kafka_bootstrap
     OIDC_ISSUER_URI                               = var.issuer
