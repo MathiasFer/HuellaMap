@@ -383,7 +383,28 @@ class DeliveryTest(unittest.TestCase):
                 "resource_changes": [{"address": a, "mode": "managed", "change": c} for a, c in rows.items()]}
         self.assertEqual(len(qa_release.validate(deepcopy(plan), manifest)), len(rows))
 
-        identity = 'aws_ecs_task_definition.qa_identity["live"]'
+        # The approved Reports runtime setting may be added with its exact value, and nothing else.
+        reports = "module.reports_ecs_intermediary[0].aws_ecs_task_definition.this"
+        host = qa_release.APPROVED_ENVIRONMENT["reports-service"]["REPORTS_STORAGE_BROKER_SIGNING_HOST"]
+
+        def with_environment(address, environment):
+            altered = deepcopy(rows)
+            containers = qa_release.json.loads(altered[address]["after"]["container_definitions"])
+            containers[0]["environment"] = environment
+            altered[address]["after"]["container_definitions"] = qa_release.json.dumps(containers)
+            return {**plan, "resource_changes": [{"address": a, "mode": "managed", "change": c}
+                                                 for a, c in altered.items()]}
+
+        signing = {"name": "REPORTS_STORAGE_BROKER_SIGNING_HOST", "value": host}
+        self.assertEqual(len(qa_release.validate(with_environment(reports, [signing]), manifest)), len(rows))
+        for label, address, environment in (
+                ("other host", reports, [{**signing, "value": "evil.s3.us-east-1.amazonaws.com"}]),
+                ("extra setting", reports, [signing, {"name": "REPORTS_DEBUG", "value": "true"}]),
+                ("other service", identity_address := 'aws_ecs_task_definition.qa_identity["live"]', [signing])):
+            with self.subTest(label), self.assertRaises(ValueError):
+                qa_release.validate(with_environment(address, environment), manifest)
+
+        identity = identity_address
         mutations = {
             "fault injection was on": lambda r: r[identity]["before"].update(enable_fault_injection=True),
             "fault injection configured": lambda r: r[identity]["after"].update(enable_fault_injection=True),

@@ -101,6 +101,8 @@ reports_ecs_intermediary = {
     OIDC_JWKS_URI           = "https://qa.huellamap.dynv6.net/auth/realms/huellamap/protocol/openid-connect/certs"
     REPORTS_DB_URL          = "jdbc:postgresql://huellamap-qa-postgres.cqarz6u49ade.us-east-1.rds.amazonaws.com:5432/reports?sslmode=verify-full&sslrootcert=/tmp/reports-rds.pem"
     REPORTS_DB_USER         = "reports"
+    # Host of the URLs the QA storage broker presigns (virtual-hosted, us-east-1) for its only bucket.
+    REPORTS_STORAGE_BROKER_SIGNING_HOST = "huellamap-reports-qa-485209667102.s3.us-east-1.amazonaws.com"
   }
   execution_role_arn = "arn:aws:iam::485209667102:role/LabRole"
   forward_reports    = true
