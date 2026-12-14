@@ -35,7 +35,7 @@ output "https_listener_arn" {
 
 output "target_group_arn" {
   description = "ARN of the target group referenced by default_target_group_key"
-  value       = aws_lb_target_group.this[var.default_target_group_key].arn
+  value       = try(aws_lb_target_group.this[var.default_target_group_key].arn, null)
 }
 
 output "target_group_arns" {
@@ -45,7 +45,7 @@ output "target_group_arns" {
 
 output "target_group_arn_suffix" {
   description = "ARN suffix of the default target group, used to build CloudWatch metric dimensions"
-  value       = aws_lb_target_group.this[var.default_target_group_key].arn_suffix
+  value       = try(aws_lb_target_group.this[var.default_target_group_key].arn_suffix, null)
 }
 
 output "target_group_names" {

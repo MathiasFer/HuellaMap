@@ -32,7 +32,7 @@ resource "aws_lb_listener_rule" "intermediary_public" {
     target_group_arn = aws_lb_target_group.this.arn
   }
   condition {
-    host_header { values = ["qa.huellamap.dynv6.net"] }
+    host_header { values = [each.value.public_hostname] }
   }
   condition {
     path_pattern { values = local.reports_paths }
