@@ -87,7 +87,9 @@ for var in CANDIDATE_WORK CANDIDATE_ORIGIN CANDIDATE_ADMIN_PASSWORD CANDIDATE_S3
            CANDIDATE_REPORTS_IMAGE CANDIDATE_SEARCH_IMAGE CANDIDATE_ANALYTICS_IMAGE; do
   [[ -n "${!var}" ]] || { echo "$var is not set; refusing to start the candidate stack"; exit 1; }
 done
-"${COMPOSE[@]}" up -d --wait --wait-timeout 600 "${services[@]}" gateway >/dev/null || { "${COMPOSE[@]}" ps; "${COMPOSE[@]}" logs --tail 60; exit 1; }
+# The gateway goes last: nginx stops if it starts before the services it names exist.
+{ "${COMPOSE[@]}" up -d --wait --wait-timeout 600 "${services[@]}" &&
+  "${COMPOSE[@]}" up -d --wait --wait-timeout 120 gateway; } >/dev/null || { "${COMPOSE[@]}" ps; "${COMPOSE[@]}" logs --tail 60; exit 1; }
 
 # Wait for the Spring services through the gateway (they have no container health check).
 for service in "${services[@]}"; do
