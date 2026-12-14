@@ -166,7 +166,8 @@ def seal(manifest, commit, run_id, results, now, attempt="1", candidate=None):
         "candidate": candidate,
     }
     manifest["validated"] = True
-    manifest["validated_at"] = now.isoformat()
+    # The release manifest schema (scripts/lib/release.sh) accepts only YYYY-MM-DDTHH:MM:SSZ.
+    manifest["validated_at"] = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def verify(manifest, attested, commit, run_id, now, target=None):

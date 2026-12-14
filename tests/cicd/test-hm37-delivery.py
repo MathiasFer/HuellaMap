@@ -92,6 +92,8 @@ class DeliveryTest(unittest.TestCase):
 
     def test_exact_candidate_staleness_environment_and_digest(self):
         evidence.seal(self.candidate, self.head, "10", self.results, self.now, candidate=self.pre)
+        # Same pattern as manifest_validate in scripts/lib/release.sh (Deploy QA run 49197010974 failed on it).
+        self.assertRegex(self.candidate["validated_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         attested = deepcopy(self.candidate)
         evidence.verify(self.candidate, attested, self.head, "10", self.now)
         for commit, run, now in ((self.head, "11", self.now), ("b" * 40, "10", self.now),
@@ -423,6 +425,34 @@ class DeliveryTest(unittest.TestCase):
                     {"address": reports, "mode": "managed", "deposed": "00000001",
                      "change": {"actions": ["update"], "before": {"family": "family", "revision": 1},
                                 "after": {"family": "family"}}}]})):
+            with self.subTest(label), self.assertRaises(ValueError):
+                qa_release.validate(broken, manifest)
+
+        # The geocoding path may be added to the two Reports listener rules, and nothing else.
+        def rule(paths, host=True, **extra):
+            empty = {"host_header": [], "http_header": [], "http_request_method": [], "path_pattern": [],
+                     "query_string": [], "source_ip": []}
+            conditions = [{**empty, "path_pattern": [{"values": paths}]}]
+            if host:
+                conditions.insert(0, {**empty, "host_header": [{"values": ["qa.huellamap.dynv6.net"]}]})
+            return {"priority": 241, "listener_arn": "arn:listener", "condition": conditions, **extra}
+
+        def with_routes(before_paths, after_paths, host=True, **after_extra):
+            routes = [{"address": address, "mode": "managed", "change": {
+                "actions": ["update"], "before": rule(before_paths, host="public" in address),
+                "after": rule(after_paths, host=host and "public" in address, **after_extra), "after_unknown": {}}}
+                for address in qa_release.REPORTS_ROUTE_RULES]
+            return {**plan, "resource_changes": plan["resource_changes"] + routes}
+
+        current = ["/api/reports", "/api/reports/*"]
+        self.assertEqual(len(qa_release.validate(with_routes(current, current + ["/api/geocoding/*"]), manifest)),
+                         len(rows) + 2)
+        for label, broken in (
+                ("other path", with_routes(current, current + ["/api/admin/*"])),
+                ("geocoding and another path", with_routes(current, current + ["/api/geocoding/*", "/*"])),
+                ("removed path", with_routes(current, ["/api/reports", "/api/geocoding/*"])),
+                ("host dropped", with_routes(current, current + ["/api/geocoding/*"], host=False)),
+                ("priority", with_routes(current, current + ["/api/geocoding/*"], priority=1))):
             with self.subTest(label), self.assertRaises(ValueError):
                 qa_release.validate(broken, manifest)
 

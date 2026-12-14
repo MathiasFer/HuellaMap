@@ -1,6 +1,7 @@
 locals {
   intermediary_routes = var.intermediary_routes == null ? {} : { live = var.intermediary_routes }
-  reports_paths       = try(var.intermediary_routes.forward, false) ? ["/api/reports", "/api/reports/*"] : ["/__hm36_reports_parked"]
+  # Reports also serves /api/geocoding/* (SecurityConfig); once forwarded, EC2 no longer runs Reports.
+  reports_paths = try(var.intermediary_routes.forward, false) ? ["/api/reports", "/api/reports/*", "/api/geocoding/*"] : ["/__hm36_reports_parked"]
 }
 
 resource "aws_lb_target_group" "intermediary_api" {
