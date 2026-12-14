@@ -173,11 +173,38 @@ Suggested order: web, Groq, Search/Analytics routing, then HM-47 (#72, open) for
 
 Blockers 1 to 4 block **deployment**, not review or merge of the increments.
 
-## 10. Decisions needed
+## 10. Decisions
 
-1. Accept 53 increments averaging 1,519 lines, or split towards about 80.
-2. Deliver or exclude QA-only material (48, 49: 2,430 lines). Excluding it breaks the final tree-equality check unless the exclusion is declared.
-3. Search and Analytics for the browser: public load balancer path or API Gateway URL.
+Approved by the owner on 2026-12-14:
+
+1. The 53 increments are a flexible baseline. Split or join them when the reviewed content requires it.
+2. The QA-only pilots (48 and 49) are excluded once it is safe. The safe order is:
+   - 49 (`tests/poc/`) has no dependents outside the pilots.
+   - 48 holds the only Terraform for the storage broker, which stays. Extract the broker module first.
+   - Delete both from `dev` and `qa`. Only leaving them out of `prod` is not enough: the final `qa` -> `prod` merge,
+     which deployment requires, would bring them back.
+
+Changes to the sequence when the pending branches reach `qa`:
+
+| Content | Increment |
+|---|---|
+| `infrastructure/terraform/stacks/clean-platform/` (`d3ae015`) | New 54, after 32-36 |
+| `scripts/run-reports-ecs-task.py`, `tests/cicd/test-reports-migration.py` (recovery branch) | 46 |
+| `ReportsMigration` and its test (recovery branch) | 08 and 09, by the current rules |
+
+### Publishing the new policy
+
+The policy on `dev` accepts only `feature/HM-<n>-slug`, and `pull_request` checks run the workflow of the merged tree.
+A `maintenance/*` PR would therefore be approved by the very rule it adds. To avoid that, the first PR must satisfy the
+**current** policy:
+
+1. Reopen HM-37 (Selective CI/CD and Terraform Automation). No new Jira issue is needed.
+2. PR 1 to `dev`: new branch `feature/HM-37-delivery-policy-bootstrap`, title `HM-37: ...`. It contains `7a754b9`, `e47ab11`,
+   `df1f7d2` and `867e6d4`. The other reviewer approves it, although GitHub does not require that yet.
+3. Use a **merge commit**, not squash or rebase. The two branches below start from `7a754b9`.
+4. From then on the new policy applies. PR 2: `maintenance/clean-terraform-bootstrap`. PR 3: `maintenance/deployment-recovery`, when finished.
+5. `dev` -> `qa` as usual, with its eight required checks. The merged tree has no `push` trigger in Deploy QA, so it does not deploy.
+6. Increment 01 can start after the settings of section 7.1 and `PROD_RELEASE_BRANCH` are in place.
 
 ## Appendix: path rules
 

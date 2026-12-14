@@ -200,3 +200,29 @@ Approved by the owner on 2026-12-14:
 | 8 | All 13 manual configurations automated | Section 5. The external DNS record stays outside the account and is verified by the bootstrap |
 
 Implementing the rebuild needs separate approval.
+
+## 12. Remaining implementation
+
+Base: `d3ae015` already provides the clean root for QA and PROD: network, two load balancers, ECR, RDS, photo bucket,
+Identity, Reports, projections and HTTP API. Its tests use a mocked provider. Every task below stays offline: module tests
+with QA and PROD inputs, no AWS access.
+
+| Group | Task | Deliverable | Depends on | Section 5 items |
+|---|---|---|---|---|
+| A | A1 Storage broker | Module extracted from the pilot (two hosts, NLB), any account, certificate issue and renewal, renewer image, access limited to the photo prefix | `d3ae015` | 9 |
+| A | A2 Data host | Module with Kafka (mTLS, ACLs, topic, persistent logs), Elasticsearch over HTTPS with its scoped user, and the n8n runtime and proxy; survives a restart | `d3ae015` | 1, 2, 4, 5 |
+| A | A3 Web on Fargate | Image built from the tested web bundle, service, public default route. The container proxies `/api/search` and `/api/analytics` to the HTTP API | `d3ae015` | - |
+| A | A4 Account prerequisites | State backend, roles, certificate, generated SSM secrets from one list, GitHub environments and variables | `d3ae015` | 8, 12, 13 |
+| B | B1 Database bootstrap | One idempotent task: databases, roles, grants, PostGIS, n8n schema; then restore or migrate | A4, Flyway work | 6, 7 |
+| B | B2 CI adapter | Release images passed to the clean root; account and names as inputs in workflow, plan and runtime checks; CI validates `clean-platform` | Rollback and Flyway merged (same files) | - |
+| C | C1 Realm reconciliation | First administrator, client scopes including `search-service-audience`, redirect addresses | B1 | 11 |
+| C | C2 n8n deployment | Workflow and credentials on PostgreSQL | A2, B1 | 10 |
+| C | C3 Event activation (HM-47) | Separate switches for outbox, consumers and n8n; Reports producer TLS; backfill | A2, B2 | - |
+| D | D1 Bootstrap runner | Runs section 7 in order, can be repeated, ends with a plan without changes | All above | - |
+| D | D2 Pilot removal | Delete increments 48 and 49 and the 18080 listener | A1 | - |
+
+A1 to A4 touch different directories and can run in parallel. Only `clean-platform` wiring is shared: one `.tf` file per
+task avoids conflicts. The photo bucket (item 3) is already covered; versioning is still undecided.
+
+Adding the web image changes the candidate and release evidence. Agree that contract with the promotion owner before A3
+edits `candidate-images.py`, `candidate-evidence.py` or `release-evidence.py`.
