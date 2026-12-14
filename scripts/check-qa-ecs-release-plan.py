@@ -77,7 +77,9 @@ def container_settings(entries):
 def validate(plan, manifest):
     require(plan.get("complete") is True and not plan.get("errored"), "Incomplete Terraform plan")
     expected = images(manifest)
-    managed = {row["address"]: row["change"] for row in plan["resource_changes"] if row["mode"] == "managed"}
+    rows = [row for row in plan["resource_changes"] if row["mode"] == "managed"]
+    managed = {row["address"]: row["change"] for row in rows if not row.get("deposed")}
+    deposed = [row for row in rows if row.get("deposed")]
     allowed = set()
     for service, (task, ecs, container) in BINDINGS.items():
         require(task in managed and ecs in managed, f"Missing canonical resources for {service}")
@@ -110,7 +112,25 @@ def validate(plan, manifest):
     for address, change in managed.items():
         require(change["actions"] == ["no-op"] or address in allowed,
                 f"Unexpected planned resource action: {address}")
+    check_deposed(deposed, managed, allowed)
     return sorted(allowed)
+
+
+def check_deposed(deposed, managed, allowed):
+    """A create_before_destroy apply that stops early leaves the previous task definition revision deposed.
+    The only approved deposed action is deregistering such a revision of a task definition this release
+    replaces, from the same family; Terraform does it after the services move to the new revision."""
+    for row in deposed:
+        address, change = row["address"], row["change"]
+        current = managed.get(address)
+        require(".aws_ecs_task_definition." in f".{address}" and address in allowed and current is not None,
+                f"Unexpected deposed object: {address}")
+        require(change["actions"] == ["delete"] and change.get("after") is None,
+                f"Unexpected action on deposed object: {address}")
+        old = change.get("before") or {}
+        require(old.get("family") and old.get("family") == (current.get("before") or {}).get("family")
+                and old.get("revision") != (current.get("before") or {}).get("revision"),
+                f"Deposed object is not a previous revision of {address}")
 
 
 KAFKA_TLS_PORT = 9094

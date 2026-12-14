@@ -330,7 +330,7 @@ class DeliveryTest(unittest.TestCase):
         def task(before_containers, after_containers, volume=None):
             state = {"cpu": "512", "requires_compatibilities": ["FARGATE"], "enable_fault_injection": False,
                      "runtime_platform": [{"cpu_architecture": "X86_64", "operating_system_family": "LINUX"}],
-                     "arn": "arn:1", "revision": 1}
+                     "arn": "arn:1", "revision": 2, "family": "family"}
             unknown = {"arn": True, "arn_without_revision": True, "id": True, "revision": True,
                        "enable_fault_injection": True, "requires_compatibilities": [False], "runtime_platform": [{}]}
             before = {**state, "container_definitions": qa_release.json.dumps(before_containers)}
@@ -403,6 +403,28 @@ class DeliveryTest(unittest.TestCase):
                 ("other service", identity_address := 'aws_ecs_task_definition.qa_identity["live"]', [signing])):
             with self.subTest(label), self.assertRaises(ValueError):
                 qa_release.validate(with_environment(address, environment), manifest)
+
+        # A stopped create_before_destroy apply leaves previous revisions deposed (observed in QA).
+        def with_deposed(address, **override):
+            before = {"family": "family", "revision": 1, "cpu": "512", "container_definitions": "[]", **override}
+            return {**plan, "resource_changes": plan["resource_changes"] + [
+                {"address": address, "mode": "managed", "deposed": "00000001",
+                 "change": {"actions": ["delete"], "before": before, "after": None, "after_unknown": {}}}]}
+
+        search = 'module.projection_ecs["search"].aws_ecs_task_definition.this'
+        self.assertEqual(len(qa_release.validate(with_deposed(reports), manifest)), len(rows))
+        self.assertEqual(len(qa_release.validate(with_deposed(search), manifest)), len(rows))
+        for label, broken in (
+                ("other family", with_deposed(reports, family="other")),
+                ("current revision", with_deposed(reports, revision=2)),
+                ("service", with_deposed("module.reports_ecs_intermediary[0].aws_ecs_service.this")),
+                ("unrelated", with_deposed("aws_ecs_task_definition.unrelated")),
+                ("not deleted", {**plan, "resource_changes": plan["resource_changes"] + [
+                    {"address": reports, "mode": "managed", "deposed": "00000001",
+                     "change": {"actions": ["update"], "before": {"family": "family", "revision": 1},
+                                "after": {"family": "family"}}}]})):
+            with self.subTest(label), self.assertRaises(ValueError):
+                qa_release.validate(broken, manifest)
 
         identity = identity_address
         mutations = {
