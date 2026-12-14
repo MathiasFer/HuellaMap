@@ -769,7 +769,8 @@ jobs:
           environment_name=qa
           base="/huellamap/${environment_name}/app/releases"
           release_id="$(jq -r .release_id dist/release.json)"
-          manifest_value="$(cat dist/release.json)"
+          # Compact JSON: the sealed QA manifest exceeds the 4096-byte SSM Standard limit when indented.
+          manifest_value="$(jq -c . dist/release.json)"
 
           existing="$(aws ssm get-parameter --name "$base/$release_id" \
             --query Parameter.Value --output text 2>/dev/null || true)"
