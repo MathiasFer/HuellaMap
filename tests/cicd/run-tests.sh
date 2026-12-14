@@ -23,6 +23,7 @@ run_suite() {
 }
 
 run_suite "account-guard" "$SCRIPT_DIR/test-account-guard.sh"
+run_suite "bootstrap-github-environments" "$SCRIPT_DIR/test-bootstrap-github-environments.py"
 run_suite "bootstrap-secrets" "$SCRIPT_DIR/test-bootstrap-secrets.py"
 run_suite "database-bootstrap" "$SCRIPT_DIR/test-database-bootstrap.sh"
 run_suite "run-database-bootstrap" "$SCRIPT_DIR/test-run-database-bootstrap.py"
