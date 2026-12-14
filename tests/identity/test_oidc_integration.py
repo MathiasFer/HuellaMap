@@ -443,7 +443,10 @@ def check_short_session(discovery, tokens, claims, mode):
         assert_invalid_refresh(discovery, tokens["refresh_token"])
         print("PASS: short SSO idle timeout rejects refresh")
         return
-    time.sleep(max(0, claims["exp"] - time.time() + 1))
+    # The runner and the container may have different wall clocks. Measure elapsed time
+    # locally and use the lifetime issued by Keycloak, which is independent of clock offset.
+    observed = time.monotonic()
+    time.sleep(claims["exp"] - claims["iat"] + 1)
     try:
         open_url(discovery["userinfo_endpoint"], headers={"Authorization": f"Bearer {tokens['access_token']}"})
     except urllib.error.HTTPError as error:
@@ -453,7 +456,7 @@ def check_short_session(discovery, tokens, claims, mode):
     print("PASS: real expired access token rejected by Keycloak userinfo")
     refresh = refresh_tokens(discovery, tokens["refresh_token"])
     # This refresh updates the idle time, but it cannot extend the absolute session deadline.
-    time.sleep(max(0, claims["iat"] + 17 - time.time()))
+    time.sleep(max(0, observed + 17 - time.monotonic()))
     assert_invalid_refresh(discovery, refresh["refresh_token"])
     print("PASS: short absolute SSO maximum rejects refresh despite session activity")
 

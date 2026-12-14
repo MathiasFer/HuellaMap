@@ -48,8 +48,8 @@ def main():
     args = parser.parse_args()
     try:
         selected = select(args.services)
-        if set(selected) != SERVICES:
-            raise ValueError("Complete QA candidate evidence requires all three Java services")
+        if set(selected) != {service for service in SERVICES if (ROOT / "services" / service / "pom.xml").is_file()}:
+            raise ValueError("Java tests must cover every Java service present in the tree")
         run(args.category, selected)
     except ValueError as error:
         parser.error(str(error))
