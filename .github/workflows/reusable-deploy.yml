@@ -25,6 +25,10 @@ on:
         required: false
         type: string
         default: ""
+      frontend_only:
+        description: Restore only the web release and skip EC2 microservice and database activation paths
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -90,6 +94,7 @@ jobs:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
           INSTANCE_IDS: ${{ steps.targets.outputs.instance_ids }}
           PUBLIC_URL: ${{ inputs.public_url }}
+          FRONTEND_ONLY: ${{ inputs.frontend_only }}
         run: |
           set -euo pipefail
           source scripts/lib/ssm-connectivity.sh
@@ -101,6 +106,10 @@ jobs:
           public_url_flag=""
           if [[ -n "$PUBLIC_URL" ]]; then
             public_url_flag="--public-url '$PUBLIC_URL'"
+          fi
+          frontend_only_flag=""
+          if [[ "$FRONTEND_ONLY" == "true" ]]; then
+            frontend_only_flag="--frontend-only"
           fi
 
           mapfile -t instances < <(jq -r '.[]' <<<"$INSTANCE_IDS")
@@ -114,7 +123,7 @@ jobs:
           printf '%s' '$payload_deploy' | base64 -d | gzip -d > /opt/huellamap/app/deploy-services.sh
           chmod 755 /opt/huellamap/app/lib/release.sh
           chmod 700 /opt/huellamap/app/deploy-services.sh
-          /opt/huellamap/app/deploy-services.sh --environment $TARGET_ENVIRONMENT --manifest-b64 '$payload_manifest' $public_url_flag"
+          /opt/huellamap/app/deploy-services.sh --environment $TARGET_ENVIRONMENT --manifest-b64 '$payload_manifest' $public_url_flag $frontend_only_flag"
             params="$(jq -n --arg c "$command" '{commands: [$c]}')"
 
             command_id="$(aws ssm send-command --document-name AWS-RunShellScript \
@@ -154,12 +163,17 @@ jobs:
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
           INSTANCE_IDS: ${{ steps.targets.outputs.instance_ids }}
+          FRONTEND_ONLY: ${{ inputs.frontend_only }}
         run: |
           set -euo pipefail
 
           payload_lib="$(gzip -c scripts/lib/release.sh | base64 -w0)"
           payload_verify="$(gzip -c scripts/verify-deployment.sh | base64 -w0)"
           payload_manifest="$(base64 -w0 dist/release.json)"
+          frontend_only_flag=""
+          if [[ "$FRONTEND_ONLY" == "true" ]]; then
+            frontend_only_flag="--frontend-only"
+          fi
 
           mapfile -t instances < <(jq -r '.[]' <<<"$INSTANCE_IDS")
 
@@ -169,7 +183,7 @@ jobs:
           printf '%s' '$payload_lib' | base64 -d | gzip -d > /opt/huellamap/app/lib/release.sh
           printf '%s' '$payload_verify' | base64 -d | gzip -d > /opt/huellamap/app/verify-deployment.sh
           chmod 755 /opt/huellamap/app/lib/release.sh /opt/huellamap/app/verify-deployment.sh
-          /opt/huellamap/app/verify-deployment.sh --environment $TARGET_ENVIRONMENT --manifest-b64 '$payload_manifest' --timeout 300"
+          /opt/huellamap/app/verify-deployment.sh --environment $TARGET_ENVIRONMENT --manifest-b64 '$payload_manifest' --timeout 300 $frontend_only_flag"
             params="$(jq -n --arg c "$command" '{commands: [$c]}')"
 
             command_id="$(aws ssm send-command --document-name AWS-RunShellScript \

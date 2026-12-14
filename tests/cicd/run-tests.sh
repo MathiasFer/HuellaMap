@@ -33,6 +33,7 @@ run_suite "rds-gate1-recovery" "$SCRIPT_DIR/test-rds-gate1-recovery.py"
 run_suite "ssm-connectivity" "$SCRIPT_DIR/test-ssm-connectivity.sh"
 run_suite "nginx-config" "$SCRIPT_DIR/test-nginx-config.sh"
 run_suite "n8n-deploy" "$SCRIPT_DIR/test-n8n-deploy.sh"
+run_suite "reports-migration" "$SCRIPT_DIR/test-reports-migration.py"
 
 if ((failures > 0)); then
   echo "$failures test file(s) failed."

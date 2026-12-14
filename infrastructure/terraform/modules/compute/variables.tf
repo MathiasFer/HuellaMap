@@ -182,6 +182,12 @@ variable "associate_public_ip_address" {
   default     = true
 }
 
+variable "frontend_only" {
+  description = "Deploy only the web release on boot. Use for fresh ECS/RDS environments without legacy EC2 microservice markers."
+  type        = bool
+  default     = false
+}
+
 variable "tags" {
   description = "Additional tags merged into every resource. Name, Tier and Environment tags are managed by this module."
   type        = map(string)

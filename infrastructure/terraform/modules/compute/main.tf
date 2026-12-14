@@ -6,8 +6,9 @@ locals {
   ami_id = nonsensitive(coalesce(var.ami_id, try(data.aws_ssm_parameter.ami[0].value, "")))
 
   bootstrap = templatefile("${path.module}/templates/user-data.sh.tftpl", {
-    environment = var.environment
-    aws_region  = var.aws_region
+    environment   = var.environment
+    aws_region    = var.aws_region
+    frontend_only = var.frontend_only
 
     # HM-22: the instance bootstraps from the active release manifest in SSM
     # Parameter Store. The deploy script, its library and the static Nginx

@@ -21,13 +21,65 @@ on:
       rollback_release_id:
         description: Previously approved QA release ID for rollback mode
         type: string
+      allow_reports_schema_rollback:
+        description: Explicit approval to roll back the Reports image when the database schema may have advanced
+        type: boolean
+        default: false
+      recovery_approval:
+        description: Approval or incident reference recorded for a Reports schema rollback
+        type: string
+        required: false
+      reports_bootstrap:
+        description: First apply of a fresh Reports service with desired_count=0; migrations run on the next apply
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      operation:
+        description: Release or rollback operation
+        required: true
+        type: string
+      manifest_sha256:
+        description: SHA-256 of the exact QA release.json selected for review
+        required: true
+        type: string
+      qa_run_id:
+        description: Successful Deploy QA run ID for release mode
+        required: false
+        type: string
+        default: ""
+      qa_attempt:
+        description: Successful Deploy QA attempt for release mode
+        required: false
+        type: string
+        default: ""
+      rollback_release_id:
+        description: Previously approved QA release ID for rollback mode
+        required: false
+        type: string
+        default: ""
+      allow_reports_schema_rollback:
+        description: Explicit approval to roll back the Reports image when the database schema may have advanced
+        required: false
+        type: boolean
+        default: false
+      recovery_approval:
+        description: Approval or incident reference recorded for a Reports schema rollback
+        required: false
+        type: string
+        default: ""
+      reports_bootstrap:
+        description: First apply of a fresh Reports service with desired_count=0; migrations run on the next apply
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: deploy-qa
+  group: qa-ecs-terraform
   cancel-in-progress: false
 
 env:
@@ -121,6 +173,27 @@ jobs:
             [[ "$resolved" == "$digest" ]]
           done <<< "$entries"
 
+      - name: Require explicit approval for a Reports schema rollback
+        if: inputs.operation == 'rollback'
+        env:
+          ALLOW_SCHEMA_ROLLBACK: ${{ inputs.allow_reports_schema_rollback }}
+          RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/qa-release"
+          approved="$(jq -er '[.services[] | select(.name == "reports-service") | .digest] | if length == 1 then .[0] else error("missing Reports image") end' "$work/release.json")"
+          task_definition="$(aws ecs describe-services --cluster huellamap-qa-reports --services reports --query 'services[0].taskDefinition' --output text)"
+          [[ -n "$task_definition" && "$task_definition" != None ]]
+          current="$(aws ecs describe-task-definition --task-definition "$task_definition" \
+            --query 'taskDefinition.containerDefinitions[?name==`reports`].image | [0]' --output text)"
+          current_digest="${current##*@}"
+          if [[ "$current_digest" != "$approved" ]]; then
+            [[ "$ALLOW_SCHEMA_ROLLBACK" == true && -n "$RECOVERY_APPROVAL" ]]
+            echo "Reports rollback approved: $RECOVERY_APPROVAL (${current_digest} -> ${approved})." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Reports image is unchanged; no schema rollback approval is required." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Generate, validate and encrypt the exact saved plan
         id: plan
         env:
@@ -144,8 +217,12 @@ jobs:
           status=0
           "${tf[@]}" plan -detailed-exitcode -lock=true -lock-timeout=120s -var-file=../../environments/qa/env.tfvars -var-file="$work/release.tfvars.json" -out="$work/candidate.tfplan" >/dev/null || status=$?
           [[ "$status" == 0 || "$status" == 2 ]] || exit "$status"
+          plan_flag=""
+          if [[ "${{ inputs.operation }}" == "release" && "${{ inputs.reports_bootstrap }}" == "true" ]]; then
+            plan_flag="--bootstrap"
+          fi
           "${tf[@]}" show -json "$work/candidate.tfplan" |
-            python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $plan_flag | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ "$status" == 0 ]]; then
             echo "changes=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -199,6 +276,9 @@ jobs:
           QA_ECS_BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
           EXPECTED_PLAN: ${{ needs.plan.outputs.plan_sha256 }}
           MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
+          OPERATION: ${{ inputs.operation }}
+          ALLOW_SCHEMA_ROLLBACK: ${{ inputs.allow_reports_schema_rollback }}
+          RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
         run: |
           set -euo pipefail
           umask 077
@@ -215,11 +295,44 @@ jobs:
           printf '%s  %s\n' "$MANIFEST_SHA" "$work/release.json" | sha256sum -c -
           tf=(terraform -chdir=infrastructure/terraform/stacks/platform)
           "${tf[@]}" init -input=false -backend-config=../../environments/qa/backend.hcl >/dev/null
-          "${tf[@]}" show -json "$work/candidate.tfplan" | python3 scripts/check-qa-ecs-release-plan.py "$work/release.json"
+          bootstrap_flag=""
+          if [[ "$OPERATION" == "release" && "${{ inputs.reports_bootstrap }}" == "true" ]]; then
+            bootstrap_flag="--bootstrap"
+          fi
+          "${tf[@]}" show -json "$work/candidate.tfplan" |
+            python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $bootstrap_flag
+          migration_mode="${{ inputs.operation == 'rollback' && 'check-rollback' || 'migrate' }}"
+          set +e
+          python3 scripts/run-reports-ecs-task.py \
+            --mode "$migration_mode" \
+            --manifest "$work/release.json" \
+            --cluster huellamap-qa-reports \
+            --service reports \
+            --region us-east-1 \
+            --expected-account 485209667102 \
+            $bootstrap_flag | tee -a "$GITHUB_STEP_SUMMARY"
+          gate_status="${PIPESTATUS[0]}"
+          set -e
+          if [[ "$gate_status" -ne 0 ]]; then
+            if [[ "$OPERATION" == "rollback" && "$ALLOW_SCHEMA_ROLLBACK" == "true" &&
+                  "$gate_status" -eq 3 && -n "$RECOVERY_APPROVAL" ]]; then
+              echo "::warning::Reports schema is ahead; continuing under explicit recovery approval: $RECOVERY_APPROVAL"
+              echo "Reports schema rollback approved: $RECOVERY_APPROVAL" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::Reports schema gate failed (exit $gate_status); the saved Terraform plan was not applied."
+              exit 1
+            fi
+          fi
           if ! "${tf[@]}" apply -input=false -lock=true -lock-timeout=120s "$work/candidate.tfplan" > "$work/apply.log" 2>&1; then
             echo "::error::Saved plan apply failed. Review QA state and prepare a new plan; this workflow never replans during apply."
             exit 1
           fi
-          aws ecs wait services-stable --cluster huellamap-qa-identity-fargate --services huellamap-qa-identity
-          aws ecs wait services-stable --cluster huellamap-qa-reports --services reports
-          python3 scripts/verify-qa-runtime.py "$work/release.json" "$QA_ECS_BINDINGS"
+          reports_desired="$(aws ecs describe-services --cluster huellamap-qa-reports --services reports \
+            --query 'services[0].desiredCount' --output text)"
+          if [[ "$reports_desired" == "0" ]]; then
+            echo "::notice::Reports is parked at desired_count=0; runtime verification will run after the migration scale-up apply."
+          else
+            aws ecs wait services-stable --cluster huellamap-qa-identity-fargate --services huellamap-qa-identity
+            aws ecs wait services-stable --cluster huellamap-qa-reports --services reports
+            python3 scripts/verify-qa-runtime.py "$work/release.json" "$QA_ECS_BINDINGS"
+          fi

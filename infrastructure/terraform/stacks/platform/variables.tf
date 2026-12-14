@@ -333,6 +333,18 @@ variable "compute_associate_public_ip_address" {
   default     = true
 }
 
+variable "compute_frontend_only" {
+  description = "Deploy only the web release on EC2 boot. Use with qa_ecs_require_ec2_fence=false for a fresh ECS/RDS environment."
+  type        = bool
+  default     = false
+}
+
+variable "qa_ecs_require_ec2_fence" {
+  description = "Require the historical EC2 activation markers before starting QA ECS writers. Disable only for a fresh ECS/RDS bootstrap without legacy EC2 microservices."
+  type        = bool
+  default     = true
+}
+
 variable "data_private_ip" {
   description = "Stable private IPv4 address assigned to the data EC2 instance inside the public subnet"
   type        = string
