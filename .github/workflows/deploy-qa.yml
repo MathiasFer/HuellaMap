@@ -655,6 +655,10 @@ jobs:
           aws ssm get-parameter --name "$base/$BASELINE" --query Parameter.Value --output text > "$baseline"
           manifest_validate "$baseline" qa >/dev/null
           jq -e --arg release "$BASELINE" '.validated == true and .release_id == $release' "$baseline" >/dev/null
+          if ! python3 scripts/verify-qa-runtime.py "$baseline" "$QA_ECS_BINDINGS"; then
+            echo "::error::ECS does not match baseline $BASELINE. Run the Rollback workflow for qa (protected qa-ecs-terraform-release operation=rollback) before restoring the frontend; no instances or pointers were changed."
+            exit 1
+          fi
           payload_baseline="$(base64 -w0 "$baseline")"
           asg="huellamap-qa-asg"
           ids="$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$asg" \
@@ -675,7 +679,7 @@ jobs:
           printf '%s' '$payload_deploy' | base64 -d | gzip -d > /opt/huellamap/app/deploy-services.sh
           chmod 755 /opt/huellamap/app/lib/release.sh
           chmod 700 /opt/huellamap/app/deploy-services.sh
-          /opt/huellamap/app/deploy-services.sh --environment qa --manifest-b64 '$payload_baseline'"
+          /opt/huellamap/app/deploy-services.sh --environment qa --manifest-b64 '$payload_baseline' --frontend-only"
             params="$(jq -n --arg c "$command" '{commands: [$c]}')"
             command_id="$(aws ssm send-command --document-name AWS-RunShellScript \
               --instance-ids "$instance_id" \

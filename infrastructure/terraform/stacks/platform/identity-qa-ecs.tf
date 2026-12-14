@@ -26,8 +26,11 @@ locals {
 }
 
 data "aws_ssm_parameter" "qa_identity_compute" {
-  for_each = { for key, config in local.qa_identity : key => config if config.desired_count > 0 }
-  name     = "/huellamap/qa/compute/activation/identity-service"
+  for_each = {
+    for key, config in local.qa_identity : key => config
+    if config.desired_count > 0 && var.qa_ecs_require_ec2_fence
+  }
+  name = "/huellamap/qa/compute/activation/identity-service"
 }
 
 resource "aws_security_group" "qa_identity" {
@@ -212,7 +215,7 @@ resource "aws_ecs_service" "qa_identity" {
 
   lifecycle {
     precondition {
-      condition     = each.value.desired_count == 0 ? true : data.aws_ssm_parameter.qa_identity_compute[each.key].value == "ecs"
+      condition     = each.value.desired_count == 0 || !var.qa_ecs_require_ec2_fence ? true : data.aws_ssm_parameter.qa_identity_compute[each.key].value == "ecs"
       error_message = "Do not start a live ECS writer until EC2 has been fenced and the marker is ecs."
     }
   }

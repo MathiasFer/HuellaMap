@@ -39,7 +39,7 @@ locals {
 }
 
 data "aws_ssm_parameter" "qa_reports_compute" {
-  for_each = local.qa_reports_writers
+  for_each = { for key, config in local.qa_reports_writers : key => config if var.qa_ecs_require_ec2_fence }
   name     = "/huellamap/qa/compute/activation/reports-service"
 }
 
@@ -47,7 +47,7 @@ resource "terraform_data" "qa_reports_writer_guard" {
   for_each = local.qa_reports_writers
   lifecycle {
     precondition {
-      condition     = data.aws_ssm_parameter.qa_reports_compute[each.key].value == "ecs"
+      condition     = !var.qa_ecs_require_ec2_fence ? true : data.aws_ssm_parameter.qa_reports_compute[each.key].value == "ecs"
       error_message = "Fence and stop the QA Reports EC2 writer before enabling any intermediary ECS tasks."
     }
   }

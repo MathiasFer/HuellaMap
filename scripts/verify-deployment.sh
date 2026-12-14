@@ -25,7 +25,7 @@ usage() {
   cat <<'USAGE'
 Usage: verify-deployment.sh --environment <qa|prod>
                             (--manifest-file <path> | --manifest-b64 <base64>)
-                            [--project-dir <path>] [--timeout <seconds>]
+                            [--project-dir <path>] [--timeout <seconds>] [--frontend-only]
 USAGE
 }
 
@@ -34,6 +34,7 @@ manifest_file=""
 manifest_b64=""
 project_dir="/opt/huellamap/app"
 timeout_seconds=300
+frontend_only=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -56,6 +57,10 @@ while [[ $# -gt 0 ]]; do
     --timeout)
       timeout_seconds="${2:-}"
       shift 2
+      ;;
+    --frontend-only)
+      frontend_only=true
+      shift
       ;;
     -h | --help)
       usage
@@ -110,10 +115,14 @@ source "$SCRIPT_DIR/lib/release.sh"
 
 manifest_validate "$manifest_file" "$environment" >/dev/null
 
-mapfile -t services < <(python3 -c 'import json, sys; print("\n".join(s["name"] for s in json.load(open(sys.argv[1], encoding="utf-8"))["services"]))' "$manifest_file")
-if ((${#services[@]} == 0)); then
-  echo "::error::Manifest declares no services." >&2
-  exit 1
+if [[ "$frontend_only" == true ]]; then
+  services=()
+else
+  mapfile -t services < <(python3 -c 'import json, sys; print("\n".join(s["name"] for s in json.load(open(sys.argv[1], encoding="utf-8"))["services"]))' "$manifest_file")
+  if ((${#services[@]} == 0)); then
+    echo "::error::Manifest declares no services." >&2
+    exit 1
+  fi
 fi
 
 declare -a svc_loop svc_health

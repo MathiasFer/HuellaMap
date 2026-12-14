@@ -172,6 +172,19 @@ write_manifest "$tmp/ghost.json" qa "ghost-service"
 write_multi_manifest "$tmp/multi-qa.json" qa
 write_frontend_manifest "$tmp/frontend-qa.json" qa
 
+mkdir -p "$tmp/frontend-src"
+printf '%s\n' '<!doctype html><title>frontend-only test</title>' >"$tmp/frontend-src/index.html"
+tar -czf "$tmp/frontend.tgz" -C "$tmp/frontend-src" index.html
+frontend_archive_sha="$(sha256sum "$tmp/frontend.tgz" | cut -d ' ' -f 1)"
+python3 - "$tmp/frontend-qa.json" "$tmp/frontend-only-qa.json" "$frontend_archive_sha" <<'PY'
+import json
+import sys
+
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+manifest["frontend"]["sha256"] = sys.argv[3]
+json.dump(manifest, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+
 # --- Argument and manifest failure paths --------------------------------------
 expect_failure "deploy rejects a missing manifest file" \
   "$DEPLOY" --environment qa --manifest-file "$tmp/nope.json" --project-dir "$project_dir"
@@ -405,6 +418,12 @@ record_event() {
   fi
 }
 
+if [[ "${1:-}" == "s3" && "${2:-}" == "cp" ]]; then
+  [[ -n "${FRONTEND_ARCHIVE_FILE:-}" ]]
+  cat "$FRONTEND_ARCHIVE_FILE" >"${4:?}"
+  exit 0
+fi
+
 if [[ "${1:-}" == "sts" && "${2:-}" == "get-caller-identity" ]]; then
   account="${AWS_STUB_ACCOUNT_ID:-485209667102}"
   region=""
@@ -470,7 +489,7 @@ case "$parameter_name" in
   /huellamap/qa/app/releases/active)
     printf '%s\n' "${AWS_STUB_ACTIVE_RELEASE_ID:-qa-test-multi}"
     ;;
-  /huellamap/qa/app/releases/qa-test-multi)
+  /huellamap/qa/app/releases/*)
     cat "$ACTIVE_RELEASE_FILE"
     ;;
   /huellamap/qa/app/secrets/identity-service)
@@ -845,6 +864,66 @@ expect_failure "deploy --render-only rejects services outside the catalog" \
 expect_failure "deploy --render-only rejects a missing manifest" \
   "$DEPLOY" --environment qa --manifest-file "$tmp/nope.json" \
   --project-dir "$tmp/render-missing" --render-only --registry test.invalid
+
+# --- frontend-only recovery does not require ECR or Docker --------------------
+frontend_only_bin="$tmp/frontend-only-bin"
+mkdir -p "$frontend_only_bin"
+cat >"$frontend_only_bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf 'docker\n' >>"${FRONTEND_TOOL_LOG:?}"
+exit 1
+STUB
+cat >"$frontend_only_bin/systemctl" <<'STUB'
+#!/usr/bin/env bash
+printf 'systemctl\n' >>"${FRONTEND_TOOL_LOG:?}"
+exit 1
+STUB
+chmod +x "$frontend_only_bin/docker" "$frontend_only_bin/systemctl"
+
+frontend_only_events="$tmp/frontend-only-events.log"
+frontend_only_tools="$tmp/frontend-only-tools.log"
+frontend_only_project="$tmp/frontend-only"
+frontend_only_www="$tmp/frontend-only-www"
+: >"$frontend_only_events"
+: >"$frontend_only_tools"
+expect_success "frontend-only deployment skips ECR and Docker" \
+  env FRONTEND_ARCHIVE_FILE="$tmp/frontend.tgz" \
+  DEPLOY_EVENT_LOG="$frontend_only_events" \
+  FRONTEND_TOOL_LOG="$frontend_only_tools" \
+  PATH="$frontend_only_bin:$secret_stub_bin:$PATH" \
+  HUELLAMAP_WWW_DIR="$frontend_only_www" \
+  "$DEPLOY" --environment qa --manifest-file "$tmp/frontend-only-qa.json" \
+  --project-dir "$frontend_only_project" --frontend-only --wait-timeout 1
+if [[ "$(cat "$frontend_only_www/.release" 2>/dev/null)" == "$frontend_archive_sha" ]] &&
+  [[ ! -e "$frontend_only_project/.app-secrets.env" ]] &&
+  [[ ! -s "$frontend_only_tools" ]] &&
+  ! grep -q '^ecr-token|' "$frontend_only_events"; then
+  pass "frontend-only deployment swaps the frontend without ECR or Docker"
+else
+  fail "frontend-only deployment swaps the frontend without ECR or Docker"
+fi
+
+frontend_only_active_project="$tmp/frontend-only-active"
+frontend_only_active_events="$tmp/frontend-only-active-events.log"
+: >"$frontend_only_tools"
+: >"$frontend_only_active_events"
+expect_success "frontend-only --from-active skips ECR and Docker" \
+  env FRONTEND_ARCHIVE_FILE="$tmp/frontend.tgz" \
+  ACTIVE_RELEASE_FILE="$tmp/frontend-only-qa.json" \
+  AWS_STUB_ACTIVE_RELEASE_ID=qa-test-frontend \
+  DEPLOY_EVENT_LOG="$frontend_only_active_events" \
+  FRONTEND_TOOL_LOG="$frontend_only_tools" \
+  PATH="$frontend_only_bin:$secret_stub_bin:$PATH" \
+  HUELLAMAP_WWW_DIR="$tmp/frontend-only-active-www" \
+  "$DEPLOY" --environment qa --from-active \
+  --project-dir "$frontend_only_active_project" --frontend-only --wait-timeout 1
+if [[ "$(cat "$tmp/frontend-only-active-www/.release" 2>/dev/null)" == "$frontend_archive_sha" ]] &&
+  [[ ! -s "$frontend_only_tools" ]] &&
+  ! grep -q '^ecr-token|' "$frontend_only_active_events"; then
+  pass "frontend-only --from-active swaps the frontend without ECR or Docker"
+else
+  fail "frontend-only --from-active swaps the frontend without ECR or Docker"
+fi
 
 # --- verify-deployment: frontend release marker (fail fast) -------------------
 www_missing="$tmp/www-missing"
