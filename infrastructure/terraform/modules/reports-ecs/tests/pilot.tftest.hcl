@@ -196,6 +196,15 @@ run "qa_intermediary_has_no_task_credentials" {
     condition     = length(aws_vpc_security_group_egress_rule.task_to_data) == 0 && local.broker_application.environment[index([for item in local.broker_application.environment : item.name], "SPRING_FLYWAY_ENABLED")].value == "false"
     error_message = "The broker workload must bypass the legacy data host and keep Flyway disabled."
   }
+
+  assert {
+    condition = (
+      length(aws_vpc_security_group_egress_rule.events) == 0 &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].command[0] == local.intermediary_launch &&
+      !strcontains(aws_ecs_task_definition.this.container_definitions, "SPRING_KAFKA")
+    )
+    error_message = "Without events the task must not change or reach Kafka and n8n."
+  }
 }
 
 run "reject_intermediary_missing_tls_and_network" {
@@ -250,4 +259,91 @@ run "reject_parked_command_on_running_pilot" {
   }
 
   expect_failures = [aws_ecs_task_definition.this]
+}
+
+run "events_use_tls_and_only_the_needed_ports" {
+  command = plan
+
+  variables {
+    intermediary_routes = {
+      forward                   = false
+      public_listener_arn       = "arn:aws:elasticloadbalancing:us-east-1:485209667102:listener/app/public/1234567890abcdef/1234567890abcdef"
+      private_listener_arn      = "arn:aws:elasticloadbalancing:us-east-1:485209667102:listener/app/private/1234567890abcdef/1234567890abcdef"
+      private_security_group_id = "sg-00000000000000005"
+    }
+
+    config = merge(var.config, {
+      events = { kafka_bootstrap = "10.10.0.10:9094", outbox = true, backfill = false, n8n_webhook_url = "https://10.10.0.10:8443/webhook/huellamap-report" }
+      mode   = "intermediary"
+      intermediary = {
+        origin                = "https://internal-reports-123.elb.us-east-1.amazonaws.com:8443"
+        security_group_id     = "sg-00000000000000003"
+        rds_security_group_id = "sg-00000000000000004"
+        renewer_image         = "485209667102.dkr.ecr.us-east-1.amazonaws.com/huellamap/reports-service@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        rds_ca_sha256         = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+      environment = {
+        REPORTS_DB_URL          = "jdbc:postgresql://huellamap-qa-postgres.example.us-east-1.rds.amazonaws.com:5432/reports?sslmode=verify-full&sslrootcert=/tmp/reports-rds.pem"
+        REPORTS_DB_USER         = "reports"
+        KAFKA_BOOTSTRAP_SERVERS = "127.0.0.1:1"
+        N8N_ENABLED             = "false"
+        OIDC_ISSUER_URI         = "https://example.test/auth/realms/test"
+        OIDC_JWKS_URI           = "https://example.test/auth/realms/test/protocol/openid-connect/certs"
+      }
+      secrets = {
+        for name in ["REPORTS_DB_PASSWORD", "BROKER_CLIENT_P12", "BROKER_STORE_PASSWORD", "BROKER_SERVER_CA", "BROKER_RENEWAL_CA"] :
+        name => "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/reports-service/ecs/${name}"
+      }
+    })
+  }
+
+  assert {
+    condition = (
+      sort([for rule in aws_vpc_security_group_egress_rule.events : tostring(rule.from_port)]) == tolist(["8443", "9094"]) &&
+      local.events_environment.KAFKA_BOOTSTRAP_SERVERS == "10.10.0.10:9094" &&
+      local.events_environment.HUELLAMAP_EVENTS_BACKFILL_ENABLED == "false" &&
+      local.events_secrets.SPRING_KAFKA_SSL_KEY_STORE_KEY == "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/kafka/reports/key-pem" &&
+      endswith(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].command[0], local.intermediary_launch)
+    )
+    error_message = "Events must use the Reports certificate and only the Kafka and webhook ports."
+  }
+}
+
+run "n8n_needs_the_outbox" {
+  command = plan
+
+  variables {
+    intermediary_routes = {
+      forward                   = false
+      public_listener_arn       = "arn:aws:elasticloadbalancing:us-east-1:485209667102:listener/app/public/1234567890abcdef/1234567890abcdef"
+      private_listener_arn      = "arn:aws:elasticloadbalancing:us-east-1:485209667102:listener/app/private/1234567890abcdef/1234567890abcdef"
+      private_security_group_id = "sg-00000000000000005"
+    }
+
+    config = merge(var.config, {
+      events = { kafka_bootstrap = "10.10.0.10:9094", outbox = false, backfill = false, n8n_webhook_url = "https://10.10.0.10:8443/webhook/huellamap-report" }
+      mode   = "intermediary"
+      intermediary = {
+        origin                = "https://internal-reports-123.elb.us-east-1.amazonaws.com:8443"
+        security_group_id     = "sg-00000000000000003"
+        rds_security_group_id = "sg-00000000000000004"
+        renewer_image         = "485209667102.dkr.ecr.us-east-1.amazonaws.com/huellamap/reports-service@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        rds_ca_sha256         = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+      environment = {
+        REPORTS_DB_URL          = "jdbc:postgresql://huellamap-qa-postgres.example.us-east-1.rds.amazonaws.com:5432/reports?sslmode=verify-full&sslrootcert=/tmp/reports-rds.pem"
+        REPORTS_DB_USER         = "reports"
+        KAFKA_BOOTSTRAP_SERVERS = "127.0.0.1:1"
+        N8N_ENABLED             = "false"
+        OIDC_ISSUER_URI         = "https://example.test/auth/realms/test"
+        OIDC_JWKS_URI           = "https://example.test/auth/realms/test/protocol/openid-connect/certs"
+      }
+      secrets = {
+        for name in ["REPORTS_DB_PASSWORD", "BROKER_CLIENT_P12", "BROKER_STORE_PASSWORD", "BROKER_SERVER_CA", "BROKER_RENEWAL_CA"] :
+        name => "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/reports-service/ecs/${name}"
+      }
+    })
+  }
+
+  expect_failures = [terraform_data.events_guard]
 }

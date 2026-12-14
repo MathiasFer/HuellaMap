@@ -19,6 +19,13 @@ variable "config" {
       renewer_image         = string
       rds_ca_sha256         = string
     }))
+    # Null keeps every event feature off, without access to Kafka or n8n.
+    events = optional(object({
+      kafka_bootstrap = string
+      outbox          = bool
+      backfill        = bool
+      n8n_webhook_url = optional(string)
+    }))
     autoscaling = optional(object({
       scale_out_cooldown = optional(number, 60)
       scale_in_cooldown  = optional(number, 180)

@@ -46,6 +46,7 @@ module "reports_ecs_intermediary" {
   repository_url   = module.ecr.repository_urls["reports-service"]
   config = merge(var.reports_ecs_intermediary, {
     image_digest = lookup(var.release_images, "reports-service", null)
+    events       = local.reports_events
     }, {
     intermediary = merge(
       var.reports_ecs_intermediary.intermediary,

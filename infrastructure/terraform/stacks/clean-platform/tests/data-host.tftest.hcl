@@ -69,3 +69,13 @@ run "address_outside_the_subnet" {
 
   expect_failures = [terraform_data.data_host_guard]
 }
+
+run "events_need_every_part_they_use" {
+  command = plan
+
+  variables {
+    events = { outbox = true, search_consumer = true }
+  }
+
+  expect_failures = [terraform_data.events_guard]
+}
