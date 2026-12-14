@@ -82,6 +82,8 @@ jobs:
           terraform init -backend=false
           terraform validate
           terraform test
+          # The input that scripts/clean_account.py generates, in simulated accounts with an empty state.
+          CLEAN_ACCOUNT_TERRAFORM=1 python3 "$GITHUB_WORKSPACE/tests/cicd/test-clean-account.py" GeneratedInputTest
 
   terraform:
     name: Terraform ${{ github.event.inputs.action }}

@@ -222,20 +222,12 @@ with QA and PROD inputs, no AWS access.
 | D | D1 Bootstrap runner | Runs section 7 in order, can be repeated, ends with a plan without changes | All above | - |
 | D | D2 Pilot removal | Delete increments 48 and 49 and the 18080 listener | A1 | - |
 
-A4 tools: `bootstrap/bootstrap.ps1` (state bucket), `scripts/bootstrap-secrets.py`, `scripts/bootstrap-github-environments.py`
-and `clean-platform/certificate.tf`. Roles stay as inputs, because AWS Academy only offers `LabRole`. The clean root does
-not accept it for Reports in PROD, which is still to be decided.
+All the tasks of groups A to C and D1 are implemented and tested offline. None has run in a real new account yet.
+`scripts/clean_account.py` runs section 7 and is described in [account-replacement.md](account-replacement.md).
+D2 is the only group left.
 
-B2: `infrastructure/terraform/environments/targets.json` sets the account, stack and public host of each environment.
-Moving QA to a new account means changing that file and adding `clean-platform.tfvars` and `clean-platform.backend.hcl`.
-Still tied to the previous design: publishing the web to EC2 (A3), the n8n scripts (A2, C2) and a PROD version of the
-Terraform release workflow.
-
-A1 to A4 touch different directories and can run in parallel. Only `clean-platform` wiring is shared: one `.tf` file per
-task avoids conflicts. The photo bucket (item 3) is already covered; versioning is still undecided.
-
-Adding the web image changes the candidate and release evidence. Agree that contract with the promotion owner before A3
-edits `candidate-images.py`, `candidate-evidence.py` or `release-evidence.py`.
+Releases reach the clean stack through `scripts/clean_account.py up --release`. `targets.json` and the deployment workflows
+still belong to the previous design and to its accounts: their account check stops them in any other one.
 
 ## 13. Permissions in AWS Academy
 
@@ -244,10 +236,12 @@ QA and PROD both run in AWS Academy, in separate accounts. Academy does not allo
 
 | Part | Configuration | What limits it |
 |---|---|---|
-| ECS execution | `LabRole`. In PROD only with `academy_lab_role = true` | Used by ECS to pull images, read secrets and write logs. Containers do not receive it |
+| ECS execution | `LabRole`, only with `academy_lab_role = true`, in QA and PROD alike | Used by ECS to pull images, read secrets and write logs. Containers do not receive it |
 | ECS tasks | No task role | Application containers have no AWS credentials |
-| Storage broker | `LabInstanceProfile` on two private hosts | The broker gets a 15-minute session for the photo prefix only. Its service cannot reach the instance metadata |
-| Database restore | Temporary private bucket | Short signed addresses only |
+| Storage broker | `LabInstanceProfile` on two private hosts, under the same condition | The broker gets a 15-minute session for the photo prefix only. Its service cannot reach the instance metadata |
+| Data host | `LabInstanceProfile`, under the same condition | Only the host uses it; its containers cannot reach the instance metadata |
+| Database restore and backup | Temporary private bucket | Short signed addresses only. The bucket is deleted at the end |
+| Buckets | Created with the AWS CLI | Academy denies reading the Object Lock settings, which Terraform does for every bucket. Terraform manages their protection |
 | Accounts | QA and PROD are different | A QA credential cannot reach PROD |
 
 **Remaining risk:** Academy offers no way to separate permissions between hosts. Someone who takes full control of a
