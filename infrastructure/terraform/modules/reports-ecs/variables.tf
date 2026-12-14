@@ -128,7 +128,7 @@ variable "intermediary_routes" {
 }
 
 variable "academy_lab_role" {
-  description = "AWS Academy account: accept LabRole as the execution role in PROD. The task itself never receives a role."
+  description = "AWS Academy account: accept LabRole as the execution role in the clean stack. The task itself never receives a role."
   type        = bool
   default     = false
 }

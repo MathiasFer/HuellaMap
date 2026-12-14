@@ -6,6 +6,8 @@ variable "storage_broker" {
     subnet_ids                   = optional(list(string))
     certificate_parameter_prefix = optional(string)
     renewer_image                = string
+    instance_profile_name        = string
+    role_name                    = string
     client_security_group_id     = optional(string)
     associate_public_ip_address  = optional(bool, true)
   })
@@ -64,6 +66,9 @@ module "storage_broker" {
   ami_id        = var.storage_broker.ami_id
   instance_type = var.storage_broker.instance_type
   bucket_name   = var.photo_bucket_name
+
+  instance_profile_name = var.storage_broker.instance_profile_name
+  role_name             = var.storage_broker.role_name
   certificate_parameter_prefix = coalesce(
     var.storage_broker.certificate_parameter_prefix,
     "/${var.project_name}/${var.environment}/storage-broker",

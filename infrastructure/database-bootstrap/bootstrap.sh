@@ -2,7 +2,7 @@
 # Second container of the database bootstrap task. Creates the five application databases on a private
 # PostgreSQL 16, with one restricted owner each, PostGIS and the n8n automation schema. Optionally restores
 # keycloak, reports and n8n from custom-format dumps. It can be repeated: SSM is the source of every password,
-# and a restore is refused if the database already has tables.
+# and a restore is refused if the database already has tables, unless they come from the same dump.
 #
 #   PGHOST, PGSSLMODE, PGSSLROOTCERT, PGUSER, PGPASSWORD   administrator connection
 #   PASSWORD_<ROLE>                                        application passwords
@@ -26,10 +26,16 @@ tables() {
 for role in "${LOGINS[@]}"; do password "$role" >/dev/null; done
 [[ "$(admin postgres -c 'SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()')" == t ]] || fail "TLS is required"
 
+# The restore writes its checksum in the same transaction, so an interrupted run can be repeated.
+restored() { admin postgres -c "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '$1'"; }
+
 # Refuse before changing anything.
 for db in "${DATABASES[@]}"; do
   [[ -f "$WORK/$db.dump" ]] || continue
   if [[ "$(admin postgres -c "SELECT count(*) FROM pg_database WHERE datname = '$db'")" == 1 && "$(tables "$db")" != 0 ]]; then
+    if [[ "$(restored "$db")" == "restored $(sha256sum < "$WORK/$db.dump" | cut -d' ' -f1)" ]]; then
+      rm -f "$WORK/$db.dump"; echo "$db: already restored from this dump"; continue
+    fi
     fail "$db already has tables; it will not be overwritten"
   fi
 done
@@ -69,6 +75,7 @@ for db in "${DATABASES[@]}"; do
   pg_restore -l "$WORK/$db.dump" | grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION|COMMENT - EXTENSION|TABLE DATA public spatial_ref_sys) ' > "$WORK/$db.list"
   pg_restore -L "$WORK/$db.list" -f - "$WORK/$db.dump" |
     sed -E '/^ALTER TABLE ONLY .* SET \(pg_attver=[0-9]+\);$/d' |
+    cat - <(printf '\nCOMMENT ON DATABASE %s IS '"'restored %s'"';\n' "$db" "$(sha256sum < "$WORK/$db.dump" | cut -d' ' -f1)") |
     admin "$db" --single-transaction >/dev/null || fail "could not restore $db; nothing was kept"
   rm -f "$WORK/$db.dump"
   echo "$db: restored $(tables "$db") tables"

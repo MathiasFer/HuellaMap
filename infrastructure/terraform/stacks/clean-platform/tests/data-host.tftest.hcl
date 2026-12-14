@@ -27,6 +27,7 @@ mock_provider "aws" {
 }
 
 variables {
+  academy_lab_role     = true
   environment          = "prod"
   expected_account_id  = "222222222222"
   vpc_cidr             = "10.30.0.0/16"
@@ -78,4 +79,15 @@ run "events_need_every_part_they_use" {
   }
 
   expect_failures = [terraform_data.events_guard]
+}
+
+run "qa_and_prod_follow_the_same_lab_role_rule" {
+  command = plan
+
+  variables {
+    environment      = "qa"
+    academy_lab_role = false
+  }
+
+  expect_failures = [terraform_data.academy_guard]
 }

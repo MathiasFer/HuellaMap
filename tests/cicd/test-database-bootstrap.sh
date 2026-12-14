@@ -51,7 +51,8 @@ sql "$NAME-a" reports "SET ROLE reports; CREATE TABLE report (id int, place geog
 sql "$NAME-a" n8n "INSERT INTO automation.event_receipt (event_id, aggregate_id, event_type, schema_version, occurred_at, status) VALUES (gen_random_uuid(), gen_random_uuid(), 'x', 1, now(), 'COMPLETED')"
 start "$NAME-b"
 for db in keycloak reports n8n; do
-  docker exec "$NAME-a" pg_dump -U postgres -Fc "$db" | docker exec -i "$NAME-b" bash -c "cat > /work/$db.dump; cp /work/$db.dump /work/$db.copy"
+  # Same administrator as the backup task.
+  docker exec -e PGPASSWORD=admin-only "$NAME-a" pg_dump -h 127.0.0.1 -U huellamap_db_admin -Fc "$db" | docker exec -i "$NAME-b" bash -c "cat > /work/$db.dump; cp /work/$db.dump /work/$db.copy"
 done
 bootstrap "$NAME-b" || fail "restore"
 pass "dumps are restored into an empty server"
@@ -60,6 +61,10 @@ pass "dumps are restored into an empty server"
 [[ "$(sql "$NAME-b" n8n "SELECT tableowner || ':' || (SELECT count(*) FROM automation.event_receipt) FROM pg_tables WHERE tablename = 'event_receipt'")" == automation_owner:1 ]] || fail "n8n data or owner"
 pass "data and owners match"
 docker exec "$NAME-b" cp /work/keycloak.copy /work/keycloak.dump
+output="$(bootstrap "$NAME-b")" && grep -q 'keycloak: already restored' <<<"$output" || fail "repeating the same restore"
+[[ "$(sql "$NAME-b" keycloak 'SELECT count(*) FROM realm')" == 1 ]] || fail "data changed when the restore was repeated"
+pass "an interrupted restore can be repeated"
+docker exec "$NAME-a" pg_dump -U postgres -Fc -Z1 keycloak | docker exec -i "$NAME-b" bash -c "cat > /work/keycloak.dump"
 if bootstrap "$NAME-b" >/dev/null 2>&1; then fail "a second restore overwrote data"; fi
 [[ "$(sql "$NAME-b" keycloak 'SELECT count(*) FROM realm')" == 1 ]] || fail "data changed after the refused restore"
 pass "a database with tables is never overwritten"
