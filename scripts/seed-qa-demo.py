@@ -25,6 +25,7 @@ import zlib
 NAMESPACE = uuid.UUID("6f4b3c3f-9d63-4e9e-9c2f-1c2a0b7b5a11")
 MARKER_FIELD = "qa_demo_seed"
 MARKER_ACTOR = uuid.uuid5(NAMESPACE, "actor/qa-demo-seed")
+PHOTO_PREFIX = "report-images/"
 TYPES = ("LOST", "SIGHTED", "FOUND", "ADOPTION")
 SPECIES = ("DOG", "CAT", "OTHER")
 SEXES = ("MALE", "FEMALE", "UNKNOWN")
@@ -242,7 +243,8 @@ def build_reports(anchor, seed_version):
             data = build_png(width, height, color)
             images.append({
                 "id": image_id(slug),
-                "object_key": "qa-demo-seed/%s/%s.png" % (seed_version, image_id(slug)),
+                # The storage broker serves only <prefix><uuid> keys.
+                "object_key": PHOTO_PREFIX + image_id(slug),
                 "content_type": "image/png",
                 "size_bytes": len(data),
                 "public_display": status == "PUBLISHED" and index % 4 == 0,
@@ -641,17 +643,15 @@ class Storage:
         finally:
             Path(path).unlink(missing_ok=True)
 
-    def clean_prefix(self, prefix):
+    def delete_keys(self, keys):
+        """Deletes only the seed's own objects; real photos share the prefix."""
         if self.args.photos != "s3":
             return
-        if self.client is not None:
-            paginator = self.client.get_paginator("list_objects_v2")
-            for page in paginator.paginate(Bucket=self.args.s3_bucket, Prefix=prefix):
-                keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
-                if keys:
-                    self.client.delete_objects(Bucket=self.args.s3_bucket, Delete={"Objects": keys})
-            return
-        _aws(self.args, ["s3", "rm", "s3://%s/%s" % (self.args.s3_bucket, prefix), "--recursive", "--only-show-errors"])
+        for key in keys:
+            if self.client is not None:
+                self.client.delete_object(Bucket=self.args.s3_bucket, Key=key)
+            else:
+                _aws(self.args, ["s3api", "delete-object", "--bucket", self.args.s3_bucket, "--key", key])
 
 
 def _has_aws_cli():
@@ -798,9 +798,9 @@ def main(argv=None):
             return 0
         psql = Psql(args)
         count = psql.run(cleanup_count_sql(), query=True).strip()
-        Storage(args).clean_prefix("qa-demo-seed/")
+        Storage(args).delete_keys([image["object_key"] for report in reports for image in report["images"]])
         psql.run(build_cleanup_sql())
-        print("  cleanup: removed %s marked report rows and the qa-demo-seed S3 prefix." % count)
+        print("  cleanup: removed %s marked report rows and their %d seed photos." % (count, sum(len(r["images"]) for r in reports)))
         return 0
     print_summary(reports, args.anchor, args)
     if not args.execute:

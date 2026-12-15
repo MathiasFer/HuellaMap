@@ -145,7 +145,7 @@ outbox del seed: 140, todos retenidos (published_at NULL, claimed_until infinity
 historial de estado: 140 filas
 sin coordenadas: 5; con coordenadas: 95
 filas inconsistentes de estado/cierre/vigencia: 0
-objetos S3 bajo qa-demo-seed/: 50, PNG válidos
+objetos S3 del seed: 50, PNG válidos
 ```
 
 Pruebas unitarias:
@@ -161,7 +161,8 @@ umbrales de Analytics, outbox, manifiesto, SQL idempotente, PNG y guardas de seg
 
 La limpieza borra únicamente reportes con la fila de procedencia
 `field_name='qa_demo_seed' AND actor_id=<UUID del marcador>`. Las cascadas eliminan imágenes,
-procedencia, historial y outbox. Después borra solo el prefijo S3 `qa-demo-seed/`.
+procedencia, historial y outbox. Después borra solo las 50 claves S3 del seed (`report-images/<uuid>` deterministas), nunca un prefijo:
+ese prefijo también contiene las fotos reales, porque el broker de QA solo sirve `report-images/<uuid>`.
 
 ```powershell
 python scripts/seed-qa-demo.py --execute --cleanup --anchor 2026-06-15 `
@@ -173,12 +174,12 @@ python scripts/seed-qa-demo.py --execute --cleanup --anchor 2026-06-15 `
 Resultado verificado:
 
 ```text
-cleanup: removed 100 marked report rows and the qa-demo-seed S3 prefix.
+cleanup: removed 100 marked report rows and their 50 seed photos.
 reports totales: 67
 filas marcadas: 0
-imágenes con prefijo qa-demo-seed/: 0
+imágenes del seed: 0
 eventos huérfanos del seed: 0
-objetos S3 bajo qa-demo-seed/: 0
+objetos S3 del seed: 0
 ```
 
 ## 6. Uso en QA
@@ -206,9 +207,11 @@ documentar por separado la liberación controlada de los eventos; este seed no l
 
 ## 7. Limitaciones y riesgos
 
-- La validación local se hizo con Flyway `6`. El seed usa columnas disponibles desde V1–V6
-  (`public_display` V4, `breed` V5, recuperación de fallos V6) y la limpieza es compatible con V8,
-  pero no se ejecutó contra una base con V7/V8.
+- Compatibilidad con Flyway V8 comprobada en PostgreSQL 16 con PostGIS: dos ejecuciones dejan
+  100 reportes, 50 imágenes, 140 eventos retenidos y 140 filas de historial; la limpieza deja 0.
+- Search y Analytics solo reciben el seed mediante el backfill de Reports (los eventos del seed quedan
+  retenidos). La limpieza borra filas de Reports pero no emite eventos: los documentos ya proyectados
+  en Search y Analytics no se eliminan con ella.
 - No se validó de extremo a extremo el pipeline Search/Analytics ni la interfaz web; la evidencia es
   a nivel de PostgreSQL, S3 y pruebas unitarias.
 - No se llamó a Groq ni a servicios externos.

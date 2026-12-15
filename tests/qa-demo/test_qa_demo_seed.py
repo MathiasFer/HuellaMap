@@ -159,6 +159,21 @@ class SeedSqlTests(unittest.TestCase):
         self.assertIn("DELETE FROM reports WHERE id IN", self.cleanup)
         self.assertIn("CREATE TEMP TABLE qa_demo_seed_report", self.cleanup)
 
+    def test_photo_keys_match_the_storage_broker(self):
+        # The broker serves only report-images/<uuid>; cleanup deletes these exact keys, never a prefix.
+        import re
+        broker_key = re.compile(r"report-images/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        keys = [image["object_key"] for report in self.reports for image in report["images"]]
+        self.assertEqual(len(keys), 50)
+        self.assertTrue(all(broker_key.fullmatch(key) for key in keys))
+        deleted = []
+        args = argparse.Namespace(photos="s3", s3_bucket="huellamap-photos-qa")
+        storage = SEED.Storage.__new__(SEED.Storage)
+        storage.args = args
+        storage.client = type("Client", (), {"delete_object": lambda self, Bucket, Key: deleted.append(Key)})()
+        storage.delete_keys(keys)
+        self.assertEqual(deleted, keys)
+
     def test_generated_png_is_valid(self):
         image = next(image for report in self.reports for image in report["images"])
         data = image["bytes"]
