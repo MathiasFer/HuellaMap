@@ -129,6 +129,26 @@ class CleanStackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.validate(self.rows)
 
+    def test_realm_revision_accepts_only_the_approved_identity_image_change(self):
+        rows = deepcopy(self.rows)
+        address = 'aws_ecs_task_definition.realm["live"]'
+        image = plan_check.images(self.manifest)["identity-service"]
+        containers = [{"name": "administrator", "image": image.rsplit("@", 1)[0] + "@" + NEW,
+                       "command": ["bootstrap-admin"]}, {"name": "reconcile", "image": "pinned"}]
+        updated = deepcopy(containers)
+        updated[0]["image"] = image
+        rows[address] = {"actions": ["delete", "create"],
+                         "before": {"container_definitions": json.dumps(containers)},
+                         "after": {"container_definitions": json.dumps(updated)}}
+        self.assertIn(address, self.validate(rows))
+        for field, value in (("image", containers[0]["image"]), ("command", ["start"]), ("secrets", [{"name": "OTHER"}])):
+            tampered = deepcopy(updated)
+            tampered[0][field] = value
+            rows[address]["after"]["container_definitions"] = json.dumps(tampered)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "realm task configuration"):
+                self.validate(rows)
+
+
     def test_rejects_the_exceptions_of_the_previous_stack(self):
         rows = deepcopy(self.rows)
         rule = plan_check.REPORTS_ROUTE_RULES[0]
