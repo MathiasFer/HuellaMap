@@ -14,10 +14,10 @@ import deployment_target
 import web_image
 
 
-def tf_inputs(target, raw):
+def tf_inputs(target, raw, environment="qa"):
     values = json.loads(raw)
     if (values.get("expected_account_id"), values.get("environment"), values.get("aws_region"),
-            values.get("project_name")) != (target["account_id"], "qa", "us-east-1", "huellamap"):
+            values.get("project_name")) != (target["account_id"], environment, "us-east-1", "huellamap"):
         raise ValueError("Clean tfvars must match the reviewed QA account, project and region")
     if values.get("identity_ecs", {}).get("hostname") != target["public_host"]:
         raise ValueError("Clean tfvars must use the reviewed QA hostname")
@@ -30,20 +30,42 @@ def inputs_hash(values):
     return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def prepare(directory):
-    target = deployment_target.load("qa")
+def prepare(directory, environment="qa"):
+    target = deployment_target.load(environment)
     if target["stack"] != "clean-platform":
         raise ValueError("Expected the reviewed clean platform target")
-    values = tf_inputs(target, os.environ["QA_CLEAN_TFVARS_JSON"])
-    account = clean_account.Account("qa", target["account_id"])
+    values = tf_inputs(target, os.environ[f"{environment.upper()}_CLEAN_TFVARS_JSON"], environment)
+    account = clean_account.Account(environment, target["account_id"])
     directory = Path(directory)
     manifest = json.loads((directory / "release.json").read_text(encoding="utf-8"))
     if manifest.get("deployment_target") != target or manifest.get("terraform_inputs_sha256") != inputs_hash(values):
         raise ValueError("Manifest was staged for a different deployment target or Terraform configuration")
     clean_account.private_file(directory / "clean.tfvars.json", json.dumps(values).encode())
-    backend = {"bucket": account.state_bucket, "key": "clean-platform/qa.tfstate", "region": account.region,
+    backend = {"bucket": account.state_bucket, "key": f"clean-platform/{environment}.tfstate", "region": account.region,
                "encrypt": True, "use_lockfile": True, "allowed_account_ids": [account.account]}
     clean_account.private_file(directory / "clean.backend.hcl", "".join(f"{key} = {json.dumps(value)}\n" for key, value in backend.items()).encode())
+
+
+def bind_production(source, output):
+    target = deployment_target.load("prod")
+    qa = deployment_target.load("qa")
+    raw = Path(source).read_bytes()
+    manifest = json.loads(raw)
+    if (target["stack"] != "clean-platform" or qa["stack"] != "clean-platform"
+            or manifest.get("environment") != "qa" or manifest.get("deployment_target") != qa
+            or manifest.get("validated") is not True
+            or {key for key in ("unit", "functional", "load", "e2e")
+                if manifest.get("quality_gates", {}).get(key) == "passed"} != {"unit", "functional", "load", "e2e"}):
+        raise ValueError("Production requires the verified clean QA seal")
+    entries = manifest["services"] + manifest["projections"] + [manifest["web"]]
+    if (sorted(entry["name"] for entry in entries) != sorted((*clean_account.SERVICES, "web"))
+            or any(entry["repository"] != f"huellamap/{entry['name']}"
+                   or not re.fullmatch(r"sha256:[a-f0-9]{64}", entry["digest"]) for entry in entries)):
+        raise ValueError("Incomplete or mutable clean PROD candidate")
+    values = tf_inputs(target, os.environ["PROD_CLEAN_TFVARS_JSON"], "prod")
+    manifest.update(environment="prod", deployment_target=target, validated=False, validated_at=None,
+                    terraform_inputs_sha256=inputs_hash(values), qa_evidence_sha256=hashlib.sha256(raw).hexdigest())
+    Path(output).write_text(json.dumps(manifest), encoding="utf-8")
 
 
 def packaged_web_matches(release, image):
@@ -147,7 +169,9 @@ def stage(release, output):
 
 if __name__ == "__main__":
     if sys.argv[1] == "prepare":
-        prepare(sys.argv[2])
+        prepare(*sys.argv[2:])
+    elif sys.argv[1] == "bind-production":
+        bind_production(*sys.argv[2:])
     elif sys.argv[1] == "active":
         print(active())
     elif sys.argv[1] == "stage":

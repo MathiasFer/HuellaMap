@@ -191,5 +191,34 @@ class CleanDeliveryTest(unittest.TestCase):
                     where[field] = old
 
 
+    def test_production_requires_complete_clean_qa_evidence_and_preserves_digests(self):
+        prod = {"account_id": "222222222222", "stack": "clean-platform", "public_host": "prod.example.org"}
+        values = self.inputs() | {"environment": "prod", "expected_account_id": prod["account_id"],
+                                  "identity_ecs": {"hostname": prod["public_host"]}}
+        names = delivery.clean_account.SERVICES + ("web",)
+        entries = [{"name": name, "repository": f"huellamap/{name}", "digest": OLD} for name in names]
+        qa = {"environment": "qa", "deployment_target": CLEAN, "validated": True,
+              "quality_gates": dict.fromkeys(("unit", "functional", "load", "e2e"), "passed"),
+              "services": entries[:2], "projections": entries[2:4], "web": entries[4]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                deployment_target, "load", side_effect=lambda environment: {"qa": CLEAN, "prod": prod}[environment]
+        ), patch.dict(os.environ, {"PROD_CLEAN_TFVARS_JSON": json.dumps(values)}):
+            src, out = Path(folder) / "qa.json", Path(folder) / "release.json"
+            src.write_text(json.dumps(qa), encoding="utf-8")
+            delivery.bind_production(src, out)
+            manifest = json.loads(out.read_text())
+            self.assertFalse(manifest["validated"])
+            self.assertEqual(manifest["deployment_target"], prod)
+            self.assertEqual(manifest["services"] + manifest["projections"] + [manifest["web"]], entries)
+            delivery.prepare(Path(folder), "prod")
+            self.assertIn("clean-platform/prod.tfstate", (Path(folder) / "clean.backend.hcl").read_text())
+            for partial in (qa | {"projections": []},
+                            qa | {"quality_gates": qa["quality_gates"] | {"load": "skipped"}},
+                            qa | {"web": qa["web"] | {"digest": "latest"}}):
+                src.write_text(json.dumps(partial), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    delivery.bind_production(src, out)
+
+
 if __name__ == "__main__":
     unittest.main()

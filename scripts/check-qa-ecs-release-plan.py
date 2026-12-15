@@ -1,6 +1,7 @@
 """Allow only exact QA image rollouts through the canonical Terraform stack."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -11,7 +12,8 @@ REPORTS_PATHS = json.loads((Path(__file__).resolve().parents[1] /
                             "infrastructure/terraform/modules/reports-ecs/serving-paths.json")
                            .read_text(encoding="utf-8"))
 
-TARGET = deployment_target.load("qa")
+ENVIRONMENT = os.environ.get("RELEASE_ENVIRONMENT", "qa")
+TARGET = deployment_target.load(ENVIRONMENT)
 ACCOUNT = TARGET["account_id"]
 REGISTRY = f"{ACCOUNT}.dkr.ecr.us-east-1.amazonaws.com"
 BINDINGS = {
@@ -40,7 +42,7 @@ def require(condition, message):
 
 
 def images(manifest):
-    require(manifest.get("environment") == "qa", "Expected a QA manifest")
+    require(manifest.get("environment") == ENVIRONMENT, "Unexpected release environment")
     entries = manifest["services"]
     require(isinstance(entries, list) and len(entries) == len(BINDINGS), "Expected both live QA services")
     result = {}

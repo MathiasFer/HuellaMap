@@ -1,6 +1,7 @@
 """Verify that all running QA service replicas use the candidate image digests."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,24 +13,26 @@ REPORTS_PATHS = json.loads((Path(__file__).resolve().parents[1] /
                            .read_text(encoding="utf-8"))
 
 
-TARGET = deployment_target.load("qa")
-REPORTS_API = "huellamap-qa-reports-pilot" if TARGET["stack"] == "platform" else "huellamap-qa-reports"
+ENVIRONMENT = os.environ.get("RELEASE_ENVIRONMENT", "qa")
+TARGET = deployment_target.load(ENVIRONMENT)
+PREFIX = f"huellamap-{ENVIRONMENT}"
+REPORTS_API = f"{PREFIX}-reports-pilot" if TARGET["stack"] == "platform" else f"{PREFIX}-reports"
 LIVE = {
-    "identity-service": ("huellamap-qa-identity-fargate", "huellamap-qa-identity", "identity",
-                         {"huellamap-qa-identity-ecs"}),
-    "reports-service": ("huellamap-qa-reports", "reports", "reports",
-                        {"huellamap-qa-reports", "huellamap-qa-reports-api"}),
+    "identity-service": (f"{PREFIX}-identity-fargate", f"{PREFIX}-identity", "identity",
+                         {f"{PREFIX}-identity-ecs"}),
+    "reports-service": (f"{PREFIX}-reports", "reports", "reports",
+                        {f"{PREFIX}-reports", f"{PREFIX}-reports-api"}),
 }
 
 CLEAN_LIVE = {
     **LIVE,
-    "search-service": ("huellamap-qa-reports", "huellamap-qa-search", "search", {"huellamap-qa-search"}),
-    "analytics-service": ("huellamap-qa-reports", "huellamap-qa-analytics", "analytics", {"huellamap-qa-analytics"}),
-    "web": ("huellamap-qa-identity-fargate", "huellamap-qa-web", "web", {"huellamap-qa-web"}),
+    "search-service": (f"{PREFIX}-reports", f"{PREFIX}-search", "search", {f"{PREFIX}-search"}),
+    "analytics-service": (f"{PREFIX}-reports", f"{PREFIX}-analytics", "analytics", {f"{PREFIX}-analytics"}),
+    "web": (f"{PREFIX}-identity-fargate", f"{PREFIX}-web", "web", {f"{PREFIX}-web"}),
 }
 PROJECTION_PATHS = {
-    "huellamap-qa-search": {"/api/search/reports"},
-    "huellamap-qa-analytics": {f"/api/analytics/reports/{name}" for name in
+    f"{PREFIX}-search": {"/api/search/reports"},
+    f"{PREFIX}-analytics": {f"/api/analytics/reports/{name}" for name in
                                 ("dashboard", "distribution", "summary", "trend")},
 }
 
@@ -56,12 +59,12 @@ def require_serving_rule(group, name):
         raise ValueError("Expected one ALB for the approved IP target group")
     listeners = aws("elbv2", "describe-listeners", "--load-balancer-arn",
                     data[0]["LoadBalancerArns"][0])["Listeners"]
-    private = name == "huellamap-qa-reports-api" or name in PROJECTION_PATHS
-    path = "/auth" if name == "huellamap-qa-identity-ecs" else "/api/reports"
+    private = name == f"{PREFIX}-reports-api" or name in PROJECTION_PATHS
+    path = "/auth" if name == f"{PREFIX}-identity-ecs" else "/api/reports"
     paths = set(REPORTS_PATHS) if path == "/api/reports" else {path, path + "/*"}
     if name in PROJECTION_PATHS:
         paths = PROJECTION_PATHS[name]
-    expected = {} if name == "huellamap-qa-web" else {"path-pattern": paths}
+    expected = {} if name == f"{PREFIX}-web" else {"path-pattern": paths}
     if not private:
         expected["host-header"] = {TARGET["public_host"]}
     matched = []
@@ -160,7 +163,7 @@ def main():
         with open(sys.argv[1], encoding="utf-8") as source:
             manifest = json.load(source)
         bindings = json.loads(sys.argv[2])
-        if manifest["environment"] != "qa" or aws("sts", "get-caller-identity")["Account"] != TARGET["account_id"]:
+        if manifest["environment"] != ENVIRONMENT or aws("sts", "get-caller-identity")["Account"] != TARGET["account_id"]:
             raise ValueError("Runtime verification is restricted to the QA account")
         clean = TARGET["stack"] == "clean-platform"
         topology = CLEAN_LIVE if clean else LIVE
