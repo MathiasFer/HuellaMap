@@ -296,6 +296,11 @@ jobs:
         with:
           artifact-ids: ${{ needs.plan.outputs.artifact_id }}
           path: ${{ runner.temp }}/qa-release
+          merge-multiple: true
+      - name: Require the encrypted plan and manifest
+        run: |
+          test -s "$RUNNER_TEMP/qa-release/candidate.tfplan.gpg"
+          test -s "$RUNNER_TEMP/qa-release/release.json"
       - uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722
         with:
           aws-access-key-id: ${{ secrets[inputs.target_environment == 'prod' && 'PROD_TF_APPLY_ACCESS_KEY_ID' || 'QA_TF_APPLY_ACCESS_KEY_ID'] }}
