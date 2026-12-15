@@ -1,6 +1,6 @@
 # Deliver to clean QA
 
-Wait until the bootstrap owner confirms the new account is ready. Do not run the historical platform workflows against clean resources. The account number, public hostname and clean-platform selection belong in the reviewed QA entry of infrastructure/terraform/environments/targets.json. This change intentionally leaves that file and repository settings untouched.
+Wait until the bootstrap owner confirms the new account is ready. Do not run the historical platform workflows against clean resources. The account number, public hostname and clean-platform selection belong in the reviewed QA entry of infrastructure/terraform/environments/targets.json. This PR selects the clean QA target in Git. Workflow activation and repository settings remain owner operations.
 
 ## Bootstrap handoff
 
@@ -16,7 +16,7 @@ Wait until the bootstrap owner confirms the new account is ready. Do not run the
 3. Dispatch Deploy QA on the same reviewed SHA with stage_only disabled. It refuses to publish missing images, verifies both serving snapshots, runs the live gates and then seals the exact attempt. The clean path does not invoke EC2 deploy or automatic EC2 rollback. Use protected Rollback for an earlier clean release with the same reviewed Terraform configuration. An initial validation with no previous clean release has no rollback candidate.
 4. Production Promotion Gates reads the exact sealed attempt. The four increment gates still use the increment merge tree. A clean live QA seal can be promoted by the protected clean adapter only when the final approved qa-to-prod merge has the exact sealed tree. A partial increment still verifies its own merge-tree gates and cannot deploy.
 
-No live output, active release, infrastructure parameter, account target or secret has been changed by this implementation.
+This change leaves the active release and live infrastructure untouched.
 
 ## Clean PROD prerequisites
 
@@ -26,17 +26,20 @@ Dispatch Deploy Production on the approved full merge with the exact sealed QA r
 
 Live IAM, registry support for preserving all OCI descriptors, backend values, approved environment settings and the clean PROD topology are prerequisites. The local tests do not validate these live inputs. Foundational creation remains the clean bootstrap owner's responsibility.
 
-## PR readiness and bootstrap handoff
+## Clean QA bootstrap handoff
 
-The owner reports that account 612504579039 finished clean QA bootstrap, all five ECS services are running, and Terraform reports no changes. These are owner-reported results. The CD worktree has not queried AWS or received a sanitized output export. The reviewed targets.json still points QA at the historical account and stack, so the new delivery route remains inactive.
+Claude's handoff records account 612504579039, region us-east-1, the canonical host qa.huellamap.dynv6.net and issuer https://qa.huellamap.dynv6.net/auth/realms/huellamap. The backend uses bucket huellamap-tfstate-612504579039-us-east-1, key clean-platform/qa.tfstate, encryption and locking. The public ALB is huellamap-qa-alb-334226603.us-east-1.elb.amazonaws.com and Reports API is https://w2zx71dyu8.execute-api.us-east-1.amazonaws.com/pilot. PR #166 includes the broker correction. Infrastructure health is reported by the bootstrap owner.
 
-Claude should provide the following from the successful bootstrap run, without running a new plan for this handoff:
+| Component | Cluster | Service | Container |
+| --- | --- | --- | --- |
+| identity-service | huellamap-qa-identity-fargate | huellamap-qa-identity | identity |
+| web | huellamap-qa-identity-fargate | huellamap-qa-web | web |
+| reports-service | huellamap-qa-reports | reports | reports |
+| search-service | huellamap-qa-reports | huellamap-qa-search | search |
+| analytics-service | huellamap-qa-reports | huellamap-qa-analytics | analytics |
 
-- Bootstrap Git SHA, confirmed canonical QA hostname and HTTPS issuer, state key and region, and the public ALB and private API endpoint identifiers.
-- The running-stage Terraform input map with release_images removed and sensitive values excluded. Preserve the broker, RDS, route and event configuration. Secret references may be included, but not credentials, certificates with private keys, decrypted SSM values, raw Terraform state or saved plans.
-- The actual ECS cluster, service, container and target groups for Identity, Reports, Search, Analytics and web, plus the immutable image digests. Include the web bundle checksum and QA Candidate run, attempt and candidate.json checksum if the bootstrap used a reviewed candidate archive.
-- Existing no-change evidence and the serving readiness result. A successful bootstrap is infrastructure evidence. Release promotion still requires the exact candidate's Unit, Functional, Load and E2E evidence and a sealed QA deployment attempt.
+Generate the protected input map from the approved running bootstrap progress using `clean_account.variables` with the checked-in clean.json settings, the reviewed target account and stage `running`. Verify the progress host and ACM ARN against the target. Remove `release_images` and review the result before setting the same JSON in both QA environments. Keep the original progress off GitHub. Preserve the actual AMI, route settings and event flags. The handoff records AMI ami-077b05da33b42e8ba, outbox and both projection consumers enabled, and no Groq. The Markdown summary alone cannot recover the exact input map.
 
-Compare the export offline against deployment_target.py, clean-qa-delivery.py tf_inputs and the clean runtime bindings before changing the QA target. Confirm the running configuration and freeze the protected input map for the first release. The account-replacement bootstrap backend convention independently resolves to huellamap-tfstate-612504579039-us-east-1 with key clean-platform/qa.tfstate. Confirm these against the export. Production credentials and settings are separate.
+The handoff records source 0244e4e03683bcbd40a6f2a7641b991ea15de4fb and six immutable ECR digests including the Reports certificate renewer sidecar. [QA Candidate run 49390469323, attempt 1](https://github.com/MathiasFer/HuellaMap/actions/runs/49390469323) passed Unit, Functional, Load and E2E for that source. The handoff lacks the candidate.json SHA-256, web bundle checksum and live QA seal binding the deployed digests to that attempt. Obtain the original records if available. Otherwise stage the next approved candidate and complete live verification and finalization before recording an active release or proposing PROD promotion.
 
-The PR base is dev at 8ef655e. Use the existing maintenance/clean-platform-delivery branch and a policy-compatible title such as "ci: connect clean QA and protected PROD delivery". Keep target cutover and environment changes out of this PR until the owner approves them. The adapter suite previously passed 46 Python tests, promotion assertions and YAML/Bash syntax validation. No application or infrastructure code is changed by this PR.
+Keep the currently disabled workflows disabled until the owner reviews the protected settings. In `qa`, configure QA-only AWS credentials, the plan public key and expected fingerprint, the five bindings above, the Terraform inputs, and disposable E2E accounts. In `qa-terraform-apply`, configure the dedicated apply credentials and private plan key, and the identical bindings and inputs. Restrict both to the reviewed QA workflow and branch. Apply requires MathiasFer as manual reviewer, with self-review prevention disabled for the single maintainer and administrator bypass disabled.

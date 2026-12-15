@@ -43,8 +43,14 @@ class DeploymentTargetTest(unittest.TestCase):
         self.assertEqual(values["EXPECTED_ACCOUNT_ID"], "111111111111")
         self.assertTrue((ROOT / values["TF_STACK_DIR"]).is_dir())
         self.assertEqual(values["TF_IMAGES_VARIABLE"], "release_images")
-        current = deployment_target.workflow_environment("qa")
+        current = deployment_target.workflow_environment("qa", self.targets(stack="platform"))
         self.assertTrue((ROOT / current["TF_STACK_DIR"] / current["TF_VARIABLES_FILE"]).is_file())
+
+    def test_reviewed_qa_target_matches_clean_bootstrap(self):
+        target = deployment_target.workflow_environment("qa")
+        self.assertEqual(target["EXPECTED_ACCOUNT_ID"], "612504579039")
+        self.assertEqual(target["DEPLOYMENT_STACK"], "clean-platform")
+        self.assertEqual(target["PUBLIC_URL"], "https://qa.huellamap.dynv6.net")
 
     def test_rejects_invalid_targets(self):
         prod = deployment_target.load("prod")["account_id"]
