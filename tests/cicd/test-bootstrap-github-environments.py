@@ -72,6 +72,15 @@ class BootstrapGithubEnvironmentsTest(unittest.TestCase):
         self.assertIn("prod: needs a reviewer", output)
         self.assertIn("qa: only the qa branch", output)
 
+    def test_protected_apply_downloads_the_exact_plan_into_its_work_directory(self):
+        workflow = ROOT / ".github/workflows/qa-ecs-terraform-release.yml"
+        jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+        download = next(step["with"] for step in jobs["apply"]["steps"]
+                        if step.get("uses", "").startswith("actions/download-artifact@"))
+        self.assertEqual(download["artifact-ids"], "${{ needs.plan.outputs.artifact_id }}")
+        self.assertEqual(download["path"], "${{ runner.temp }}/qa-release")
+        self.assertIs(download["merge-multiple"], True)
+
     def test_list_matches_the_workflows(self):
         """Every secret or variable used by a job is declared for its environment."""
         for workflow in (ROOT / ".github/workflows").glob("*.yml"):
