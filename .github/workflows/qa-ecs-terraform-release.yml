@@ -37,6 +37,10 @@ on:
         description: Register only the missing clean QA realm task definition
         type: boolean
         default: false
+      identity_cleanup:
+        description: Deregister only the obsolete clean QA Identity revision 1
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       target_environment:
@@ -254,7 +258,12 @@ jobs:
           if [[ "${{ inputs.realm_recovery }}" == true ]]; then
             [[ "$RELEASE_ENVIRONMENT" == qa && "$DEPLOYMENT_STACK" == clean-platform ]]
             [[ "${{ inputs.operation }}" == release && "${{ inputs.reports_bootstrap }}" != true ]]
+            [[ "${{ inputs.identity_cleanup }}" != true ]]
             recovery_args=(-target='aws_ecs_task_definition.realm["live"]')
+          elif [[ "${{ inputs.identity_cleanup }}" == true ]]; then
+            [[ "$RELEASE_ENVIRONMENT" == qa && "$DEPLOYMENT_STACK" == clean-platform ]]
+            [[ "${{ inputs.operation }}" == release && "${{ inputs.reports_bootstrap }}" != true ]]
+            recovery_args=(-target='aws_ecs_task_definition.qa_identity["live"]')
           fi
           "${tf[@]}" plan "${recovery_args[@]}" -detailed-exitcode -lock=true -lock-timeout=120s -var-file="$TF_VARIABLES_FILE" -var-file="$work/release.tfvars.json" -out="$work/candidate.tfplan" >/dev/null || status=$?
           [[ "$status" == 0 || "$status" == 2 ]] || exit "$status"
@@ -263,6 +272,7 @@ jobs:
             plan_flag="--bootstrap"
           fi
           if [[ "${{ inputs.realm_recovery }}" == true ]]; then plan_flag=--realm-recovery; fi
+          if [[ "${{ inputs.identity_cleanup }}" == true ]]; then plan_flag=--identity-cleanup; fi
           "${tf[@]}" show -json "$work/candidate.tfplan" |
             python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $plan_flag | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ "$status" == 0 ]]; then
@@ -356,6 +366,7 @@ jobs:
             bootstrap_flag="--bootstrap"
           fi
           if [[ "${{ inputs.realm_recovery }}" == true ]]; then bootstrap_flag=--realm-recovery; fi
+          if [[ "${{ inputs.identity_cleanup }}" == true ]]; then bootstrap_flag=--identity-cleanup; fi
           "${tf[@]}" show -json "$work/candidate.tfplan" |
             python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $bootstrap_flag | tee "$work/approved-changes"
           if [[ "$DEPLOYMENT_STACK" != clean-platform ]] ||
@@ -384,6 +395,22 @@ jobs:
                 exit 1
               fi
             fi
+          fi
+          if [[ "${{ inputs.identity_cleanup }}" == true ]]; then
+            cluster=huellamap-qa-identity-fargate
+            obsolete="arn:aws:ecs:us-east-1:$EXPECTED_ACCOUNT_ID:task-definition/huellamap-qa-identity:1"
+            aws ecs describe-services --cluster "$cluster" --services huellamap-qa-identity |
+              jq -e --arg old "$obsolete" '
+                (.failures | length) == 0 and (.services | length) == 1 and
+                (.services[0] | .taskDefinition != $old and
+                 (.deployments | length) > 0 and all(.deployments[]; .taskDefinition != $old))' >/dev/null
+            tasks="$(aws ecs list-tasks --cluster "$cluster" --family huellamap-qa-identity --desired-status RUNNING)"
+            mapfile -t task_arns < <(jq -r '.taskArns[]' <<<"$tasks")
+            (( ${#task_arns[@]} > 0 && ${#task_arns[@]} <= 100 ))
+            aws ecs describe-tasks --cluster "$cluster" --tasks "${task_arns[@]}" |
+              jq -e --arg old "$obsolete" --argjson count "${#task_arns[@]}" '
+                (.failures | length) == 0 and (.tasks | length) == $count and
+                all(.tasks[]; .taskDefinitionArn != $old)' >/dev/null
           fi
           if ! "${tf[@]}" apply -json -input=false -lock=true -lock-timeout=120s "$work/candidate.tfplan" > "$work/apply.log" 2>&1; then
             python3 scripts/summarize-terraform-diagnostics.py "$work/apply.log" | tee -a "$GITHUB_STEP_SUMMARY"
