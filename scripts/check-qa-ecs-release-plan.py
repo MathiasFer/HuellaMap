@@ -151,6 +151,7 @@ def validate(plan, manifest):
                 re.fullmatch(r"sha256:[0-9a-f]{64}", web["digest"]), "Invalid approved web image")
         approved["web"] = f"{REGISTRY}/huellamap/web@{web['digest']}"
         allowed.update(projection_rollouts(managed, approved))
+        allowed.update(realm_image_rollout(managed, expected["identity-service"]))
     else:
         allowed.update(kafka_tls_changes(managed, projection_images(manifest)))
         allowed.update(geocoding_route_changes(managed))
@@ -159,6 +160,25 @@ def validate(plan, manifest):
                 f"Unexpected planned resource action: {address}")
     check_deposed(deposed, managed, allowed)
     return sorted(allowed)
+
+
+def realm_image_rollout(managed, approved_image):
+    """The one-off realm definition follows Identity's image without executing the task."""
+    address = 'aws_ecs_task_definition.realm["live"]'
+    change = managed.get(address)
+    if change is None or change["actions"] == ["no-op"]:
+        return set()
+    require(sorted(change["actions"]) == ["create", "delete"], "Expected a replacement realm task revision")
+    check_fields(change, TASK_METADATA | {"container_definitions"}, address)
+    before = json.loads(change["before"]["container_definitions"])
+    after = json.loads(change["after"]["container_definitions"])
+    admins = [item for item in before if item["name"] == "administrator"]
+    require(len(admins) == 1 and re.fullmatch(
+        rf"{re.escape(REGISTRY)}/huellamap/identity-service@sha256:[a-f0-9]{{64}}", admins[0]["image"]
+    ) and admins[0]["image"] != approved_image, "Expected a previous immutable realm image")
+    admins[0]["image"] = approved_image
+    require(container_settings(before) == container_settings(after), "Unexpected realm task configuration change")
+    return {address}
 
 
 def projection_rollouts(managed, approved):
