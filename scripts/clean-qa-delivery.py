@@ -112,6 +112,15 @@ def active():
     return value
 
 
+def tag_candidate_image(archive, service, ref):
+    result = clean_account.execute(["docker", "load", "-i", str(archive)])
+    # A containerd image store may not resolve the archive config digest as a local image reference.
+    loaded = re.findall(r"^Loaded image: (.+)$", result.stdout.decode(), flags=re.MULTILINE)
+    if len(loaded) != 1 or not re.fullmatch(rf"huellamap-candidate/{re.escape(service)}:[a-f0-9]{{40}}", loaded[0]):
+        raise ValueError(f"Docker did not load one named candidate image for {service}")
+    clean_account.execute(["docker", "tag", loaded[0], ref])
+
+
 def stage(release, output):
     target = deployment_target.load("qa")
     if target["stack"] != "clean-platform":
@@ -140,8 +149,7 @@ def stage(release, output):
                 raise ValueError(f"{name} is missing; stage the approved archives before validation")
             if artifact:
                 archive = release / "images" / f"{name}.tar"
-                clean_account.execute(["docker", "load", "-i", str(archive)])
-                clean_account.execute(["docker", "tag", artifact["image_id"], ref])
+                tag_candidate_image(archive, name, ref)
             else:
                 web_image.build(release, ref)
             clean_account.execute(["docker", "push", "-q", ref])

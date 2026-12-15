@@ -5,9 +5,10 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -63,6 +64,26 @@ class DeploymentTargetTest(unittest.TestCase):
             text = workflow.read_text(encoding="utf-8")
             for environment in ("qa", "prod"):
                 self.assertNotIn(deployment_target.load(environment)["account_id"], text, workflow.name)
+
+
+class CandidateImageImportTest(unittest.TestCase):
+    def test_tags_the_reference_reported_by_docker_load(self):
+        archive = Path("identity-service.tar")
+        loaded = "huellamap-candidate/identity-service:" + "1" * 40
+        destination = "registry.example/huellamap/identity-service:release-test"
+        with patch.object(delivery.clean_account, "execute",
+                          return_value=SimpleNamespace(stdout=f"Loaded image: {loaded}\n".encode())) as run:
+            delivery.tag_candidate_image(archive, "identity-service", destination)
+        self.assertEqual(run.call_args_list, [call(["docker", "load", "-i", str(archive)]),
+                                              call(["docker", "tag", loaded, destination])])
+
+    def test_rejects_an_unnamed_or_unrelated_loaded_image(self):
+        for output in (f"Loaded image ID: {OLD}", "Loaded image: unrelated:latest"):
+            with self.subTest(output=output), patch.object(delivery.clean_account, "execute",
+                    return_value=SimpleNamespace(stdout=(output + "\n").encode())) as run:
+                with self.assertRaisesRegex(ValueError, "did not load one named candidate image"):
+                    delivery.tag_candidate_image(Path("identity-service.tar"), "identity-service", "unused")
+                run.assert_called_once()
 
 
 class CleanStackTest(unittest.TestCase):
