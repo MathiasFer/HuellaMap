@@ -149,6 +149,25 @@ class CleanStackTest(unittest.TestCase):
                 self.validate(rows)
 
 
+    def test_explicit_realm_recovery_allows_only_one_create(self):
+        address = 'aws_ecs_task_definition.realm["live"]'
+        image = plan_check.images(self.manifest)["identity-service"]
+        row = {"mode": "managed", "address": address, "change": {
+            "actions": ["create"], "before": None, "after": {
+                "family": "huellamap-qa-identity-realm",
+                "container_definitions": json.dumps([
+                    {"name": "administrator", "image": image}, {"name": "reconcile"}, {"name": "rds-ca"}]),
+            },
+        }}
+        plan = {"applyable": True, "complete": False, "resource_changes": [row]}
+        self.assertEqual(plan_check.validate_realm_recovery(plan, self.manifest), [address])
+        extra = {**row, "address": 'aws_ecs_service.qa_identity["live"]'}
+        with self.assertRaisesRegex(ValueError, "only the missing realm task"):
+            plan_check.validate_realm_recovery({**plan, "resource_changes": [row, extra]}, self.manifest)
+        row["change"]["actions"] = ["delete", "create"]
+        with self.assertRaisesRegex(ValueError, "only registers"):
+            plan_check.validate_realm_recovery(plan, self.manifest)
+
     def test_rejects_the_exceptions_of_the_previous_stack(self):
         rows = deepcopy(self.rows)
         rule = plan_check.REPORTS_ROUTE_RULES[0]

@@ -2,6 +2,8 @@ import type { AddressSuggestion } from '../../adapters/geocoding'
 import type { Coordinates } from '../../adapters/geolocation'
 
 export const MANUAL_LOCATION_ACCURACY_METERS = 100
+/** Reports rejects a longer locality. */
+export const MAX_ADDRESS_LENGTH = 100
 
 export interface PetLocationValue {
   address: string
@@ -53,12 +55,21 @@ export function applyAddressText(value: PetLocationValue, address: string): PetL
   }
 }
 
+/** Geocoding labels can exceed the limit: drops whole trailing parts (country, province) until they fit. */
+export function fitAddress(label: string): string {
+  let address = label.trim()
+  while (address.length > MAX_ADDRESS_LENGTH && address.includes(',')) {
+    address = address.slice(0, address.lastIndexOf(',')).trim()
+  }
+  return address.slice(0, MAX_ADDRESS_LENGTH).trim()
+}
+
 export function applySuggestion(
   _value: PetLocationValue,
   suggestion: AddressSuggestion,
 ): PetLocationValue {
   return {
-    address: suggestion.label,
+    address: fitAddress(suggestion.label),
     latitude: suggestion.latitude,
     longitude: suggestion.longitude,
     accuracyMeters: MANUAL_LOCATION_ACCURACY_METERS,
@@ -96,7 +107,7 @@ export function applyReverseAddress(
 ): PetLocationValue {
   return {
     ...value,
-    address: label ?? '',
+    address: fitAddress(label ?? ''),
   }
 }
 

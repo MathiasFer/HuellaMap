@@ -33,6 +33,10 @@ on:
         description: First apply of a fresh Reports service with desired_count=0; migrations run on the next apply
         type: boolean
         default: false
+      realm_recovery:
+        description: Register only the missing clean QA realm task definition
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       target_environment:
@@ -246,12 +250,19 @@ jobs:
           jq -e --arg images "$TF_IMAGES_VARIABLE" '{($images): ((.services + (.projections // []) + (if .web then [.web] else [] end)) |
             map({key: .name, value: .digest}) | from_entries)}' "$work/release.json" > "$work/release.tfvars.json"
           status=0
-          "${tf[@]}" plan -detailed-exitcode -lock=true -lock-timeout=120s -var-file="$TF_VARIABLES_FILE" -var-file="$work/release.tfvars.json" -out="$work/candidate.tfplan" >/dev/null || status=$?
+          recovery_args=()
+          if [[ "${{ inputs.realm_recovery }}" == true ]]; then
+            [[ "$RELEASE_ENVIRONMENT" == qa && "$DEPLOYMENT_STACK" == clean-platform ]]
+            [[ "${{ inputs.operation }}" == release && "${{ inputs.reports_bootstrap }}" != true ]]
+            recovery_args=(-target='aws_ecs_task_definition.realm["live"]')
+          fi
+          "${tf[@]}" plan "${recovery_args[@]}" -detailed-exitcode -lock=true -lock-timeout=120s -var-file="$TF_VARIABLES_FILE" -var-file="$work/release.tfvars.json" -out="$work/candidate.tfplan" >/dev/null || status=$?
           [[ "$status" == 0 || "$status" == 2 ]] || exit "$status"
           plan_flag=""
           if [[ "${{ inputs.operation }}" == "release" && "${{ inputs.reports_bootstrap }}" == "true" ]]; then
             plan_flag="--bootstrap"
           fi
+          if [[ "${{ inputs.realm_recovery }}" == true ]]; then plan_flag=--realm-recovery; fi
           "${tf[@]}" show -json "$work/candidate.tfplan" |
             python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $plan_flag | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ "$status" == 0 ]]; then
@@ -344,6 +355,7 @@ jobs:
           if [[ "$OPERATION" == "release" && "${{ inputs.reports_bootstrap }}" == "true" ]]; then
             bootstrap_flag="--bootstrap"
           fi
+          if [[ "${{ inputs.realm_recovery }}" == true ]]; then bootstrap_flag=--realm-recovery; fi
           "${tf[@]}" show -json "$work/candidate.tfplan" |
             python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $bootstrap_flag | tee "$work/approved-changes"
           if [[ "$DEPLOYMENT_STACK" != clean-platform ]] ||
@@ -373,7 +385,8 @@ jobs:
               fi
             fi
           fi
-          if ! "${tf[@]}" apply -input=false -lock=true -lock-timeout=120s "$work/candidate.tfplan" > "$work/apply.log" 2>&1; then
+          if ! "${tf[@]}" apply -json -input=false -lock=true -lock-timeout=120s "$work/candidate.tfplan" > "$work/apply.log" 2>&1; then
+            python3 scripts/summarize-terraform-diagnostics.py "$work/apply.log" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "::error::Saved plan apply failed. Review QA state and prepare a new plan; this workflow never replans during apply."
             exit 1
           fi

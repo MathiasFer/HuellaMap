@@ -162,6 +162,28 @@ def validate(plan, manifest):
     return sorted(allowed)
 
 
+def validate_realm_recovery(plan, manifest):
+    """Only register the missing clean QA realm task definition."""
+    require(ENVIRONMENT == "qa" and TARGET["stack"] == "clean-platform"
+            and manifest.get("deployment_target") == TARGET, "Realm recovery requires clean QA")
+    require(plan.get("applyable") is True and not plan.get("errored"), "Unusable realm recovery plan")
+    address = 'aws_ecs_task_definition.realm["live"]'
+    changes = [row for row in plan["resource_changes"]
+               if row["mode"] == "managed" and row["change"]["actions"] != ["no-op"]]
+    require(len(changes) == 1 and changes[0]["address"] == address and not changes[0].get("deposed"),
+            "Realm recovery may change only the missing realm task")
+    change = changes[0]["change"]
+    require(change["actions"] == ["create"] and change["before"] is None, "Realm recovery only registers a missing task")
+    after = change["after"]
+    require(after["family"] == "huellamap-qa-identity-realm", "Unexpected realm task family")
+    containers = json.loads(after["container_definitions"])
+    require(sorted(row["name"] for row in containers) == ["administrator", "rds-ca", "reconcile"],
+            "Unexpected realm task containers")
+    require([row["image"] for row in containers if row["name"] == "administrator"]
+            == [images(manifest)["identity-service"]], "Realm task image differs from the approved Identity digest")
+    return [address]
+
+
 def realm_image_rollout(managed, approved_image):
     """The one-off realm definition follows Identity's image without executing the task."""
     address = 'aws_ecs_task_definition.realm["live"]'
@@ -401,12 +423,15 @@ def check_fields(change, allowed, address):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
-    parser.add_argument("--bootstrap", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--bootstrap", action="store_true")
+    modes.add_argument("--realm-recovery", action="store_true")
     args = parser.parse_args()
     try:
         plan = json.load(sys.stdin)
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        changes = validate_bootstrap(plan, manifest) if args.bootstrap else validate(plan, manifest)
+        validator = validate_realm_recovery if args.realm_recovery else validate_bootstrap if args.bootstrap else validate
+        changes = validator(plan, manifest)
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(1, f"QA release plan rejected: {error}\n")
     print("\n".join(changes) or "No ECS changes required.")

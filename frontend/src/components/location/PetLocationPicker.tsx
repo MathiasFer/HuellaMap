@@ -19,6 +19,7 @@ import {
   EMPTY_LOCATION,
   hasCoordinates,
   MANUAL_LOCATION_ACCURACY_METERS,
+  MAX_ADDRESS_LENGTH,
   type PetLocationValue,
 } from './locationState'
 import { LOCATION_PUBLICATION_NOTICE } from '../reports/reportFormState'
@@ -302,7 +303,7 @@ export default function PetLocationPicker({
             onChange={(event) => handleAddressChange(event.target.value)}
             onFocus={() => { if (suggestions.length > 0) setOpen(true) }}
             onKeyDown={handleKeyDown}
-            maxLength={100}
+            maxLength={MAX_ADDRESS_LENGTH}
             disabled={disabled}
             placeholder="Ej. La Floresta, Quito o una dirección"
             autoComplete="off"
