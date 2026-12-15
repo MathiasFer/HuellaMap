@@ -1,0 +1,49 @@
+# Web container. API_URL is the HTTP API of the environment, so every environment uses the same image.
+# The load balancer sends /auth and /api/reports to their own services before this container.
+server_tokens off;
+resolver 169.254.169.253 valid=30s ipv6=off;
+
+server {
+    listen 8080 default_server;
+    absolute_redirect off;
+    root /usr/share/nginx/html;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Frame-Options DENY always;
+
+    location = /health {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok";
+    }
+
+    location ~ ^/api/(search|analytics)/ {
+        # A variable makes nginx resolve the name again when the addresses of the HTTP API change.
+        set $api "${API_URL}";
+        proxy_pass $api$request_uri;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Cookie "";
+        proxy_ssl_server_name on;
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 5;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+    }
+
+    # An API path without a service must not return the web page.
+    location /api/ { return 404; }
+    location /auth/ { return 404; }
+
+    location /assets/ {
+        expires 1y;
+        try_files $uri =404;
+    }
+
+    location / {
+        expires -1;
+        try_files $uri $uri/ /index.html;
+    }
+}

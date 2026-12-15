@@ -4,7 +4,7 @@ locals {
   port         = 8080
   role_path    = "arn:aws:iam::${var.account_id}:role/"
   lab_role     = "${local.role_path}LabRole"
-  ssm_path     = "arn:aws:ssm:${var.region}:${var.account_id}:parameter/huellamap/${var.environment}/reports-service/ecs/"
+  ssm_path     = "arn:aws:ssm:${var.region}:${var.account_id}:parameter/${var.project_name}/${var.environment}/reports-service/ecs/"
   secret_names = toset([
     "REPORTS_DB_PASSWORD", "GROQ_API_KEY", "GEOCODING_API_KEY", "N8N_WEBHOOK_SECRET"
   ])
@@ -36,8 +36,10 @@ resource "terraform_data" "guard" {
         var.config.task_role_arn == null && length(var.config.secrets) == 0 &&
         length(var.config.environment) == 0 && contains([0, 1], var.config.desired_count)
         ) : local.intermediary ? (
-        var.environment == "qa" && var.account_id == "485209667102" && var.region == "us-east-1" &&
-        var.config.execution_role_arn == local.lab_role && var.config.task_role_arn == null
+        var.region == "us-east-1" && (var.clean_bootstrap || var.environment == "qa") &&
+        (var.clean_bootstrap ? startswith(var.config.execution_role_arn, local.role_path) : var.config.execution_role_arn == local.lab_role) &&
+        (!var.clean_bootstrap || var.academy_lab_role || basename(var.config.execution_role_arn) != "LabRole") &&
+        var.config.task_role_arn == null
         ) : (
         startswith(var.config.execution_role_arn, local.role_path) &&
         try(startswith(var.config.task_role_arn, local.role_path), false) &&
@@ -55,13 +57,14 @@ resource "terraform_data" "guard" {
     }
     precondition {
       condition = local.intermediary ? try(
-        can(regex("^https://[a-z0-9][a-z0-9.-]*[.]elb[.]us-east-1[.]amazonaws[.]com:8443$", var.config.intermediary.origin)) &&
+        can(regex(var.clean_bootstrap ? "^https://[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+:8443$" :
+        "^https://[a-z0-9][a-z0-9.-]*[.]elb[.]us-east-1[.]amazonaws[.]com:8443$", var.config.intermediary.origin)) &&
         can(regex("^sg-[0-9a-f]+$", var.config.intermediary.security_group_id)) &&
         can(regex("^sg-[0-9a-f]+$", var.config.intermediary.rds_security_group_id)) &&
         var.config.intermediary.security_group_id != var.config.intermediary.rds_security_group_id &&
-        can(regex("^485209667102[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/huellamap/[a-z0-9/-]+@sha256:[0-9a-f]{64}$", var.config.intermediary.renewer_image)) &&
+        can(regex("^${var.account_id}[.]dkr[.]ecr[.]${var.region}[.]amazonaws[.]com/${var.project_name}/[a-z0-9/-]+@sha256:[0-9a-f]{64}$", var.config.intermediary.renewer_image)) &&
         can(regex("^[0-9a-f]{64}$", var.config.intermediary.rds_ca_sha256)) &&
-        can(regex("^jdbc:postgresql://huellamap-qa-postgres[.][a-z0-9.-]+[.]us-east-1[.]rds[.]amazonaws[.]com:5432/[a-z_]+[?]sslmode=verify-full&sslrootcert=/tmp/reports-rds.pem$", var.config.environment.REPORTS_DB_URL)) &&
+        can(regex("^jdbc:postgresql://${var.project_name}-${var.environment}-postgres[.][a-z0-9.-]+[.]us-east-1[.]rds[.]amazonaws[.]com:5432/[a-z_]+[?]sslmode=verify-full&sslrootcert=/tmp/reports-rds.pem$", var.config.environment.REPORTS_DB_URL)) &&
         var.config.environment.KAFKA_BOOTSTRAP_SERVERS == "127.0.0.1:1" &&
         var.config.environment.N8N_ENABLED == "false" &&
         !contains(keys(var.config.environment), "REPORTS_S3_BUCKET") &&
@@ -77,7 +80,7 @@ resource "terraform_data" "guard" {
         length(setsubtract(toset(keys(var.config.secrets)), local.intermediary ? setunion(local.secret_names, local.broker_secret_names) : local.secret_names)) == 0 &&
         alltrue([for name, arn in var.config.secrets :
           arn == "${local.ssm_path}${name}" ||
-          (local.intermediary && name == "REPORTS_DB_PASSWORD" && arn == "arn:aws:ssm:us-east-1:485209667102:parameter/huellamap/qa/rds/cutover/reports/DB_PASSWORD")
+          (local.intermediary && !var.clean_bootstrap && name == "REPORTS_DB_PASSWORD" && arn == "arn:aws:ssm:${var.region}:${var.account_id}:parameter/${var.project_name}/${var.environment}/rds/cutover/reports/DB_PASSWORD")
         ]) &&
         contains(keys(var.config.secrets), "REPORTS_DB_PASSWORD") &&
         alltrue([for name in(local.intermediary ? ["REPORTS_DB_URL", "REPORTS_DB_USER", "KAFKA_BOOTSTRAP_SERVERS"] : ["REPORTS_DB_URL", "REPORTS_DB_USER", "REPORTS_S3_BUCKET", "KAFKA_BOOTSTRAP_SERVERS"]) :
@@ -228,5 +231,7 @@ resource "aws_ecs_service" "this" {
     aws_vpc_security_group_ingress_rule.data_from_task,
     aws_vpc_security_group_egress_rule.intermediary,
     aws_vpc_security_group_ingress_rule.intermediary,
+    aws_vpc_security_group_egress_rule.events,
+    aws_vpc_security_group_ingress_rule.events,
   ]
 }

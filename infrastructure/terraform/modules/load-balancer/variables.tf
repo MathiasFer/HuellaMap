@@ -61,8 +61,8 @@ variable "target_groups" {
   }))
 
   validation {
-    condition     = length(var.target_groups) > 0
-    error_message = "At least one target group must be defined."
+    condition     = length(var.target_groups) > 0 || var.default_action == "fixed-response"
+    error_message = "Define a target group when the default action forwards traffic."
   }
 
   validation {
@@ -97,7 +97,7 @@ variable "default_target_group_key" {
   default     = "app"
 
   validation {
-    condition     = contains(keys(var.target_groups), var.default_target_group_key)
+    condition     = var.default_action != "forward" || contains(keys(var.target_groups), var.default_target_group_key)
     error_message = "default_target_group_key must exist in target_groups."
   }
 }

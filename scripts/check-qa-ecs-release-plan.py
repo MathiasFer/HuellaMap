@@ -1,11 +1,20 @@
 """Allow only exact QA image rollouts through the canonical Terraform stack."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
 
-ACCOUNT = "485209667102"
+import deployment_target
+
+REPORTS_PATHS = json.loads((Path(__file__).resolve().parents[1] /
+                            "infrastructure/terraform/modules/reports-ecs/serving-paths.json")
+                           .read_text(encoding="utf-8"))
+
+ENVIRONMENT = os.environ.get("RELEASE_ENVIRONMENT", "qa")
+TARGET = deployment_target.load(ENVIRONMENT)
+ACCOUNT = TARGET["account_id"]
 REGISTRY = f"{ACCOUNT}.dkr.ecr.us-east-1.amazonaws.com"
 BINDINGS = {
     "identity-service": (
@@ -33,7 +42,7 @@ def require(condition, message):
 
 
 def images(manifest):
-    require(manifest.get("environment") == "qa", "Expected a QA manifest")
+    require(manifest.get("environment") == ENVIRONMENT, "Unexpected release environment")
     entries = manifest["services"]
     require(isinstance(entries, list) and len(entries) == len(BINDINGS), "Expected both live QA services")
     result = {}
@@ -63,7 +72,7 @@ def approved_environment(service, old, new):
     current = {item["name"] for item in old.get("environment") or []}
     rendered = {item["name"]: item.get("value") for item in new.get("environment") or []}
     additions = [{"name": name, "value": value} for name, value in APPROVED_ENVIRONMENT.get(service, {}).items()
-                 if name not in current and rendered.get(name) == value]
+                 if TARGET["stack"] == "platform" and name not in current and rendered.get(name) == value]
     if additions:
         old["environment"] = sorted((old.get("environment") or []) + additions, key=lambda item: item["name"])
 
@@ -72,6 +81,32 @@ def container_settings(entries):
     provider_empty_lists = {"environment", "mountPoints", "portMappings", "systemControls", "volumesFrom"}
     return [{key: value for key, value in ecs_defaults(entry).items()
              if key not in provider_empty_lists or value != []} for entry in entries]
+
+
+def validate_bootstrap(plan, manifest):
+    """A fresh ECS/RDS environment may create resources, but it never destroys state or rolls images back."""
+    require(TARGET["stack"] != "clean-platform", "Use the reviewed clean account bootstrap for initial creations")
+    require(plan.get("complete") is True and not plan.get("errored"), "Incomplete Terraform plan")
+    expected = images(manifest)
+    rows = [row for row in plan["resource_changes"] if row["mode"] == "managed" and not row.get("deposed")]
+    managed = {row["address"]: row["change"] for row in rows}
+    _, service, _ = BINDINGS["reports-service"]
+    for address, change in managed.items():
+        actions = change["actions"]
+        allowed = (["create"], ["no-op"], ["update"]) if address == service else (["create"], ["no-op"])
+        require(actions in allowed,
+                f"Bootstrap plan may not replace, delete or update {address}: {actions}")
+    for name, (task, _, container) in BINDINGS.items():
+        require(task in managed, f"Bootstrap plan is missing the {name} task definition")
+        containers = json.loads(managed[task]["after"]["container_definitions"])
+        application = [entry for entry in containers if entry["name"] == container]
+        require(len(application) == 1 and application[0]["image"] == expected[name],
+                f"Bootstrap {name} task definition does not match the manifest")
+    if service in managed and managed[service]["actions"] == ["create"]:
+        require(managed[service]["after"].get("desired_count") == 0,
+                "Bootstrap must create Reports with desired_count=0")
+    return sorted(address for address, change in managed.items()
+                  if change["actions"] != ["no-op"])
 
 
 def validate(plan, manifest):
@@ -108,8 +143,17 @@ def validate(plan, manifest):
                 f"Expected references to the new revision for {service}")
         check_fields(service_change, {"task_definition"}, ecs)
         allowed.update({task, ecs})
-    allowed.update(kafka_tls_changes(managed, projection_images(manifest)))
-    allowed.update(geocoding_route_changes(managed))
+    if TARGET["stack"] == "clean-platform":
+        require(manifest.get("deployment_target") == TARGET, "Wrong clean deployment target")
+        approved = projection_images(manifest)
+        web = manifest["web"]
+        require(web["name"] == "web" and web["repository"] == "huellamap/web" and
+                re.fullmatch(r"sha256:[0-9a-f]{64}", web["digest"]), "Invalid approved web image")
+        approved["web"] = f"{REGISTRY}/huellamap/web@{web['digest']}"
+        allowed.update(projection_rollouts(managed, approved))
+    else:
+        allowed.update(kafka_tls_changes(managed, projection_images(manifest)))
+        allowed.update(geocoding_route_changes(managed))
     for address, change in managed.items():
         require(change["actions"] == ["no-op"] or address in allowed,
                 f"Unexpected planned resource action: {address}")
@@ -117,7 +161,37 @@ def validate(plan, manifest):
     return sorted(allowed)
 
 
-GEOCODING_PATH = "/api/geocoding/*"
+def projection_rollouts(managed, approved):
+    """Clean stack: a projection changes only to the image tested for this release."""
+    allowed = set()
+    for service in approved:
+        module = f'module.projection_ecs["{service}"].'
+        task, ecs = module + "aws_ecs_task_definition.this", module + "aws_ecs_service.this"
+        if service == "web":
+            task, ecs = 'aws_ecs_task_definition.web["live"]', 'aws_ecs_service.web["live"]'
+        require(task in managed and ecs in managed, f"Missing clean resources for {service}")
+        new = json.loads(managed[task]["after"]["container_definitions"])
+        require([item["image"] for item in new if item["name"] == service] == [approved[service]],
+                f"Terraform image differs from the approved {service} image")
+        if managed[task]["actions"] == ["no-op"]:
+            continue
+        change, service_change = managed[task], managed[ecs]
+        require(change["actions"] == ["create", "delete"] and service_change["actions"] == ["update"],
+                f"Expected only a new task revision for {service}")
+        check_fields(change, TASK_METADATA | {"container_definitions"}, task)
+        check_fields(service_change, {"task_definition"}, ecs)
+        before = json.loads(change["before"]["container_definitions"])
+        after = json.loads(change["after"]["container_definitions"])
+        application = [entry for entry in before if entry["name"] == service]
+        require(len(application) == 1 and service in approved, f"{service} is not in this release")
+        application[0]["image"] = approved[service]
+        require(container_settings(before) == container_settings(after),
+                f"Unexpected container configuration change for {service}")
+        allowed.update({task, ecs})
+    return allowed
+
+
+GEOCODING_PATH, = set(REPORTS_PATHS) - {"/api/reports", "/api/reports/*"}
 REPORTS_ROUTE_RULES = tuple(f'module.reports_ecs_intermediary[0].aws_lb_listener_rule.{rule}["live"]'
                             for rule in ("intermediary_public", "intermediary_api"))
 
@@ -307,11 +381,12 @@ def check_fields(change, allowed, address):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--bootstrap", action="store_true")
     args = parser.parse_args()
     try:
         plan = json.load(sys.stdin)
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        changes = validate(plan, manifest)
+        changes = validate_bootstrap(plan, manifest) if args.bootstrap else validate(plan, manifest)
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(1, f"QA release plan rejected: {error}\n")
     print("\n".join(changes) or "No ECS changes required.")

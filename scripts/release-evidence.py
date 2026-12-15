@@ -36,7 +36,12 @@ BASE_SERVICES = {"identity-service", "reports-service"}
 
 def validate_scope(manifest):
     names = [entry["name"] for entry in manifest["services"]]
-    if set(names) != BASE_SERVICES or len(names) != len(BASE_SERVICES) or not manifest.get("frontend"):
+    clean = manifest.get("deployment_target", {}).get("stack") == "clean-platform"
+    if clean:
+        projections = [entry["name"] for entry in manifest.get("projections", [])]
+        if sorted(projections) != ["analytics-service", "search-service"]:
+            raise ValueError("Clean QA live evidence requires both projections")
+    if set(names) != BASE_SERVICES or len(names) != len(BASE_SERVICES) or not manifest.get("web" if clean else "frontend"):
         raise ValueError("Candidate has no complete approved live coverage profile")
 
 
@@ -136,6 +141,23 @@ def check_candidate(candidate):
 
 def check_bundle(manifest, commit, candidate):
     """A web bundle published by this revision must be the bundle tested before the merge."""
+    if manifest.get("deployment_target", {}).get("stack") == "clean-platform":
+        raw = subprocess.check_output(["git", "show",
+                                       f"{commit}:infrastructure/terraform/environments/targets.json"])
+        if manifest["deployment_target"] != json.loads(raw)["qa"]:
+            raise ValueError("Clean QA deployment target differs from the reviewed revision")
+        web = manifest["web"]
+        if (web["name"] != "web" or web["repository"] != "huellamap/web"
+                or web["bundle_sha256"] != candidate["frontend_sha256"]
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", web["digest"])
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", web["image_config_digest"])
+                or not re.fullmatch(r"[a-f0-9]{64}", manifest.get("terraform_inputs_sha256", ""))):
+            raise ValueError("Invalid clean QA web or Terraform evidence")
+        entries = manifest["services"] + manifest["projections"]
+        if set(candidate["images"]) != {entry["name"] for entry in entries} or any(
+                entry["image_config_digest"] != candidate["images"][entry["name"]] for entry in entries):
+            raise ValueError("Clean QA deployed image configurations differ from the tested candidate")
+        return
     frontend = manifest.get("frontend") or {}
     if f"releases/{commit}/" in frontend.get("key", "") and frontend.get("sha256") != candidate["frontend_sha256"]:
         raise ValueError("Released web bundle is not the tested candidate bundle")
@@ -199,9 +221,10 @@ def verify(manifest, attested, commit, run_id, now, target=None):
         raise ValueError("Candidate evidence is stale or dated in the future")
 
 
-def verify_jobs(pages, attempt, category=None):
+def verify_jobs(pages, attempt, category=None, prefix=""):
     jobs = [job for page in pages for job in page["jobs"]]
-    names = {CATEGORY_JOBS[category]} if category else ACTIONS_JOBS
+    # prefix: the caller job name GitHub puts before the jobs of a reusable workflow.
+    names = {prefix + CATEGORY_JOBS[category]} if category else ACTIONS_JOBS
     for name in names:
         matches = [job for job in jobs if job["name"] == name]
         if len(matches) != 1 or any(
@@ -212,10 +235,10 @@ def verify_jobs(pages, attempt, category=None):
 
 
 def main():
-    if len(sys.argv) == 5 and sys.argv[1] == "verify-category":
+    if len(sys.argv) in (5, 6) and sys.argv[1] == "verify-category":
         try:
             verify_jobs(json.loads(Path(sys.argv[4]).read_text(encoding="utf-8")),
-                        sys.argv[3], sys.argv[2])
+                        sys.argv[3], sys.argv[2], *sys.argv[5:])
         except (OSError, ValueError, TypeError, KeyError) as error:
             raise SystemExit(f"Quality gate rejected: {error}") from error
         return

@@ -19,6 +19,13 @@ variable "config" {
       renewer_image         = string
       rds_ca_sha256         = string
     }))
+    # Null keeps every event feature off, without access to Kafka or n8n.
+    events = optional(object({
+      kafka_bootstrap = string
+      outbox          = bool
+      backfill        = bool
+      n8n_webhook_url = optional(string)
+    }))
     autoscaling = optional(object({
       scale_out_cooldown = optional(number, 60)
       scale_in_cooldown  = optional(number, 180)
@@ -88,12 +95,15 @@ variable "alb_security_group_id" {
   type = string
 }
 
+# Only the synthetic service of the previous platform stack needs its own listener.
 variable "closed_listener_port" {
-  type = number
+  type    = number
+  default = null
 }
 
 variable "open_alb_listener_ports" {
-  type = list(number)
+  type    = list(number)
+  default = []
 }
 
 variable "data_security_group_id" {
@@ -112,9 +122,26 @@ variable "intermediary_routes" {
   description = "Existing QA public and API Gateway listeners for the intermediary workload."
   type = object({
     forward                   = bool
+    public_hostname           = optional(string, "qa.huellamap.dynv6.net")
     public_listener_arn       = string
     private_listener_arn      = string
     private_security_group_id = string
   })
   default = null
+}
+
+variable "academy_lab_role" {
+  description = "AWS Academy account: accept LabRole as the execution role in the clean stack. The task itself never receives a role."
+  type        = bool
+  default     = false
+}
+
+variable "clean_bootstrap" {
+  type    = bool
+  default = false
+}
+
+variable "project_name" {
+  type    = string
+  default = "huellamap"
 }

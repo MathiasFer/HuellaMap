@@ -21,8 +21,8 @@ resource "aws_apigatewayv2_api" "this" {
 
   lifecycle {
     precondition {
-      condition     = var.environment == "qa" && can(regex("^arn:aws:acm:", var.certificate_arn))
-      error_message = "The Reports pilot requires QA and an ACM certificate for its private HTTPS ALB listener."
+      condition     = (!var.legacy_origin || var.environment == "qa") && can(regex("^arn:aws:acm:", var.certificate_arn))
+      error_message = "The Reports API requires an ACM certificate for its private HTTPS ALB listener. Legacy origin mode is QA-only."
     }
   }
 }

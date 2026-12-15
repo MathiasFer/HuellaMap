@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+exec > >(tee -a /var/log/huellamap-data-host.log) 2>&1
+umask 077
+
+# The persistent volume is attached after the instance starts.
+volume="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${replace(volume_id, "-", "")}"
+for attempt in $(seq 1 120); do [[ -b "$volume" ]] && break; sleep 5; done
+[[ -b "$volume" ]] || { echo "ERROR: the data volume is not attached"; exit 1; }
+# mkfs refuses a device that already contains a filesystem or partitions.
+[[ "$(blkid -o value -s TYPE "$volume" || true)" == xfs ]] || mkfs.xfs "$volume"
+mkdir -p /mnt/huellamap-data
+echo "UUID=$(blkid -o value -s UUID "$volume") /mnt/huellamap-data xfs defaults,nofail,x-systemd.device-timeout=600 0 2" >> /etc/fstab
+systemctl daemon-reload
+mount /mnt/huellamap-data
+
+echo "vm.max_map_count=262144" > /etc/sysctl.d/99-elasticsearch.conf
+sysctl -q --system
+dnf install -y docker openssl
+compose=/usr/local/lib/docker/cli-plugins/docker-compose
+install -d -m 755 "$(dirname "$compose")"
+curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64 -o "$compose"
+echo "383ce6698cd5d5bbf958d2c8489ed75094e34a77d340404d9f32c4ae9e12baf0  $compose" | sha256sum -c -
+chmod 755 "$compose"
+
+install -d -m 755 /opt/huellamap
+%{ for name, content in files ~}
+# Plain text compresses much better than Base64, and user data is limited to 16 KiB.
+cat > /opt/huellamap/${name} <<'HUELLAMAP_FILE'
+${content}
+HUELLAMAP_FILE
+%{ endfor ~}
+
+# Containers are started by this unit and not by Docker alone, so a start without the volume is refused.
+cat > /etc/systemd/system/huellamap-data.service <<'UNIT'
+[Unit]
+Description=HuellaMap data host
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+RequiresMountsFor=/mnt/huellamap-data
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /opt/huellamap/data-host.sh apply
+ExecStop=/bin/bash -c '/usr/bin/docker ps -aq | xargs -r /usr/bin/docker rm -f'
+TimeoutStartSec=1200
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+# After a crash Docker would start the containers by itself: never without the data volume.
+install -d -m 755 /etc/systemd/system/docker.service.d
+printf '[Unit]\nRequiresMountsFor=/mnt/huellamap-data\n' > /etc/systemd/system/docker.service.d/data-volume.conf
+systemctl daemon-reload
+systemctl enable --now docker
+systemctl enable huellamap-data
+systemctl start --no-block huellamap-data

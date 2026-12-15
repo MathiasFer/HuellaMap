@@ -28,7 +28,7 @@ export IDENTITY_ISSUER="${IDENTITY_ISSUER:-http://127.0.0.1:${IDENTITY_HOST_PORT
 
 cleanup() {
     "${COMPOSE[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
-    rm -f "$STATE_FILE" "$FRESH_STATE_FILE"
+    rm -f "$STATE_FILE" "$FRESH_STATE_FILE" "$STATE_DIR/candidate-compose.yaml"
     rmdir "$STATE_DIR/existing-user" "$STATE_DIR"
 }
 trap cleanup EXIT
@@ -43,8 +43,15 @@ if ! command -v openssl >/dev/null 2>&1; then
 fi
 
 python3 "$ROOT_DIR/tests/identity/test_realm_config.py"
+build=--build
+if [[ -n "${IDENTITY_TEST_IMAGE:-}" ]]; then
+    [[ "$IDENTITY_TEST_IMAGE" =~ ^huellamap-candidate/identity-service:[a-f0-9]{40}$ ]]
+    printf 'services:\n  identity-service:\n    image: %s\n' "$IDENTITY_TEST_IMAGE" > "$STATE_DIR/candidate-compose.yaml"
+    COMPOSE+=(--file "$STATE_DIR/candidate-compose.yaml")
+    build=--no-build
+fi
 "${COMPOSE[@]}" config --quiet
-"${COMPOSE[@]}" up --build --detach
+"${COMPOSE[@]}" up "$build" --detach
 
 wait_for_realm() {
     local url="$1"

@@ -1,7 +1,7 @@
 locals {
   intermediary_routes = var.intermediary_routes == null ? {} : { live = var.intermediary_routes }
   # Reports also serves /api/geocoding/* (SecurityConfig); once forwarded, EC2 no longer runs Reports.
-  reports_paths = try(var.intermediary_routes.forward, false) ? ["/api/reports", "/api/reports/*", "/api/geocoding/*"] : ["/__hm36_reports_parked"]
+  reports_paths = try(var.intermediary_routes.forward, false) ? jsondecode(file("${path.module}/serving-paths.json")) : ["/__hm36_reports_parked"]
 }
 
 resource "aws_lb_target_group" "intermediary_api" {
@@ -32,7 +32,7 @@ resource "aws_lb_listener_rule" "intermediary_public" {
     target_group_arn = aws_lb_target_group.this.arn
   }
   condition {
-    host_header { values = ["qa.huellamap.dynv6.net"] }
+    host_header { values = [each.value.public_hostname] }
   }
   condition {
     path_pattern { values = local.reports_paths }

@@ -109,7 +109,7 @@ chgrp hm36-storage /etc/hm36-storage/tls-v1/*
 chmod 640 /etc/hm36-storage/tls-v1/*
 chown hm36-storage-issuer /etc/hm36-storage-issuer/renewal-ca.*
 ln -sfn tls-v1 /etc/hm36-storage/tls-current
-printf '%s\n' 'STORAGE_BIND_ADDRESS={address}' 'STORAGE_BUCKET={BUCKET}' STORAGE_SCOPE=qa-live REPORTS_CSR_RENEWAL_ENABLED=true > /etc/hm36-storage/pilot.env
+printf '%s\n' 'STORAGE_BIND_ADDRESS={address}' 'STORAGE_BUCKET={BUCKET}' STORAGE_ROLE_ARN=arn:aws:iam::{ACCOUNT}:role/LabRole AWS_REGION={REGION} REPORTS_CSR_RENEWAL_ENABLED=true > /etc/hm36-storage/broker.env
 printf '%s\n' REPORTS_RENEWAL_CA=/etc/hm36-storage-issuer/renewal-ca.crt REPORTS_RENEWAL_CA_KEY=/etc/hm36-storage-issuer/renewal-ca.key REPORTS_RENEWAL_BROKER_UID="$(id -u hm36-storage)" > /etc/hm36-storage-issuer/issuer.env
 systemctl daemon-reload
 systemctl add-wants multi-user.target hm36-storage-credentials.service hm36-storage-issuer.service

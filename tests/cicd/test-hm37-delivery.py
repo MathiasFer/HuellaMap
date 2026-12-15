@@ -4,10 +4,13 @@ from datetime import datetime, timedelta, timezone
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+
+sys.path.insert(0, str(ROOT / "scripts"))
 
 
 def load(name):
@@ -17,12 +20,18 @@ def load(name):
     return module
 
 
+import deployment_target
+
 affected = load("affected-components")
 evidence = load("release-evidence")
 runtime = load("verify-qa-runtime")
 terraform = load("check-terraform-plan")
 java = load("qa-java-tests")
-qa_release = load("check-qa-ecs-release-plan")
+# These fixtures model historical platform resource addresses. Clean plans have separate tests.
+with patch.object(deployment_target, "load", return_value={
+    "account_id": "485209667102", "stack": "platform", "public_host": "qa.huellamap.dynv6.net",
+}):
+    qa_release = load("check-qa-ecs-release-plan")
 
 
 class DeliveryTest(unittest.TestCase):
@@ -569,6 +578,48 @@ class DeliveryTest(unittest.TestCase):
                         qa_release.validate(altered, released)
                     with self.assertRaises(ValueError):
                         qa_release.validate(altered, manifest)
+
+    def test_bootstrap_plan_allows_creates_but_not_destruction(self):
+        manifest = {"environment": "qa", "services": [
+            {"name": service, "repository": f"huellamap/{service}", "digest": "sha256:" + "a" * 64}
+            for service in qa_release.BINDINGS
+        ]}
+        images = qa_release.images(manifest)
+        reports = "module.reports_ecs_intermediary[0].aws_ecs_task_definition.this"
+        service = "module.reports_ecs_intermediary[0].aws_ecs_service.this"
+        identity = 'aws_ecs_task_definition.qa_identity["live"]'
+        plan = {"complete": True, "errored": False, "resource_changes": [
+            {"address": reports, "mode": "managed", "change": {
+                "actions": ["create"], "before": None,
+                "after": {"container_definitions": qa_release.json.dumps(
+                    [{"name": "reports", "image": images["reports-service"]}])}}},
+            {"address": service, "mode": "managed", "change": {
+                "actions": ["create"], "before": None, "after": {"desired_count": 0}}},
+            {"address": identity, "mode": "managed", "change": {
+                "actions": ["create"], "before": None,
+                "after": {"container_definitions": qa_release.json.dumps(
+                    [{"name": "identity", "image": images["identity-service"]}])}}},
+        ]}
+        self.assertEqual(qa_release.validate_bootstrap(plan, manifest), sorted([reports, service, identity]))
+        for action in (["delete"], ["create", "delete"]):
+            altered = deepcopy(plan)
+            altered["resource_changes"][1]["change"]["actions"] = action
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                qa_release.validate_bootstrap(altered, manifest)
+        altered = deepcopy(plan)
+        altered["resource_changes"][0]["change"]["after"]["container_definitions"] = qa_release.json.dumps(
+            [{"name": "reports", "image": "repo@sha256:" + "0" * 64}])
+        with self.assertRaises(ValueError):
+            qa_release.validate_bootstrap(altered, manifest)
+        altered = deepcopy(plan)
+        altered["resource_changes"][1]["change"]["after"]["desired_count"] = 1
+        with self.assertRaises(ValueError):
+            qa_release.validate_bootstrap(altered, manifest)
+        altered = deepcopy(plan)
+        altered["resource_changes"][2]["change"]["after"]["container_definitions"] = qa_release.json.dumps(
+            [{"name": "identity", "image": "repo@sha256:" + "0" * 64}])
+        with self.assertRaises(ValueError):
+            qa_release.validate_bootstrap(altered, manifest)
 
     def test_plan_refuses_unapproved_and_destructive_actions(self):
         row = {"address": "example", "mode": "managed", "change": {"actions": ["update"]}}

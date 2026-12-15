@@ -23,8 +23,18 @@ run_suite() {
 }
 
 run_suite "account-guard" "$SCRIPT_DIR/test-account-guard.sh"
+run_suite "deployment-target" "$SCRIPT_DIR/test-deployment-target.py"
+run_suite "bootstrap-github-environments" "$SCRIPT_DIR/test-bootstrap-github-environments.py"
+run_suite "bootstrap-secrets" "$SCRIPT_DIR/test-bootstrap-secrets.py"
+run_suite "clean-account" "$SCRIPT_DIR/test-clean-account.py"
+run_suite "database-bootstrap" "$SCRIPT_DIR/test-database-bootstrap.sh"
+run_suite "run-database-bootstrap" "$SCRIPT_DIR/test-run-database-bootstrap.py"
+run_suite "realm-reconcile" "$SCRIPT_DIR/test-realm-reconcile.sh"
+run_suite "storage-broker-session" "$SCRIPT_DIR/test-storage-broker-session.py"
+run_suite "web-image" "$SCRIPT_DIR/test-web-image.py"
 run_suite "release" "$SCRIPT_DIR/test-release.sh"
 run_suite "promotion" "$SCRIPT_DIR/test-promotion.sh"
+run_suite "branch-policy" "$SCRIPT_DIR/test-branch-policy.sh"
 run_suite "deploy-services" "$SCRIPT_DIR/test-deploy-services.sh"
 run_suite "rds-activation" "$SCRIPT_DIR/test-rds-activation.sh"
 run_suite "rds-activation-publisher" "$SCRIPT_DIR/test-rds-activation-publisher.py"
@@ -32,6 +42,7 @@ run_suite "rds-gate1-recovery" "$SCRIPT_DIR/test-rds-gate1-recovery.py"
 run_suite "ssm-connectivity" "$SCRIPT_DIR/test-ssm-connectivity.sh"
 run_suite "nginx-config" "$SCRIPT_DIR/test-nginx-config.sh"
 run_suite "n8n-deploy" "$SCRIPT_DIR/test-n8n-deploy.sh"
+run_suite "reports-migration" "$SCRIPT_DIR/test-reports-migration.py"
 
 if ((failures > 0)); then
   echo "$failures test file(s) failed."

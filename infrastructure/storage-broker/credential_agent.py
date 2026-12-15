@@ -14,13 +14,12 @@ from botocore.config import Config
 from botocore.credentials import InstanceMetadataProvider
 from botocore.utils import InstanceMetadataFetcher
 
-ROLE = "arn:aws:iam::485209667102:role/LabRole"
-REGION = "us-east-1"
 ACTIONS = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
 
 
 def issue(bucket, path):
-    bucket = approved_bucket(bucket, os.environ.get("STORAGE_SCOPE", "pilot"))
+    bucket = approved_bucket(bucket)
+    region = os.environ["AWS_REGION"]
     # No environment, shared profile, ECS task credential or web identity fallback.
     provider = InstanceMetadataProvider(iam_role_fetcher=InstanceMetadataFetcher(
         timeout=2, num_attempts=2, base_url="http://169.254.169.254/",
@@ -36,13 +35,13 @@ def issue(bucket, path):
         {"Effect": "Deny", "NotAction": ACTIONS, "Resource": "*"},
         {"Effect": "Deny", "Action": ACTIONS, "NotResource": resource},
     ]}
-    with closing(Session().client("sts", region_name=REGION,
-                          endpoint_url="https://sts.us-east-1.amazonaws.com",
+    with closing(Session().client("sts", region_name=region,
+                          endpoint_url=f"https://sts.{region}.amazonaws.com",
                           aws_access_key_id=snapshot.access_key,
                           aws_secret_access_key=snapshot.secret_key,
                           aws_session_token=snapshot.token,
                           config=Config(connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 2}))) as sts:
-        session = sts.assume_role(RoleArn=ROLE, RoleSessionName="hm36-storage-sdk",
+        session = sts.assume_role(RoleArn=os.environ["STORAGE_ROLE_ARN"], RoleSessionName="hm36-storage-sdk",
                                   Policy=json.dumps(policy), DurationSeconds=900)["Credentials"]
     session["Expiration"] = session["Expiration"].isoformat()
     descriptor, pending = tempfile.mkstemp(dir=path.parent)

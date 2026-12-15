@@ -1,10 +1,14 @@
 name: Deploy Production
 
+# Merging to prod never deploys. The owner dispatches this workflow on prod with the exact QA release ID,
+# and the protected prod environment must approve it. release/prod-* merges cannot be deployed.
 on:
-  push:
-    branches:
-      - prod
   workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact validated QA release ID to promote
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -61,13 +65,14 @@ jobs:
     # Intentionally runs WITHOUT an environment: this job holds no secrets and
     # only proves that Production is being deployed through an APPROVED, merged
     # qa -> prod pull request whose merge commit is exactly the commit this
-    # workflow runs on. Every downstream job needs its output, so neither the
-    # push trigger nor workflow_dispatch can bypass the approval.
+    # workflow runs on. Every downstream job needs its output, so
+    # workflow_dispatch cannot bypass the approval.
     name: Production promotion gate
     needs: detect-changes
     if: needs.detect-changes.outputs.has_services == 'true'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -75,6 +80,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Require a protected prod environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/promotion.sh
+          # GitHub silently creates a missing environment without protection, so check before using it.
+          prod_environment="$(gh api "repos/$GITHUB_REPOSITORY/environments/prod")"
+          promotion_environment_check <<< "$prod_environment"
+          jq -e '.can_admins_bypass == false' <<< "$prod_environment" >/dev/null
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/environments/prod/deployment-branch-policies" |
+            jq -e '[.[].branch_policies[] | [.type, .name]] == [["branch", "prod"]]' >/dev/null
 
       - name: Verify the approved qa to prod pull request
         id: gate
@@ -142,12 +160,17 @@ jobs:
       candidate_run_id: ${{ steps.select.outputs.candidate_run_id }}
       candidate_attempt: ${{ steps.select.outputs.candidate_attempt }}
       has_frontend: ${{ steps.select.outputs.has_frontend }}
+      clean: ${{ steps.select.outputs.clean }}
+      qa_manifest_sha256: ${{ steps.select.outputs.qa_manifest_sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
         with:
           fetch-depth: 0
+
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
 
       - name: Configure read-only QA promotion credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
@@ -162,7 +185,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
-          verify_aws_account "485209667102" "qa"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "qa"
 
       - name: Guard branch and log in to the QA ECR registry
         shell: bash
@@ -182,6 +205,7 @@ jobs:
         shell: bash
         env:
           EXPECTED_COMMIT: ${{ needs.promotion-gate.outputs.head_sha }}
+          EXPECTED_RELEASE: ${{ inputs.release_id }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -195,7 +219,22 @@ jobs:
           mkdir -p dist
           bash scripts/select-qa-release.sh "$EXPECTED_COMMIT" "$GITHUB_SHA" dist/qa-release.json
           RELEASE_SELECTED_FILE=dist/qa-release.json
+          clean=false
+          prod_stack="$(python3 scripts/deployment_target.py prod | sed -n 's/^DEPLOYMENT_STACK=//p')"
+          if jq -e '.deployment_target.stack == "clean-platform"' "$RELEASE_SELECTED_FILE" >/dev/null; then
+            [[ "$(git rev-parse "$EXPECTED_COMMIT^{tree}")" == "$(git rev-parse "$GITHUB_SHA^{tree}")" ]]
+            [[ "$prod_stack" == clean-platform ]]
+            clean=true
+          else
+            [[ "$prod_stack" == platform ]]
+          fi
+          echo "clean=$clean" >> "$GITHUB_OUTPUT"
+          echo "qa_manifest_sha256=$(sha256sum "$RELEASE_SELECTED_FILE" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           RELEASE_SELECTED_ID="$(jq -er .release_id "$RELEASE_SELECTED_FILE")"
+          if [[ "$RELEASE_SELECTED_ID" != "$EXPECTED_RELEASE" ]]; then
+            echo "::error::The approved revision is release $RELEASE_SELECTED_ID, not the requested $EXPECTED_RELEASE."
+            exit 1
+          fi
           qa_run_id="$(jq -er .quality_gates.workflow_run_id "$RELEASE_SELECTED_FILE")"
           {
             echo "### Verified QA quality gates"
@@ -209,7 +248,7 @@ jobs:
           # The promoted copy targets production; provenance stays in
           # source_commit/source_ref (refs/heads/qa). The frontend object is
           # rewritten to the production bucket - same key, same checksum.
-          prod_frontend_bucket="huellamap-frontend-prod-911352156609"
+          prod_frontend_bucket="$(python3 scripts/deployment_target.py prod | sed -n 's/^FRONTEND_BUCKET=//p')"
           jq --arg environment prod --arg bucket "$prod_frontend_bucket" \
             '.environment = $environment
              | if .frontend then .frontend.bucket = $bucket else . end' \
@@ -235,6 +274,7 @@ jobs:
           jq . dist/release.json
 
       - name: Pull QA images and export them for promotion
+        if: steps.select.outputs.clean != 'true'
         shell: bash
         env:
           SOURCE_COMMIT: ${{ steps.select.outputs.source_commit }}
@@ -249,6 +289,24 @@ jobs:
             echo "Exported $repository:$SOURCE_COMMIT ($digest)"
           done < <(jq -r '.services[] | [.name, .repository, .digest] | @tsv' dist/release.json)
 
+      - name: Export exact clean QA OCI images
+        if: steps.select.outputs.clean == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          bash scripts/copy-clean-release-images.sh export dist/qa-release.json "$ECR_REGISTRY" dist/oci
+
+      - name: Upload clean OCI images and verified QA evidence
+        if: steps.select.outputs.clean == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clean-prod-source
+          path: |
+            dist/oci
+            dist/qa-release.json
+          if-no-files-found: error
+
       - name: Upload release manifest artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -257,6 +315,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload promoted image archives
+        if: steps.select.outputs.clean != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: promoted-images
@@ -307,9 +366,15 @@ jobs:
     if: needs.detect-changes.outputs.has_services == 'true'
     runs-on: ubuntu-latest
     environment: prod
+    outputs:
+      manifest_sha256: ${{ steps.bind.outputs.sha256 }}
+      manifest_artifact_id: ${{ steps.production-manifest.outputs.artifact-id }}
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py prod >> "$GITHUB_ENV"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
@@ -324,7 +389,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
-          verify_aws_account "911352156609" "prod"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "prod"
 
       - name: Download release manifest artifact
         uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
@@ -333,6 +398,7 @@ jobs:
           path: dist
 
       - name: Download promoted image archives
+        if: needs.resolve-qa-release.outputs.clean != 'true'
         uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
         with:
           name: promoted-images
@@ -346,6 +412,7 @@ jobs:
           path: dist
 
       - name: Push images to production ECR and verify digests
+        if: needs.resolve-qa-release.outputs.clean != 'true'
         shell: bash
         env:
           SOURCE_COMMIT: ${{ needs.resolve-qa-release.outputs.source_commit }}
@@ -403,14 +470,62 @@ jobs:
           fi
           echo "Frontend published to s3://${bucket}/${key} (sha256=$actual_sha)."
 
+      - name: Download the verified QA OCI release
+        if: needs.resolve-qa-release.outputs.clean == 'true'
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: clean-prod-source
+          path: dist
+
+      - name: Import exact QA digests and bind PROD inputs
+        if: needs.resolve-qa-release.outputs.clean == 'true'
+        id: bind
+        env:
+          PROD_CLEAN_TFVARS_JSON: ${{ vars.PROD_CLEAN_TFVARS_JSON }}
+          QA_MANIFEST_SHA: ${{ needs.resolve-qa-release.outputs.qa_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          registry="$EXPECTED_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com"
+          aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$registry"
+          printf '%s  %s\n' "$QA_MANIFEST_SHA" dist/qa-release.json | sha256sum -c -
+          python3 scripts/clean-qa-delivery.py bind-production dist/qa-release.json dist/release.json
+          bash scripts/copy-clean-release-images.sh import dist/release.json "$registry" dist/oci
+          echo "sha256=$(sha256sum dist/release.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the exact clean PROD manifest
+        id: production-manifest
+        if: needs.resolve-qa-release.outputs.clean == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clean-prod-manifest-${{ github.run_attempt }}
+          path: dist/release.json
+          if-no-files-found: error
+
+  clean-terraform:
+    name: Apply the protected clean PROD release
+    needs: [resolve-qa-release, promote-images, quality-gates]
+    if: needs.resolve-qa-release.outputs.clean == 'true'
+    uses: ./.github/workflows/qa-ecs-terraform-release.yml
+    with:
+      target_environment: prod
+      operation: release
+      manifest_sha256: ${{ needs.promote-images.outputs.manifest_sha256 }}
+      release_artifact_id: ${{ needs.promote-images.outputs.manifest_artifact_id }}
+    secrets: inherit
+
   deploy:
     name: Deploy
-    needs: [detect-changes, resolve-qa-release, promote-images]
-    if: needs.detect-changes.outputs.has_services == 'true'
+    needs: [resolve-qa-release, promote-images, clean-terraform]
+    if: >-
+      !cancelled() && needs.promote-images.result == 'success' &&
+      ((needs.resolve-qa-release.outputs.clean == 'true' && needs.clean-terraform.result == 'success') ||
+       (needs.resolve-qa-release.outputs.clean == 'false' && needs.clean-terraform.result == 'skipped'))
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       environment: prod
-      expected_account_id: "911352156609"
+      release_artifact_id: ${{ needs.promote-images.outputs.manifest_artifact_id }}
     secrets: inherit
 
   finalize:
@@ -422,6 +537,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py prod >> "$GITHUB_ENV"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
@@ -436,13 +554,35 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
-          verify_aws_account "911352156609" "prod"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "prod"
 
       - name: Download release manifest artifact
+        if: needs.resolve-qa-release.outputs.clean != 'true'
         uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
         with:
           name: release-manifest
           path: dist
+
+      - name: Download the applied clean release manifest
+        if: needs.resolve-qa-release.outputs.clean == 'true'
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          artifact-ids: ${{ needs.promote-images.outputs.manifest_artifact_id }}
+          path: dist
+
+      - name: Verify the exact clean serving revision before activation
+        if: needs.resolve-qa-release.outputs.clean == 'true'
+        env:
+          RELEASE_ENVIRONMENT: prod
+          ECS_BINDINGS: ${{ vars.PROD_ECS_BINDINGS }}
+          MANIFEST_SHA: ${{ needs.promote-images.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$MANIFEST_SHA" dist/release.json | sha256sum -c -
+          python3 scripts/verify-qa-runtime.py dist/release.json "$ECS_BINDINGS" "$RUNNER_TEMP/prod-runtime.sha256"
+          jq --arg fingerprint "$(cat "$RUNNER_TEMP/prod-runtime.sha256")" '.prod_runtime_sha256 = $fingerprint' \
+            dist/release.json > dist/release.bound.json
+          mv dist/release.bound.json dist/release.json
 
       - name: Mark validated and publish SSM release pointers
         shell: bash

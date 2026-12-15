@@ -1,9 +1,6 @@
 name: Deploy QA
 
 on:
-  push:
-    branches:
-      - qa
   workflow_dispatch:
     inputs:
       stage_only:
@@ -111,13 +108,18 @@ jobs:
     runs-on: ubuntu-latest
     environment: qa
     outputs:
-      release_id: ${{ steps.build.outputs.release_id }}
-      baseline_release_id: ${{ steps.plan.outputs.baseline_release_id }}
+      release_id: ${{ steps.clean.outputs.release_id || steps.build.outputs.release_id }}
+      baseline_release_id: ${{ steps.clean.outputs.baseline_release_id || steps.plan.outputs.baseline_release_id }}
+      clean: ${{ steps.clean.outputs.clean }}
+      validation_only: ${{ steps.clean.outputs.validation_only || steps.build.outputs.validation_only }}
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
+
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
@@ -132,7 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
-          verify_aws_account "485209667102" "qa"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "qa"
 
       - name: Guard branch and log in to ECR
         shell: bash
@@ -147,8 +149,43 @@ jobs:
           aws ecr get-login-password --region us-east-1 \
             | docker login --username AWS --password-stdin "$account.dkr.ecr.us-east-1.amazonaws.com"
 
+      - name: Download the approved candidate artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN: ${{ needs.candidate-evidence.outputs.run_id }}
+          CANDIDATE_ATTEMPT: ${{ needs.candidate-evidence.outputs.attempt }}
+        run: |
+          set -euo pipefail
+          gh run download "$CANDIDATE_RUN" --name "qa-candidate-$CANDIDATE_ATTEMPT" --dir "$RUNNER_TEMP/candidate"
+          python3 scripts/candidate-evidence.py verify-archives "$RUNNER_TEMP/candidate"
+          jq -n --slurpfile c "$RUNNER_TEMP/candidate/candidate.json" --arg run "$CANDIDATE_RUN" --arg attempt "$CANDIDATE_ATTEMPT" \
+            --arg sha "$(sha256sum "$RUNNER_TEMP/candidate/candidate.json" | awk '{print $1}')" \
+            '{run_id: $run, attempt: $attempt, tree: $c[0].tree, head_sha: $c[0].head_sha, sha256: $sha,
+              frontend_sha256: $c[0].frontend.sha256, images: ($c[0].images | map_values(.image_id))}' \
+            > "$RUNNER_TEMP/candidate-binding.json"
+
+      - name: Stage or verify immutable clean QA images
+        id: clean
+        if: env.DEPLOYMENT_STACK == 'clean-platform'
+        env:
+          STAGE_ONLY: ${{ inputs.stage_only }}
+          QA_CLEAN_TFVARS_JSON: ${{ vars.QA_CLEAN_TFVARS_JSON }}
+          IMAGE_TAG: ${{ needs.candidate-evidence.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_TAG" == "$GITHUB_SHA" ]]
+          mkdir -p dist
+          baseline="$(python3 scripts/clean-qa-delivery.py active)"
+          echo "baseline_release_id=$baseline" >> "$GITHUB_OUTPUT"
+          python3 scripts/clean-qa-delivery.py stage "$RUNNER_TEMP/candidate" dist/release.json
+          cp "$RUNNER_TEMP/candidate-binding.json" dist/candidate-binding.json
+          echo "release_id=$(jq -er .release_id dist/release.json)" >> "$GITHUB_OUTPUT"
+          echo "clean=true" >> "$GITHUB_OUTPUT"
+          echo "validation_only=true" >> "$GITHUB_OUTPUT"
+
       - name: Select changes against the active validated QA release
         id: plan
+        if: env.DEPLOYMENT_STACK == 'platform'
         env:
           STAGE_ONLY: ${{ inputs.stage_only }}
         run: |
@@ -168,6 +205,18 @@ jobs:
           # change only through the protected qa-ecs-terraform-release apply; n8n is delivered by
           # scripts/deploy-n8n.sh. This run deploys Identity, Reports and the web app, and pushes
           # the tested projection images for that apply (release.json "projections").
+          # For ordinary dispatches, include the exact candidate images whose configuration differs.
+          # A legacy digest-only promotion continues to use its reviewed pin-specific path.
+          if [[ "${{ needs.candidate-evidence.outputs.image_tag }}" == "$GITHUB_SHA" ]]; then
+            actual=$(jq -c --slurpfile c "$RUNNER_TEMP/candidate/candidate.json" '
+              ((.services + (.projections // [])) | map({key: .name, value: .}) | from_entries) as $base |
+              [$c[0].images | to_entries[] | select(
+                $base[.key].image_config_digest != .value.image_id or
+                $base[.key].build_inputs_sha256 != .value.build_inputs_sha256
+              ) | .key]' "$RUNNER_TEMP/qa-base.json")
+            plan=$(sed '/^build_services=/d' <<<"$plan")
+            plan+=$'\n'"build_services=$actual"
+          fi
           projections='["search-service","analytics-service"]'
           plan=$(PROJECTIONS="$projections" python3 -c 'import json, os, sys
           skip = set(json.loads(os.environ["PROJECTIONS"]))
@@ -193,21 +242,6 @@ jobs:
             echo "frontend=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download the approved candidate artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CANDIDATE_RUN: ${{ needs.candidate-evidence.outputs.run_id }}
-          CANDIDATE_ATTEMPT: ${{ needs.candidate-evidence.outputs.attempt }}
-        run: |
-          set -euo pipefail
-          gh run download "$CANDIDATE_RUN" --name "qa-candidate-$CANDIDATE_ATTEMPT" --dir "$RUNNER_TEMP/candidate"
-          python3 scripts/candidate-evidence.py verify-archives "$RUNNER_TEMP/candidate"
-          jq -n --slurpfile c "$RUNNER_TEMP/candidate/candidate.json" --arg run "$CANDIDATE_RUN" --arg attempt "$CANDIDATE_ATTEMPT" \
-            --arg sha "$(sha256sum "$RUNNER_TEMP/candidate/candidate.json" | awk '{print $1}')" \
-            '{run_id: $run, attempt: $attempt, tree: $c[0].tree, head_sha: $c[0].head_sha, sha256: $sha,
-              frontend_sha256: $c[0].frontend.sha256, images: ($c[0].images | map_values(.image_id))}' \
-            > "$RUNNER_TEMP/candidate-binding.json"
-
       - name: Publish the tested web bundle to S3 and bind the manifest
         id: frontend_build
         if: steps.plan.outputs.frontend == 'true'
@@ -220,7 +254,7 @@ jobs:
           sha256="$(sha256sum dist/frontend.tgz | awk '{print $1}')"
           frontend_verify_checksum dist/frontend.tgz "$sha256" > /dev/null
 
-          bucket="huellamap-frontend-qa-485209667102"
+          bucket="$FRONTEND_BUCKET"
           key="releases/${GITHUB_SHA}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/frontend.tgz"
           aws s3api put-object --bucket "$bucket" --key "$key" --body dist/frontend.tgz --if-none-match "*" >/dev/null
 
@@ -239,6 +273,7 @@ jobs:
 
       - name: Build, push and write release manifest
         id: build
+        if: env.DEPLOYMENT_STACK == 'platform'
         shell: bash
         env:
           SERVICES_JSON: ${{ steps.plan.outputs.build_services }}
@@ -318,7 +353,10 @@ jobs:
               --arg repository "$repository" \
               --arg tag "$IMAGE_TAG" \
               --arg digest "$digest" \
-              '{name: $name, repository: $repository, tag: $tag, digest: $digest}')"
+              --arg config "$config" \
+              --arg inputs "$(jq -r --arg s "$service" '.images[$s].build_inputs_sha256 // ""' "$RUNNER_TEMP/candidate/candidate.json")" \
+              '{name: $name, repository: $repository, tag: $tag, digest: $digest, image_config_digest: $config}
+               + (if $inputs == "" then {} else {build_inputs_sha256: $inputs} end)' )"
             # A projection image is pushed (the image tested before the merge) but deployed only by
             # the protected Terraform apply, which accepts exactly this digest.
             if [[ "$service" == search-service || "$service" == analytics-service ]]; then
@@ -335,6 +373,9 @@ jobs:
             python3 scripts/release-evidence.py pin-promotion "$IMAGE_TAG" "$GITHUB_SHA" "$pinned"
           fi
 
+          projections_json="$(jq -c --argjson changed "$projections_json" '
+            ((.projections // []) + $changed) | reduce .[] as $item ({}; .[$item.name] = $item) | [.[]]
+          ' "$RUNNER_TEMP/qa-base.json")"
           changed="$(printf '%s\n' "${entries[@]}" | jq -cs .)"
           services_json="$(jq -c --argjson changed "$changed" '
             (.services + $changed) | reduce .[] as $item ({}; .[$item.name] = $item) | [.[]]
@@ -373,6 +414,17 @@ jobs:
             + (if $frontend == null then {} else {frontend: $frontend} end)
             + (if $projections == [] then {} else {projections: $projections} end)' \
             > dist/release.json
+          # Compare deployed inputs, not release IDs or newly added evidence fields.
+          if jq -e --slurpfile base "$RUNNER_TEMP/qa-base.json" '
+            def delivery: {frontend, images: ((.services + (.projections // [])) |
+              map({name, digest}) | sort_by(.name))};
+            delivery == ($base[0] | delivery)' dist/release.json >/dev/null &&
+            git diff --quiet "$(jq -r .source_commit "$RUNNER_TEMP/qa-base.json")" "$GITHUB_SHA" -- \
+              infrastructure scripts/deploy-services.sh scripts/lib/; then
+            echo "validation_only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "validation_only=false" >> "$GITHUB_OUTPUT"
+          fi
 
           manifest_validate dist/release.json qa > /dev/null
           cp "$RUNNER_TEMP/candidate-binding.json" dist/candidate-binding.json
@@ -395,9 +447,8 @@ jobs:
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       environment: qa
-      expected_account_id: "485209667102"
-      public_url: "https://qa.huellamap.dynv6.net"
       manifest_artifact: release-manifest-${{ github.run_attempt }}
+      validation_only: ${{ needs.build.outputs.validation_only == 'true' }}
     secrets: inherit
 
   runtime:
@@ -459,10 +510,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+
       - name: Load test the public read-only Reports API
         shell: bash
         env:
-          QA_BASE_URL: https://qa.huellamap.dynv6.net
+          QA_BASE_URL: ${{ env.PUBLIC_URL }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/qa-load"
@@ -490,6 +544,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+
       - name: Configure AWS credentials for read-only origin discovery
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
         with:
@@ -501,12 +558,12 @@ jobs:
       - name: Verify QA account and origin TLS before using test credentials
         shell: bash
         env:
-          QA_HOST: qa.huellamap.dynv6.net
-          QA_ISSUER: https://qa.huellamap.dynv6.net/auth/realms/huellamap
+          QA_HOST: ${{ env.PUBLIC_HOST }}
+          QA_ISSUER: ${{ env.PUBLIC_URL }}/auth/realms/huellamap
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
-          verify_aws_account "485209667102" "qa"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "qa"
 
           load_balancer_arn="$(aws elbv2 describe-load-balancers \
             --names huellamap-qa-alb \
@@ -546,8 +603,8 @@ jobs:
       - name: Run authenticated PKCE, ownership, CRUD, and private image E2E
         shell: bash
         env:
-          E2E_API_BASE_URL: https://qa.huellamap.dynv6.net
-          IDENTITY_ISSUER: https://qa.huellamap.dynv6.net/auth/realms/huellamap
+          E2E_API_BASE_URL: ${{ env.PUBLIC_URL }}
+          IDENTITY_ISSUER: ${{ env.PUBLIC_URL }}/auth/realms/huellamap
           IDENTITY_CLIENT_ID: huellamap-web
           IDENTITY_REDIRECT_URI: http://localhost:5173/oidc/callback
           IDENTITY_FORWARD_HEADERS: "false"
@@ -564,7 +621,7 @@ jobs:
           python="$RUNNER_TEMP/browser-tests/bin/python"
           "$python" -m pip install playwright==1.57.0
           "$python" -m playwright install --with-deps chromium
-          "$python" tests/e2e/test_qa_browser_smoke.py https://qa.huellamap.dynv6.net
+          "$python" tests/e2e/test_qa_browser_smoke.py "$PUBLIC_URL"
 
       # HM-38 live Search, Analytics, propagation and dashboard checks. Opt-in until QA routes
       # Search and Analytics and the QA realm offers analytics-service-audience; release evidence
@@ -573,8 +630,8 @@ jobs:
         if: vars.QA_LIVE_INTEGRATION_E2E == 'true'
         shell: bash
         env:
-          E2E_API_BASE_URL: https://qa.huellamap.dynv6.net
-          IDENTITY_ISSUER: https://qa.huellamap.dynv6.net/auth/realms/huellamap
+          E2E_API_BASE_URL: ${{ env.PUBLIC_URL }}
+          IDENTITY_ISSUER: ${{ env.PUBLIC_URL }}/auth/realms/huellamap
           IDENTITY_CLIENT_ID: huellamap-web
           IDENTITY_REDIRECT_URI: http://localhost:5173/oidc/callback
           IDENTITY_FORWARD_HEADERS: "false"
@@ -591,6 +648,8 @@ jobs:
     needs: [detect-changes, build, deploy, serving, load-test, e2e-test, finalize]
     if: >-
       always() && inputs.stage_only != true &&
+      needs.build.outputs.clean != 'true' &&
+      needs.build.outputs.validation_only != 'true' &&
       needs.detect-changes.outputs.has_services == 'true' &&
       (needs.deploy.result == 'failure' || needs.deploy.result == 'cancelled' ||
        (needs.deploy.result == 'success' && needs.finalize.result != 'success'))
@@ -599,6 +658,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
@@ -618,7 +680,7 @@ jobs:
           set -euo pipefail
           source scripts/lib/account-guard.sh
           source scripts/lib/release.sh
-          verify_aws_account "485209667102" "qa"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "qa"
           base="/huellamap/qa/app/releases"
           current="$(aws ssm get-parameter --name "$base/active" --query Parameter.Value --output text)"
           release_recovery_guard "$BASELINE" "$CANDIDATE" "$current"
@@ -626,6 +688,10 @@ jobs:
           aws ssm get-parameter --name "$base/$BASELINE" --query Parameter.Value --output text > "$baseline"
           manifest_validate "$baseline" qa >/dev/null
           jq -e --arg release "$BASELINE" '.validated == true and .release_id == $release' "$baseline" >/dev/null
+          if ! python3 scripts/verify-qa-runtime.py "$baseline" "$QA_ECS_BINDINGS"; then
+            echo "::error::ECS does not match baseline $BASELINE. Run the Rollback workflow for qa (protected qa-ecs-terraform-release operation=rollback) before restoring the frontend; no instances or pointers were changed."
+            exit 1
+          fi
           payload_baseline="$(base64 -w0 "$baseline")"
           asg="huellamap-qa-asg"
           ids="$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$asg" \
@@ -646,7 +712,7 @@ jobs:
           printf '%s' '$payload_deploy' | base64 -d | gzip -d > /opt/huellamap/app/deploy-services.sh
           chmod 755 /opt/huellamap/app/lib/release.sh
           chmod 700 /opt/huellamap/app/deploy-services.sh
-          /opt/huellamap/app/deploy-services.sh --environment qa --manifest-b64 '$payload_baseline'"
+          /opt/huellamap/app/deploy-services.sh --environment qa --manifest-b64 '$payload_baseline' --frontend-only"
             params="$(jq -n --arg c "$command" '{commands: [$c]}')"
             command_id="$(aws ssm send-command --document-name AWS-RunShellScript \
               --instance-ids "$instance_id" \
@@ -702,6 +768,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Load the deployment target
+        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.1.0
         with:
@@ -715,7 +784,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/lib/account-guard.sh
-          verify_aws_account "485209667102" "qa"
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "qa"
 
       - name: Download release manifest artifact
         uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
@@ -785,7 +854,11 @@ jobs:
             aws ssm put-parameter --name "$base/$release_id" --type String --value "$manifest_value" > /dev/null
           fi
 
-          old_active="$(aws ssm get-parameter --name "$base/active" --query Parameter.Value --output text)"
+          if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then
+            old_active="$(python3 scripts/clean-qa-delivery.py active)"
+          else
+            old_active="$(aws ssm get-parameter --name "$base/active" --query Parameter.Value --output text)"
+          fi
           [[ "$old_active" == "$BASELINE" ]]
           pointer_plan="$(release_pointer_plan "$release_id" "$old_active")"
           while read -r action pointer_release; do

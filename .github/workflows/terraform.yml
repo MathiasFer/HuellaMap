@@ -7,9 +7,15 @@ on:
       - qa
       - prod
     paths:
+      - "infrastructure/storage-broker/**"
       - "infrastructure/terraform/**"
+      - "infrastructure/database-bootstrap/**"
+      - "automation/n8n/db/**"
       - "scripts/check-terraform-plan.py"
       - ".github/workflows/terraform.yml"
+      - "infrastructure/data-host/**"
+      - "automation/n8n/compose.yaml"
+      - "tests/cicd/test-data-host.sh"
   workflow_dispatch:
     inputs:
       environment:
@@ -60,9 +66,24 @@ jobs:
       - name: Validate configuration
         run: terraform -chdir=infrastructure/terraform/stacks/platform validate
 
+      - name: Test the storage broker module with a mocked provider
+        working-directory: infrastructure/terraform/modules/storage-broker
+        run: |
+          terraform init -backend=false
+          terraform test
+
       - name: Test the existing Identity deployment definition with a mocked provider
         working-directory: infrastructure/terraform/stacks/platform
         run: terraform test -filter=tests/identity-reconciliation.tftest.hcl -var-file=../../environments/qa/env.tfvars
+
+      - name: Validate and test the clean stack with a mocked provider
+        working-directory: infrastructure/terraform/stacks/clean-platform
+        run: |
+          terraform init -backend=false
+          terraform validate
+          terraform test
+          # The input that scripts/clean_account.py generates, in simulated accounts with an empty state.
+          CLEAN_ACCOUNT_TERRAFORM=1 python3 "$GITHUB_WORKSPACE/tests/cicd/test-clean-account.py" GeneratedInputTest
 
   terraform:
     name: Terraform ${{ github.event.inputs.action }}
@@ -121,3 +142,13 @@ jobs:
           } else {
             throw 'Use a separately reviewed saved plan. This workflow only performs a drift check.'
           }
+
+  data-host:
+    name: Data host
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Start, verify and restart the data host in a disposable machine
+        run: bash tests/cicd/test-data-host.sh

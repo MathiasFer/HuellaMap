@@ -30,7 +30,10 @@ WORK="${3:?}"; mkdir -p "$WORK"; WORK="$(abs "$WORK")"
 python3 "$HERE/scripts/candidate-evidence.py" verify-archives "$CANDIDATE"
 
 declare -A tag
+services=()
 for service in identity-service reports-service search-service analytics-service; do
+  [[ -f "$CANDIDATE/images/$service.tar" ]] || continue
+  services+=("$service")
   # The archive was verified against candidate.json above; run exactly the image it contains.
   tag[$service]="$(docker load -q -i "$CANDIDATE/images/$service.tar" | sed -n 's/^Loaded image: //p; s/^Loaded image ID: //p' | tail -1)"
   [[ -n "${tag[$service]}" ]] || { echo "could not load $service"; exit 1; }
@@ -50,7 +53,7 @@ printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSig
 openssl x509 -req -in "$WORK/server.csr" -days 1 -CA "$WORK/tls/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial \
   -extfile "$WORK/server.ext" -out "$WORK/tls/server.pem" >/dev/null 2>&1
 rm -f "$WORK/ca.key" "$WORK/server.csr" "$WORK/server.ext"
-tar -xzf - -C "$WORK/web" < "$CANDIDATE/frontend.tgz"
+if [[ -f "$CANDIDATE/frontend.tgz" ]]; then tar -xzf - -C "$WORK/web" < "$CANDIDATE/frontend.tgz"; fi
 chmod -R a+rX "$WORK/tls" "$WORK/web"
 cat > "$WORK/gateway.conf" <<'NGINX'
 server {
@@ -70,21 +73,27 @@ server {
   location / { root /usr/share/nginx/html; try_files $uri /index.html; }
 }
 NGINX
+for service in reports-service search-service analytics-service; do
+  [[ -v "tag[$service]" ]] || sed -i "/proxy_pass http:\/\/${service}:8080/d" "$WORK/gateway.conf"
+done
 chmod a+r "$WORK/gateway.conf"
 
 admin_password="$(openssl rand -hex 24)"
 export CANDIDATE_WORK="$WORK" CANDIDATE_ORIGIN="$ORIGIN" CANDIDATE_ADMIN_PASSWORD="$admin_password"
 export CANDIDATE_S3_KEK="$(openssl rand -hex 32)"
-export CANDIDATE_IDENTITY_IMAGE="${tag[identity-service]}" CANDIDATE_REPORTS_IMAGE="${tag[reports-service]}"
-export CANDIDATE_SEARCH_IMAGE="${tag[search-service]}" CANDIDATE_ANALYTICS_IMAGE="${tag[analytics-service]}"
+export CANDIDATE_IDENTITY_IMAGE="${tag[identity-service]}" CANDIDATE_REPORTS_IMAGE="${tag[reports-service]:-unused}"
+export CANDIDATE_SEARCH_IMAGE="${tag[search-service]:-unused}" CANDIDATE_ANALYTICS_IMAGE="${tag[analytics-service]:-unused}"
 for var in CANDIDATE_WORK CANDIDATE_ORIGIN CANDIDATE_ADMIN_PASSWORD CANDIDATE_S3_KEK CANDIDATE_IDENTITY_IMAGE \
            CANDIDATE_REPORTS_IMAGE CANDIDATE_SEARCH_IMAGE CANDIDATE_ANALYTICS_IMAGE; do
   [[ -n "${!var}" ]] || { echo "$var is not set; refusing to start the candidate stack"; exit 1; }
 done
-"${COMPOSE[@]}" up -d --wait --wait-timeout 600 >/dev/null || { "${COMPOSE[@]}" ps; "${COMPOSE[@]}" logs --tail 60; exit 1; }
+# The gateway goes last: nginx stops if it starts before the services it names exist.
+{ "${COMPOSE[@]}" up -d --wait --wait-timeout 600 "${services[@]}" &&
+  "${COMPOSE[@]}" up -d --wait --wait-timeout 120 gateway; } >/dev/null || { "${COMPOSE[@]}" ps; "${COMPOSE[@]}" logs --tail 60; exit 1; }
 
 # Wait for the Spring services through the gateway (they have no container health check).
-for service in reports-service search-service analytics-service; do
+for service in "${services[@]}"; do
+  [[ "$service" != identity-service ]] || continue
   for _ in $(seq 1 90); do
     "${COMPOSE[@]}" exec -T "$service" wget -qO- http://127.0.0.1:8080/actuator/health/readiness 2>/dev/null | grep -q UP && break
     sleep 4
@@ -93,6 +102,8 @@ for service in reports-service search-service analytics-service; do
     || { "${COMPOSE[@]}" logs --tail 80 "$service"; exit 1; }
 done
 
-CANDIDATE_CA="$WORK/tls/ca.pem" CANDIDATE_ORIGIN="$ORIGIN" ADMIN_PASSWORD="$admin_password" \
+analytics=false
+if [[ -v "tag[analytics-service]" ]]; then analytics=true; fi
+CANDIDATE_ANALYTICS_ENABLED="$analytics" CANDIDATE_CA="$WORK/tls/ca.pem" CANDIDATE_ORIGIN="$ORIGIN" ADMIN_PASSWORD="$admin_password" \
   python3 "$HERE/scripts/candidate-evidence.py" accounts "$WORK/candidate.env"
 echo "candidate stack ready at $ORIGIN"

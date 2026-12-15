@@ -1,0 +1,230 @@
+"""Offline tests for the deployment target and the plan and runtime checks of the clean stack."""
+from copy import deepcopy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import deployment_target  # noqa: E402
+
+CLEAN = {"account_id": "111111111111", "stack": "clean-platform", "public_host": "qa.example.org"}
+OLD, NEW = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+
+
+def load(name):
+    """Import a script as if targets.json already pointed QA to the clean stack."""
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    with patch.object(deployment_target, "load", lambda environment: CLEAN):
+        spec.loader.exec_module(module)
+    return module
+
+
+plan_check, runtime = load("check-qa-ecs-release-plan"), load("verify-qa-runtime")
+delivery, evidence = load("clean-qa-delivery"), load("release-evidence")
+
+
+class DeploymentTargetTest(unittest.TestCase):
+    def targets(self, **changes):
+        targets = json.loads(deployment_target.TARGETS.read_text(encoding="utf-8"))
+        targets["qa"].update(changes)
+        path = Path(tempfile.mkdtemp()) / "targets.json"
+        path.write_text(json.dumps(targets), encoding="utf-8")
+        return path
+
+    def test_each_stack_uses_its_own_files_and_variable(self):
+        values = deployment_target.workflow_environment("qa", self.targets(**CLEAN))
+        self.assertEqual(values["EXPECTED_ACCOUNT_ID"], "111111111111")
+        self.assertTrue((ROOT / values["TF_STACK_DIR"]).is_dir())
+        self.assertEqual(values["TF_IMAGES_VARIABLE"], "release_images")
+        current = deployment_target.workflow_environment("qa", self.targets(stack="platform"))
+        self.assertTrue((ROOT / current["TF_STACK_DIR"] / current["TF_VARIABLES_FILE"]).is_file())
+
+    def test_reviewed_qa_target_matches_clean_bootstrap(self):
+        target = deployment_target.workflow_environment("qa")
+        self.assertEqual(target["EXPECTED_ACCOUNT_ID"], "612504579039")
+        self.assertEqual(target["DEPLOYMENT_STACK"], "clean-platform")
+        self.assertEqual(target["PUBLIC_URL"], "https://qa.huellamap.dynv6.net")
+
+    def test_rejects_invalid_targets(self):
+        prod = deployment_target.load("prod")["account_id"]
+        for change in ({"account_id": prod}, {"account_id": "1"}, {"stack": "other"}, {"public_host": "a b\nX=1"}, {"x": 1}):
+            with self.subTest(change), self.assertRaises(ValueError):
+                deployment_target.load("qa", self.targets(**change))
+
+    def test_workflows_do_not_pin_accounts(self):
+        for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+            text = workflow.read_text(encoding="utf-8")
+            for environment in ("qa", "prod"):
+                self.assertNotIn(deployment_target.load(environment)["account_id"], text, workflow.name)
+
+
+class CleanStackTest(unittest.TestCase):
+    def setUp(self):
+        services = [{"name": name, "repository": f"huellamap/{name}", "digest": OLD} for name in plan_check.BINDINGS]
+        projections = [{"name": "search-service", "repository": "huellamap/search-service", "digest": NEW}]
+        self.manifest = {"environment": "qa", "services": services, "projections": projections,
+                         "deployment_target": CLEAN,
+                         "web": {"name": "web", "repository": "huellamap/web", "digest": OLD}}
+        rows = {}
+        for name, (task, service, container) in plan_check.BINDINGS.items():
+            same = {"container_definitions": json.dumps([{"name": container, "image": plan_check.images(self.manifest)[name]}])}
+            rows[task] = {"actions": ["no-op"], "before": same, "after": same}
+            rows[service] = {"actions": ["no-op"], "before": {}, "after": {}}
+        image = f"{plan_check.REGISTRY}/huellamap/search-service@"
+        container = {"name": "search", "environment": [{"name": "SEARCH_CONSUMER_ENABLED", "value": "true"}]}
+        module = 'module.projection_ecs["search"].'
+        self.task, self.service = module + "aws_ecs_task_definition.this", module + "aws_ecs_service.this"
+        rows[self.task] = {"actions": ["create", "delete"], "after_unknown": {"arn": True},
+                           "before": {"arn": "old", "container_definitions": json.dumps([{**container, "image": image + OLD}])},
+                           "after": {"container_definitions": json.dumps([{**container, "image": image + NEW}])}}
+        rows[self.service] = {"actions": ["update"], "before": {"task_definition": "old"}, "after": {},
+                              "after_unknown": {"task_definition": True}}
+        web = {"container_definitions": json.dumps([{"name": "web",
+                                                       "image": f"{plan_check.REGISTRY}/huellamap/web@{OLD}"}])}
+        rows['aws_ecs_task_definition.web["live"]'] = {"actions": ["no-op"], "before": web, "after": deepcopy(web)}
+        rows['aws_ecs_service.web["live"]'] = {"actions": ["no-op"], "before": {}, "after": {}}
+        self.rows = rows
+
+    def validate(self, rows):
+        return plan_check.validate({"complete": True, "resource_changes": [
+            {"address": address, "mode": "managed", "change": change} for address, change in rows.items()]}, self.manifest)
+
+    def test_accepts_only_the_tested_projection_image(self):
+        self.assertTrue(plan_check.REGISTRY.startswith("111111111111."))
+        self.assertEqual(self.validate(self.rows), [self.service, self.task])
+        for before, after in ((NEW, OLD), ('"true"', '"false"')):
+            rows = deepcopy(self.rows)
+            rows[self.task]["after"]["container_definitions"] = rows[self.task]["after"]["container_definitions"].replace(before, after)
+            with self.subTest(after), self.assertRaises(ValueError):
+                self.validate(rows)
+        self.manifest["projections"] = []
+        with self.assertRaises(ValueError):
+            self.validate(self.rows)
+
+    def test_rejects_the_exceptions_of_the_previous_stack(self):
+        rows = deepcopy(self.rows)
+        rule = plan_check.REPORTS_ROUTE_RULES[0]
+        paths = lambda *values: {"condition": [{"path_pattern": [{"values": list(values)}]}]}
+        rows[rule] = {"actions": ["update"], "before": paths("/api/reports"),
+                      "after": paths("/api/reports", plan_check.GEOCODING_PATH)}
+        with self.assertRaises(ValueError):
+            self.validate(rows)
+
+    def test_clean_web_digest_is_checked_even_on_noop(self):
+        rows = deepcopy(self.rows)
+        change = rows['aws_ecs_task_definition.web["live"]']
+        change["after"]["container_definitions"] = change["after"]["container_definitions"].replace(OLD, NEW)
+        with self.assertRaisesRegex(ValueError, "approved web"):
+            self.validate(rows)
+
+    def test_clean_projection_requires_each_serving_rule_and_gateway_route(self):
+        name = "huellamap-qa-analytics"
+        paths = runtime.PROJECTION_PATHS[name]
+        group, listener = "group", "listener"
+        rules = [{"Conditions": [
+            {"Field": "path-pattern", "PathPatternConfig": {"Values": [path]}},
+            {"Field": "http-request-method", "HttpRequestMethodConfig": {"Values": ["GET", "OPTIONS"]}},
+        ], "Actions": [{"TargetGroupArn": group}]} for path in paths]
+        routes = [{"RouteKey": f"{method} {path}", "Target": "integrations/1"}
+                  for path in paths for method in ("GET", "OPTIONS")]
+        response = {
+            "describe-target-groups": {"TargetGroups": [{"TargetType": "ip", "LoadBalancerArns": ["origin"]}]},
+            "describe-listeners": {"Listeners": [{"Protocol": "HTTPS", "ListenerArn": listener}]},
+            "describe-rules": {"Rules": rules},
+            "get-apis": {"Items": [{"Name": runtime.REPORTS_API, "ApiId": "api"}]},
+            "get-integrations": {"Items": [{"IntegrationUri": listener, "ConnectionType": "VPC_LINK", "IntegrationId": "1"}]},
+            "get-routes": {"Items": routes},
+        }
+        with patch.object(runtime, "aws", side_effect=lambda _, operation, *args: response[operation]):
+            self.assertEqual(runtime.require_serving_rule(group, name), listener)
+            routes.pop()
+            with self.assertRaisesRegex(ValueError, "Projection routes"):
+                runtime.require_serving_rule(group, name)
+
+    def test_runtime_names(self):
+        self.assertEqual((runtime.REPORTS_API, runtime.TARGET["public_host"]), ("huellamap-qa-reports", "qa.example.org"))
+
+
+class CleanDeliveryTest(unittest.TestCase):
+    def inputs(self):
+        return {"environment": "qa", "aws_region": "us-east-1", "project_name": "huellamap",
+                "expected_account_id": CLEAN["account_id"], "identity_ecs": {"hostname": CLEAN["public_host"]}}
+
+    def test_backend_and_configuration_are_bound_to_the_manifest(self):
+        values = self.inputs()
+        with tempfile.TemporaryDirectory() as work, patch.object(deployment_target, "load", return_value=CLEAN):
+            work = Path(work)
+            manifest = {"deployment_target": CLEAN, "terraform_inputs_sha256": delivery.inputs_hash(values)}
+            (work / "release.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": json.dumps(values)}):
+                delivery.prepare(work)
+            self.assertIn('allowed_account_ids = ["111111111111"]', (work / "clean.backend.hcl").read_text())
+            self.assertEqual(json.loads((work / "clean.tfvars.json").read_text()), values)
+            values["events"] = {"outbox": True}
+            with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": json.dumps(values)}), self.assertRaisesRegex(
+                    ValueError, "different deployment target or Terraform configuration"):
+                delivery.prepare(work)
+        with self.assertRaisesRegex(ValueError, "exclusively"):
+            delivery.tf_inputs(CLEAN, json.dumps({**self.inputs(), "release_images": {"web": OLD}}))
+
+    def test_clean_candidate_binds_every_image_and_the_web(self):
+        candidate = {"images": {name: OLD for name in delivery.clean_account.SERVICES}, "frontend_sha256": "d" * 64}
+        entries = [{"name": name, "image_config_digest": OLD} for name in delivery.clean_account.SERVICES]
+        manifest = {"deployment_target": CLEAN, "terraform_inputs_sha256": "e" * 64,
+                    "services": entries[:2], "projections": entries[2:],
+                    "web": {"name": "web", "repository": "huellamap/web", "bundle_sha256": "d" * 64,
+                            "digest": NEW, "image_config_digest": OLD}}
+        with patch.object(evidence.subprocess, "check_output", return_value=json.dumps({"qa": CLEAN}).encode()):
+            evidence.check_bundle(manifest, "revision", candidate)
+            for where, field, value in [
+                (manifest["web"], "bundle_sha256", "f" * 64),
+                (manifest["projections"][0], "image_config_digest", NEW),
+                (manifest, "terraform_inputs_sha256", ""),
+            ]:
+                old = where[field]
+                where[field] = value
+                try:
+                    with self.assertRaises(ValueError):
+                        evidence.check_bundle(manifest, "revision", candidate)
+                finally:
+                    where[field] = old
+
+
+    def test_production_requires_complete_clean_qa_evidence_and_preserves_digests(self):
+        prod = {"account_id": "222222222222", "stack": "clean-platform", "public_host": "prod.example.org"}
+        values = self.inputs() | {"environment": "prod", "expected_account_id": prod["account_id"],
+                                  "identity_ecs": {"hostname": prod["public_host"]}}
+        names = delivery.clean_account.SERVICES + ("web",)
+        entries = [{"name": name, "repository": f"huellamap/{name}", "digest": OLD} for name in names]
+        qa = {"environment": "qa", "deployment_target": CLEAN, "validated": True,
+              "quality_gates": dict.fromkeys(("unit", "functional", "load", "e2e"), "passed"),
+              "services": entries[:2], "projections": entries[2:4], "web": entries[4]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                deployment_target, "load", side_effect=lambda environment: {"qa": CLEAN, "prod": prod}[environment]
+        ), patch.dict(os.environ, {"PROD_CLEAN_TFVARS_JSON": json.dumps(values)}):
+            src, out = Path(folder) / "qa.json", Path(folder) / "release.json"
+            src.write_text(json.dumps(qa), encoding="utf-8")
+            delivery.bind_production(src, out)
+            manifest = json.loads(out.read_text())
+            self.assertFalse(manifest["validated"])
+            self.assertEqual(manifest["deployment_target"], prod)
+            self.assertEqual(manifest["services"] + manifest["projections"] + [manifest["web"]], entries)
+            delivery.prepare(Path(folder), "prod")
+            self.assertIn("clean-platform/prod.tfstate", (Path(folder) / "clean.backend.hcl").read_text())
+            for partial in (qa | {"projections": []},
+                            qa | {"quality_gates": qa["quality_gates"] | {"load": "skipped"}},
+                            qa | {"web": qa["web"] | {"digest": "latest"}}):
+                src.write_text(json.dumps(partial), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    delivery.bind_production(src, out)
+
+
+if __name__ == "__main__":
+    unittest.main()
