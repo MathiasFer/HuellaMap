@@ -157,7 +157,7 @@ def wait_for_service(cluster, service, timeout):
 def run_task(cluster, task_definition, network_configuration):
     args = ["ecs", "run-task", "--cluster", cluster, "--task-definition", task_definition,
             "--count", "1", "--launch-type", "FARGATE",
-            "--network-configuration", json.dumps(network_configuration),
+            "--network-configuration", json.dumps({"awsvpcConfiguration": network_configuration}),
             "--started-by", "reports-migration"]
     result = aws_json(*args)
     if result.get("failures") or len(result.get("tasks", [])) != 1:
