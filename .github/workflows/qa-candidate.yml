@@ -1,0 +1,290 @@
+name: QA Candidate
+
+# Pre-merge release candidate for dev -> qa pull requests (ADR 0007, HM-37/HM-38).
+# Builds the exact candidate once (service images and web bundle, bound to the merge tree) and runs
+# the four mandatory categories against it. Load and End-to-End Tests use a disposable HTTPS stack of
+# the candidate images. No cloud credentials: Deploy QA consumes these artifacts after the merge.
+# Production Promotion Gates calls it for release/prod-* increments. A service takes part in Functional,
+# Load and End-to-End Tests once its Dockerfile is in the tree; until then only its unit tests run.
+on:
+  pull_request:
+    branches:
+      - qa
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: qa-candidate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  candidate:
+    name: Build release candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Build the service images and the web bundle once
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_RUN: ${{ vars.QA_APPROVED_CANDIDATE_RUN }}
+          APPROVED_ATTEMPT: ${{ vars.QA_APPROVED_CANDIDATE_ATTEMPT }}
+          APPROVED_CANDIDATE_SHA256: ${{ vars.QA_APPROVED_CANDIDATE_SHA256 }}
+        run: |
+          set -euo pipefail
+          # Public Amazon RDS CA bundle pin committed for QA (the qa-environment variable is not
+          # readable from pull_request jobs).
+          PROJECTION_RDS_CA_SHA256="$(sed -nE 's/^ *rds_ca_sha256 *= *"([0-9a-f]{64})"$/\1/p' \
+            infrastructure/terraform/environments/qa/env.tfvars 2>/dev/null | sort -u)" || PROJECTION_RDS_CA_SHA256=""
+          out="$RUNNER_TEMP/candidate"; mkdir -p "$out/images"
+          export PROJECTION_RDS_CA_SHA256
+          reuse=()
+          if [[ -n "$APPROVED_RUN$APPROVED_ATTEMPT$APPROVED_CANDIDATE_SHA256" ]]; then
+            [[ "$APPROVED_RUN" =~ ^[1-9][0-9]*$ && "$APPROVED_ATTEMPT" =~ ^[1-9][0-9]*$ &&
+              "$APPROVED_CANDIDATE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPROVED_RUN/attempts/$APPROVED_ATTEMPT" |
+              jq -e '.path == ".github/workflows/qa-candidate.yml" and .conclusion == "success"' >/dev/null
+            gh run download "$APPROVED_RUN" --name "qa-candidate-$APPROVED_ATTEMPT" --dir "$RUNNER_TEMP/approved"
+            python3 scripts/candidate-evidence.py verify-archives "$RUNNER_TEMP/approved"
+            reuse+=("$RUNNER_TEMP/approved")
+          fi
+          kinds="$(python3 scripts/affected-components.py "$BASE_SHA" "$GITHUB_SHA" --qa |
+            sed -n 's/^change_kinds=//p')"
+          # An increment has no earlier candidate to reuse: prod is not built from qa.
+          if [[ "$GITHUB_BASE_REF" == qa ]] &&
+            jq -e 'length > 0 and all(.[]; . == "ci" or . == "documentation")' <<<"$kinds" >/dev/null; then
+            export REUSE_ONLY=true
+          fi
+          python3 scripts/candidate-images.py "$out" "${reuse[@]}"
+          if [[ -f frontend/index.html ]]; then
+            (cd frontend && npm ci && npm run build && test -f dist/index.html)
+            tar -czf "$out/frontend.tgz" -C frontend/dist .
+          fi
+          python3 scripts/candidate-evidence.py record "$out" "$(git rev-parse 'HEAD^{tree}')" "$HEAD_SHA" "$BASE_SHA"
+          cat "$out/candidate.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+          retention-days: 30
+
+  unit:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: ${{ hashFiles('services/**/pom.xml') != '' && 'maven' || '' }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Run candidate unit suites
+        run: |
+          set -euo pipefail
+          python3 tests/identity/test_realm_config.py
+          java=$(for svc in reports-service search-service analytics-service; do
+            if [[ -f "services/$svc/pom.xml" ]]; then echo "$svc"; fi
+          done | jq -Rsc 'split("\n") | map(select(length > 0))')
+          if [[ "$java" != '[]' ]]; then python3 scripts/qa-java-tests.py unit "$java"; fi
+          if [[ -d automation/n8n/test ]]; then node --test automation/n8n/test/*.test.mjs; fi
+          if [[ -f frontend/package.json ]]; then (cd frontend; npm ci; npm test); fi
+          if [[ -f apps/desktop/package.json ]]; then npm test --prefix apps/desktop; fi
+
+  functional:
+    name: Functional Tests
+    needs: candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: ${{ hashFiles('services/**/pom.xml') != '' && 'maven' || '' }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: qa-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+      - name: Run isolated service, contract, identity and n8n integration
+        run: |
+          set -euo pipefail
+          python3 -m pip install jsonschema
+          if [[ -f contracts/events/reports/validate.py ]]; then python3 contracts/events/reports/validate.py; fi
+          java=$(for svc in reports-service search-service analytics-service; do
+            if [[ -f "services/$svc/Dockerfile" ]]; then echo "$svc"; fi
+          done | jq -Rsc 'split("\n") | map(select(length > 0))')
+          if [[ "$java" != '[]' ]]; then python3 scripts/qa-java-tests.py functional "$java"; fi
+          if [[ -f services/reports-service/Dockerfile && -f services/search-service/Dockerfile && -f services/analytics-service/Dockerfile ]]; then
+            (cd services/reports-service; mvn -B '-Dtest=ReportsServiceIntegrationTest#publishesActualReportsEventsToSearchAndAnalytics' -Dhm41.e2e=true test)
+          fi
+          python3 scripts/candidate-evidence.py verify-archives "$RUNNER_TEMP/candidate"
+          IDENTITY_TEST_IMAGE="$(docker load -q -i "$RUNNER_TEMP/candidate/images/identity-service.tar" |
+            sed -n 's/^Loaded image: //p' | tail -1)"
+          [[ -n "$IDENTITY_TEST_IMAGE" ]]
+          export IDENTITY_TEST_IMAGE
+          bash tests/identity/run-integration.sh
+          if [[ -f services/reports-service/Dockerfile && -f automation/n8n/compose.test.yaml ]]; then
+            (cd services/reports-service; mvn -B -Dtest=N8nAutomationEndToEndTest -Dhm43.e2e=true test)
+          fi
+
+  load:
+    name: Load Tests
+    needs: candidate
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a built candidate
+        env:
+          CANDIDATE: ${{ needs.candidate.result }}
+        run: |
+          [[ "$CANDIDATE" == success ]] || { echo "::error::No release candidate was built ($CANDIDATE); Load Tests cannot pass."; exit 1; }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: qa-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+      - name: Start the disposable candidate environment
+        run: bash scripts/candidate-stack.sh up "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/stack"
+      - name: Load the candidate Reports and Analytics APIs
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/stack/candidate.env"; set +a
+          docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
+            -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
+            grafana/k6:0.54.0 run tests/load/identity-api.js
+          [[ -f services/reports-service/Dockerfile ]] || exit 0
+          docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
+            -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
+            grafana/k6:0.54.0 run tests/load/reports-api.js
+          [[ -f services/search-service/Dockerfile && -f services/analytics-service/Dockerfile ]] || exit 0
+          # HM-40 profile fixture: the k6 checks require unsuppressed figures, so publish the synthetic
+          # Reports events through the disposable Kafka (the real consumer path) and wait for them.
+          node services/analytics-service/scripts/load-test.mjs --events 5000 \
+            | docker compose -f tests/ephemeral/compose.yaml exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
+                --bootstrap-server localhost:9092 --topic reports.events --property parse.key=true --property 'key.separator=|'
+          projected=0
+          for _ in $(seq 1 60); do
+            projected="$(curl -fsS --cacert "$SSL_CERT_FILE" \
+              -H "Authorization: Bearer $(python3 scripts/candidate-evidence.py token "$RUNNER_TEMP/stack/candidate.env")" \
+              "$CANDIDATE_ORIGIN/api/analytics/reports/summary?from=2026-01-01&to=2026-12-31" | jq '.data.totalReports // 0')" || projected=0
+            (( projected >= 5000 )) && break
+            sleep 5
+          done
+          (( projected >= 5000 )) || { echo "::error::Analytics projected $projected of 5000 fixture reports."; exit 1; }
+
+          # Isolated Analytics measurement (original HM-40 profile: Analytics, its database, Kafka and
+          # the identity provider only). This measures isolated Analytics performance, not the capacity
+          # of the combined system on one runner. Every consumer must first drain the fixture.
+          compose=(docker compose -f tests/ephemeral/compose.yaml)
+          groups() {
+            "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+              --describe --group search-service --group analytics-service 2>/dev/null
+          }
+          drained=false
+          for _ in $(seq 1 120); do
+            if groups | awk '$1 ~ /-service$/ { seen[$1] = 1; if ($6 != "0") busy = 1 }
+                             END { exit !(seen["search-service"] && seen["analytics-service"] && !busy) }'; then
+              drained=true; break
+            fi
+            sleep 5
+          done
+          { echo "### Consumer lag before the isolated Analytics measurement"; echo '```'; groups; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$drained" == true ]] || { echo "::error::Consumers did not drain the fixture; the measurement would not be isolated."; exit 1; }
+          "${compose[@]}" stop search-service elasticsearch reports-service postgres s3mock
+          stats() { docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'; }
+          { echo "### Containers during the isolated Analytics measurement"; echo '```'; stats; } > "$RUNNER_TEMP/stats.md"
+          ( while sleep 20; do echo "--- $(date -u +%T)"; stats; done ) >> "$RUNNER_TEMP/stats.md" &
+          sampler=$!
+          status=0
+          docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
+            -e TOKEN="$(python3 scripts/candidate-evidence.py token "$RUNNER_TEMP/stack/candidate.env")" -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            -w /workspace grafana/k6:0.54.0 run tests/load/analytics-api.js || status=$?
+          kill "$sampler" 2>/dev/null || :
+          echo '```' >> "$RUNNER_TEMP/stats.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/stats.md"
+          exit "$status"
+      - name: Remove the disposable environment
+        if: always()
+        run: bash scripts/candidate-stack.sh down "$RUNNER_TEMP/stack"
+
+  e2e:
+    name: End-to-End Tests
+    needs: candidate
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a built candidate
+        env:
+          CANDIDATE: ${{ needs.candidate.result }}
+        run: |
+          [[ "$CANDIDATE" == success ]] || { echo "::error::No release candidate was built ($CANDIDATE); End-to-End Tests cannot pass."; exit 1; }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: qa-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+      - name: Start the disposable candidate environment
+        run: bash scripts/candidate-stack.sh up "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/stack"
+      - name: Install Chromium and trust the disposable gateway CA
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright==1.49.1
+          python3 -m playwright install --with-deps chromium
+          sudo apt-get install -y libnss3-tools >/dev/null
+          mkdir -p "$HOME/.pki/nssdb"
+          certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || :
+          certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n hm-candidate -i "$RUNNER_TEMP/stack/tls/ca.pem"
+      - name: Reports, Search, Analytics, propagation and web flows on the candidate
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/stack/candidate.env"; set +a
+          # The HM-38 cohort runs first on the empty stack: with the Reports E2E report in the same
+          # month, type and species, Analytics' k-anonymity differencing rule (difference 1 < k)
+          # would rightly suppress the cohort.
+          if [[ -f services/search-service/Dockerfile && -f services/analytics-service/Dockerfile && -f frontend/index.html ]]; then
+            python3 tests/e2e/test_qa_integration_e2e.py
+          elif [[ -f services/search-service/Dockerfile ]]; then
+            curl -fsS --max-time 15 "$CANDIDATE_ORIGIN/api/search/reports?page=0&size=20" |
+              jq -e '.items | type == "array"' >/dev/null
+          fi
+          if [[ -f services/reports-service/Dockerfile ]]; then
+            python3 tests/e2e/test_reports_api_e2e.py
+          else
+            IDENTITY_TEST_USERNAME="$QA_E2E_USER_A_USERNAME" IDENTITY_TEST_PASSWORD="$QA_E2E_USER_A_PASSWORD" \
+              IDENTITY_FORWARD_HEADERS=false python3 tests/identity/test_oidc_integration.py \
+                --mode login --state-file "$RUNNER_TEMP/stack/identity-e2e.json"
+          fi
+      - name: Remove the disposable environment
+        if: always()
+        run: bash scripts/candidate-stack.sh down "$RUNNER_TEMP/stack"
