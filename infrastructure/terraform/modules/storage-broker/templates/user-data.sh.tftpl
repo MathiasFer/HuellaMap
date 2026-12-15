@@ -18,8 +18,11 @@ install -d -m 0755 /opt/hm36-storage
 install -d -m 0750 -g hm36-storage /etc/hm36-storage
 install -d -m 0700 -o hm36-storage-issuer /etc/hm36-storage-issuer
 
+# The services run as their own users, so they must be able to read the environment.
+umask 022
 python3 -m venv /opt/hm36-storage/venv
 /opt/hm36-storage/venv/bin/pip -q install boto3 cryptography==46.0.3
+umask 077
 
 printf '%s' '${payload}' | base64 -d | gzip -d > /tmp/huellamap-storage-broker.json
 python3 - <<'PY'
