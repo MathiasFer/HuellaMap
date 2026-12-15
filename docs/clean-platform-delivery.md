@@ -25,3 +25,18 @@ Configure the reviewed PROD target after its clean bootstrap, with an independen
 Dispatch Deploy Production on the approved full merge with the exact sealed QA release ID. It exports the original OCI descriptors and blobs under QA read credentials, then imports and verifies the identical ECR digests under PROD credentials. Changed revisions pass through the shared encrypted plan and protected apply. With no changes, the plan skips apply and serving verification still runs. After a successful deployment, the active PROD record retains the QA seal checksum and the observed runtime fingerprint. To roll back, dispatch Rollback from prod and select the recorded previous release. It requires the same reviewed environment inputs and protects Reports schema changes with the existing explicit recovery approval.
 
 Live IAM, registry support for preserving all OCI descriptors, backend values, approved environment settings and the clean PROD topology are prerequisites. The local tests do not validate these live inputs. Foundational creation remains the clean bootstrap owner's responsibility.
+
+## PR readiness and bootstrap handoff
+
+The owner reports that account 612504579039 finished clean QA bootstrap, all five ECS services are running, and Terraform reports no changes. These are owner-reported results. The CD worktree has not queried AWS or received a sanitized output export. The reviewed targets.json still points QA at the historical account and stack, so the new delivery route remains inactive.
+
+Claude should provide the following from the successful bootstrap run, without running a new plan for this handoff:
+
+- Bootstrap Git SHA, confirmed canonical QA hostname and HTTPS issuer, state key and region, and the public ALB and private API endpoint identifiers.
+- The running-stage Terraform input map with release_images removed and sensitive values excluded. Preserve the broker, RDS, route and event configuration. Secret references may be included, but not credentials, certificates with private keys, decrypted SSM values, raw Terraform state or saved plans.
+- The actual ECS cluster, service, container and target groups for Identity, Reports, Search, Analytics and web, plus the immutable image digests. Include the web bundle checksum and QA Candidate run, attempt and candidate.json checksum if the bootstrap used a reviewed candidate archive.
+- Existing no-change evidence and the serving readiness result. A successful bootstrap is infrastructure evidence. Release promotion still requires the exact candidate's Unit, Functional, Load and E2E evidence and a sealed QA deployment attempt.
+
+Compare the export offline against deployment_target.py, clean-qa-delivery.py tf_inputs and the clean runtime bindings before changing the QA target. Confirm the running configuration and freeze the protected input map for the first release. The account-replacement bootstrap backend convention independently resolves to huellamap-tfstate-612504579039-us-east-1 with key clean-platform/qa.tfstate. Confirm these against the export. Production credentials and settings are separate.
+
+The PR base is dev at 8ef655e. Use the existing maintenance/clean-platform-delivery branch and a policy-compatible title such as "ci: connect clean QA and protected PROD delivery". Keep target cutover and environment changes out of this PR until the owner approves them. The adapter suite previously passed 46 Python tests, promotion assertions and YAML/Bash syntax validation. No application or infrastructure code is changed by this PR.
