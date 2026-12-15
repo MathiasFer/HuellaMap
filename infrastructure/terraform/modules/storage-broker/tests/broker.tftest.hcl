@@ -77,6 +77,8 @@ run "qa_two_az_private_broker" {
       aws_instance.this["secondary"].metadata_options[0].http_tokens == "required" &&
       aws_instance.this["secondary"].root_block_device[0].encrypted &&
       length(aws_instance.this["primary"].user_data_base64) > 0 &&
+      # The services run as their own users and must be able to execute the shared environment.
+      strcontains(local.user_data_rendered["primary"], "umask 022\npython3 -m venv /opt/hm36-storage/venv") &&
       length(aws_instance.this["primary"].user_data_base64) <= 21848
     )
     error_message = "Broker hosts must require IMDSv2, encrypted root volumes and fit EC2 user data."
