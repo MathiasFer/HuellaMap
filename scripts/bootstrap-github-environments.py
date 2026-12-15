@@ -17,13 +17,13 @@ ENVIRONMENTS = {
         "secrets": (*AWS, "QA_E2E_USER_A_USERNAME", "QA_E2E_USER_A_PASSWORD", "QA_E2E_USER_B_USERNAME",
                     "QA_E2E_USER_B_PASSWORD", "QA_E2E_ORG_USERNAME", "QA_E2E_ORG_PASSWORD"),
         "variables": ("PROJECTION_RDS_CA_SHA256", "QA_ECS_BINDINGS", "QA_TERRAFORM_PLAN_FINGERPRINT",
-                      "QA_TERRAFORM_PLAN_PUBLIC_KEY"),
+                      "QA_TERRAFORM_PLAN_PUBLIC_KEY", "QA_CLEAN_TFVARS_JSON"),
     },
     "qa-terraform-apply": {
         "branch": "qa", "reviewed": True,
         "secrets": ("QA_TERRAFORM_PLAN_PRIVATE_KEY", "QA_TF_APPLY_ACCESS_KEY_ID", "QA_TF_APPLY_SECRET_ACCESS_KEY",
                     "QA_TF_APPLY_SESSION_TOKEN"),
-        "variables": ("QA_ECS_BINDINGS",),
+        "variables": ("QA_ECS_BINDINGS", "QA_CLEAN_TFVARS_JSON"),
     },
     # Read-only QA credentials for the PROD promotion, which runs on the prod branch.
     "qa-promotion-read": {
@@ -31,7 +31,17 @@ ENVIRONMENTS = {
         "secrets": tuple(f"QA_PROMOTION_READ_{name}" for name in AWS),
         "variables": (),
     },
-    "prod": {"branch": "prod", "reviewed": True, "secrets": AWS, "variables": ()},
+    "prod": {
+        "branch": "prod", "reviewed": True, "secrets": AWS,
+        "variables": ("PROD_ECS_BINDINGS", "PROD_CLEAN_TFVARS_JSON", "PROD_TERRAFORM_PLAN_PUBLIC_KEY",
+                      "PROD_TERRAFORM_PLAN_FINGERPRINT"),
+    },
+    "prod-terraform-apply": {
+        "branch": "prod", "reviewed": True,
+        "secrets": ("PROD_TERRAFORM_PLAN_PRIVATE_KEY", "PROD_TF_APPLY_ACCESS_KEY_ID",
+                    "PROD_TF_APPLY_SECRET_ACCESS_KEY", "PROD_TF_APPLY_SESSION_TOKEN"),
+        "variables": ("PROD_ECS_BINDINGS", "PROD_CLEAN_TFVARS_JSON"),
+    },
 }
 # Switches that are normally unset, so a missing value is not reported.
 OPTIONAL_VARIABLES = {"QA_LIVE_INTEGRATION_E2E"}
