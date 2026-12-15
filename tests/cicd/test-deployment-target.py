@@ -149,6 +149,27 @@ class CleanStackTest(unittest.TestCase):
                 self.validate(rows)
 
 
+    def test_identity_cleanup_requires_only_the_deposed_revision_one(self):
+        address, _, _ = plan_check.BINDINGS["identity-service"]
+        family = "huellamap-qa-identity"
+        arn = f"arn:aws:ecs:us-east-1:{plan_check.ACCOUNT}:task-definition/{family}:1"
+        image = plan_check.images(self.manifest)["identity-service"]
+        live = {"address": address, "mode": "managed", "change": {"actions": ["no-op"], "after": {
+            "family": family, "revision": 2,
+            "container_definitions": json.dumps([{"name": "identity", "image": image}]),
+        }}}
+        old = {"address": address, "mode": "managed", "deposed": "previous", "change": {
+            "actions": ["delete"], "before": {"family": family, "revision": 1, "arn": arn}, "after": None,
+        }}
+        plan = {"applyable": True, "resource_changes": [live, old]}
+        self.assertEqual(plan_check.validate_identity_cleanup(plan, self.manifest),
+                         [f"{address} (deposed revision 1)"])
+        with self.assertRaisesRegex(ValueError, "only the deposed"):
+            plan_check.validate_identity_cleanup({**plan, "resource_changes": [live, old, old]}, self.manifest)
+        old["change"]["before"]["revision"] = 2
+        with self.assertRaisesRegex(ValueError, "obsolete revision 1"):
+            plan_check.validate_identity_cleanup(plan, self.manifest)
+
     def test_explicit_realm_recovery_allows_only_one_create(self):
         address = 'aws_ecs_task_definition.realm["live"]'
         image = plan_check.images(self.manifest)["identity-service"]

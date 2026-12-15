@@ -162,6 +162,31 @@ def validate(plan, manifest):
     return sorted(allowed)
 
 
+def validate_identity_cleanup(plan, manifest):
+    """Deregister only the obsolete revision left by the interrupted clean QA rollout."""
+    require(ENVIRONMENT == "qa" and TARGET["stack"] == "clean-platform"
+            and manifest.get("deployment_target") == TARGET, "Identity cleanup requires clean QA")
+    require(plan.get("applyable") is True and not plan.get("errored"), "Unusable Identity cleanup plan")
+    address, _, _ = BINDINGS["identity-service"]
+    rows = [row for row in plan["resource_changes"] if row["mode"] == "managed"]
+    changed = [row for row in rows if row["change"]["actions"] != ["no-op"]]
+    require(len(changed) == 1 and changed[0]["address"] == address and changed[0].get("deposed"),
+            "Identity cleanup may change only the deposed Identity task revision")
+    old = changed[0]["change"]
+    family = "huellamap-qa-identity"
+    arn = f"arn:aws:ecs:us-east-1:{ACCOUNT}:task-definition/{family}:1"
+    require(old["actions"] == ["delete"] and old["after"] is None
+            and (old["before"]["family"], old["before"]["revision"], old["before"]["arn"]) == (family, 1, arn),
+            "Identity cleanup only deregisters the obsolete revision 1")
+    current = [row["change"]["after"] for row in rows if row["address"] == address and not row.get("deposed")]
+    require(len(current) == 1 and current[0]["family"] == family and current[0]["revision"] > 1,
+            "Missing newer unchanged Identity task revision")
+    definitions = json.loads(current[0]["container_definitions"])
+    require([item["image"] for item in definitions if item["name"] == "identity"]
+            == [images(manifest)["identity-service"]], "Current Identity revision does not match the approved image")
+    return [f"{address} (deposed revision 1)"]
+
+
 def validate_realm_recovery(plan, manifest):
     """Only register the missing clean QA realm task definition."""
     require(ENVIRONMENT == "qa" and TARGET["stack"] == "clean-platform"
@@ -426,11 +451,18 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--bootstrap", action="store_true")
     modes.add_argument("--realm-recovery", action="store_true")
+    modes.add_argument("--identity-cleanup", action="store_true")
     args = parser.parse_args()
     try:
         plan = json.load(sys.stdin)
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        validator = validate_realm_recovery if args.realm_recovery else validate_bootstrap if args.bootstrap else validate
+        validator = validate
+        if args.bootstrap:
+            validator = validate_bootstrap
+        elif args.realm_recovery:
+            validator = validate_realm_recovery
+        elif args.identity_cleanup:
+            validator = validate_identity_cleanup
         changes = validator(plan, manifest)
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(1, f"QA release plan rejected: {error}\n")
