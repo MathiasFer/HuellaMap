@@ -108,9 +108,10 @@ jobs:
     runs-on: ubuntu-latest
     environment: qa
     outputs:
-      release_id: ${{ steps.build.outputs.release_id }}
-      baseline_release_id: ${{ steps.plan.outputs.baseline_release_id }}
-      validation_only: ${{ steps.build.outputs.validation_only }}
+      release_id: ${{ steps.clean.outputs.release_id || steps.build.outputs.release_id }}
+      baseline_release_id: ${{ steps.clean.outputs.baseline_release_id || steps.plan.outputs.baseline_release_id }}
+      clean: ${{ steps.clean.outputs.clean }}
+      validation_only: ${{ steps.clean.outputs.validation_only || steps.build.outputs.validation_only }}
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -148,8 +149,43 @@ jobs:
           aws ecr get-login-password --region us-east-1 \
             | docker login --username AWS --password-stdin "$account.dkr.ecr.us-east-1.amazonaws.com"
 
+      - name: Download the approved candidate artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN: ${{ needs.candidate-evidence.outputs.run_id }}
+          CANDIDATE_ATTEMPT: ${{ needs.candidate-evidence.outputs.attempt }}
+        run: |
+          set -euo pipefail
+          gh run download "$CANDIDATE_RUN" --name "qa-candidate-$CANDIDATE_ATTEMPT" --dir "$RUNNER_TEMP/candidate"
+          python3 scripts/candidate-evidence.py verify-archives "$RUNNER_TEMP/candidate"
+          jq -n --slurpfile c "$RUNNER_TEMP/candidate/candidate.json" --arg run "$CANDIDATE_RUN" --arg attempt "$CANDIDATE_ATTEMPT" \
+            --arg sha "$(sha256sum "$RUNNER_TEMP/candidate/candidate.json" | awk '{print $1}')" \
+            '{run_id: $run, attempt: $attempt, tree: $c[0].tree, head_sha: $c[0].head_sha, sha256: $sha,
+              frontend_sha256: $c[0].frontend.sha256, images: ($c[0].images | map_values(.image_id))}' \
+            > "$RUNNER_TEMP/candidate-binding.json"
+
+      - name: Stage or verify immutable clean QA images
+        id: clean
+        if: env.DEPLOYMENT_STACK == 'clean-platform'
+        env:
+          STAGE_ONLY: ${{ inputs.stage_only }}
+          QA_CLEAN_TFVARS_JSON: ${{ vars.QA_CLEAN_TFVARS_JSON }}
+          IMAGE_TAG: ${{ needs.candidate-evidence.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_TAG" == "$GITHUB_SHA" ]]
+          mkdir -p dist
+          baseline="$(python3 scripts/clean-qa-delivery.py active)"
+          echo "baseline_release_id=$baseline" >> "$GITHUB_OUTPUT"
+          python3 scripts/clean-qa-delivery.py stage "$RUNNER_TEMP/candidate" dist/release.json
+          cp "$RUNNER_TEMP/candidate-binding.json" dist/candidate-binding.json
+          echo "release_id=$(jq -er .release_id dist/release.json)" >> "$GITHUB_OUTPUT"
+          echo "clean=true" >> "$GITHUB_OUTPUT"
+          echo "validation_only=true" >> "$GITHUB_OUTPUT"
+
       - name: Select changes against the active validated QA release
         id: plan
+        if: env.DEPLOYMENT_STACK == 'platform'
         env:
           STAGE_ONLY: ${{ inputs.stage_only }}
         run: |
@@ -206,21 +242,6 @@ jobs:
             echo "frontend=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download the approved candidate artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CANDIDATE_RUN: ${{ needs.candidate-evidence.outputs.run_id }}
-          CANDIDATE_ATTEMPT: ${{ needs.candidate-evidence.outputs.attempt }}
-        run: |
-          set -euo pipefail
-          gh run download "$CANDIDATE_RUN" --name "qa-candidate-$CANDIDATE_ATTEMPT" --dir "$RUNNER_TEMP/candidate"
-          python3 scripts/candidate-evidence.py verify-archives "$RUNNER_TEMP/candidate"
-          jq -n --slurpfile c "$RUNNER_TEMP/candidate/candidate.json" --arg run "$CANDIDATE_RUN" --arg attempt "$CANDIDATE_ATTEMPT" \
-            --arg sha "$(sha256sum "$RUNNER_TEMP/candidate/candidate.json" | awk '{print $1}')" \
-            '{run_id: $run, attempt: $attempt, tree: $c[0].tree, head_sha: $c[0].head_sha, sha256: $sha,
-              frontend_sha256: $c[0].frontend.sha256, images: ($c[0].images | map_values(.image_id))}' \
-            > "$RUNNER_TEMP/candidate-binding.json"
-
       - name: Publish the tested web bundle to S3 and bind the manifest
         id: frontend_build
         if: steps.plan.outputs.frontend == 'true'
@@ -252,6 +273,7 @@ jobs:
 
       - name: Build, push and write release manifest
         id: build
+        if: env.DEPLOYMENT_STACK == 'platform'
         shell: bash
         env:
           SERVICES_JSON: ${{ steps.plan.outputs.build_services }}
@@ -626,6 +648,7 @@ jobs:
     needs: [detect-changes, build, deploy, serving, load-test, e2e-test, finalize]
     if: >-
       always() && inputs.stage_only != true &&
+      needs.build.outputs.clean != 'true' &&
       needs.build.outputs.validation_only != 'true' &&
       needs.detect-changes.outputs.has_services == 'true' &&
       (needs.deploy.result == 'failure' || needs.deploy.result == 'cancelled' ||
@@ -831,7 +854,11 @@ jobs:
             aws ssm put-parameter --name "$base/$release_id" --type String --value "$manifest_value" > /dev/null
           fi
 
-          old_active="$(aws ssm get-parameter --name "$base/active" --query Parameter.Value --output text)"
+          if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then
+            old_active="$(python3 scripts/clean-qa-delivery.py active)"
+          else
+            old_active="$(aws ssm get-parameter --name "$base/active" --query Parameter.Value --output text)"
+          fi
           [[ "$old_active" == "$BASELINE" ]]
           pointer_plan="$(release_pointer_plan "$release_id" "$old_active")"
           while read -r action pointer_release; do

@@ -3,6 +3,9 @@ name: Reusable Deploy
 on:
   workflow_call:
     inputs:
+      release_artifact_id:
+        type: string
+        default: ""
       validation_only:
         description: Verify unchanged QA serving tasks and health without deployment
         type: boolean
@@ -54,13 +57,21 @@ jobs:
           verify_aws_account "$EXPECTED_ACCOUNT_ID" "$TARGET_ENVIRONMENT"
 
       - name: Download release manifest
+        if: inputs.release_artifact_id == ''
         uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11 # v4.3.0
         with:
           name: ${{ inputs.manifest_artifact }}
           path: dist
 
+      - name: Download the protected clean release manifest
+        if: inputs.release_artifact_id != ''
+        uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          artifact-ids: ${{ inputs.release_artifact_id }}
+          path: dist
+
       - name: Discover healthy ASG instances
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         id: targets
         shell: bash
         env:
@@ -81,7 +92,7 @@ jobs:
           echo "instance_ids=$ids_json" >> "$GITHUB_OUTPUT"
 
       - name: Deploy release to instances over SSM
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -150,7 +161,7 @@ jobs:
           done
 
       - name: Verify deployment on instances over SSM
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -211,7 +222,7 @@ jobs:
           done
 
       - name: Verify ALB target health
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -250,7 +261,7 @@ jobs:
           done
 
       - name: Deployment summary
-        if: ${{ !inputs.validation_only }}
+        if: ${{ !inputs.validation_only && env.DEPLOYMENT_STACK != 'clean-platform' }}
         shell: bash
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
@@ -268,12 +279,13 @@ jobs:
 
 
       - name: Verify the unchanged QA deployment without mutating it
-        if: inputs.validation_only
+        if: inputs.validation_only || env.DEPLOYMENT_STACK == 'clean-platform'
         env:
           TARGET_ENV: ${{ inputs.environment }}
-          BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+          BINDINGS: ${{ vars[inputs.environment == 'prod' && 'PROD_ECS_BINDINGS' || 'QA_ECS_BINDINGS'] }}
         run: |
           set -euo pipefail
-          [[ "$TARGET_ENV" == qa && -n "$PUBLIC_URL" ]]
+          [[ -n "$PUBLIC_URL" && ( "$TARGET_ENV" == qa || "$DEPLOYMENT_STACK" == clean-platform ) ]]
           python3 scripts/verify-qa-runtime.py dist/release.json "$BINDINGS"
           curl --fail --silent --show-error --max-time 15 "$PUBLIC_URL/health" >/dev/null

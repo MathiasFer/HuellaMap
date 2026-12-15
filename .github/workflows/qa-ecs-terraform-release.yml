@@ -35,6 +35,13 @@ on:
         default: false
   workflow_call:
     inputs:
+      target_environment:
+        type: string
+        default: qa
+      release_artifact_id:
+        type: string
+        default: ""
+
       operation:
         description: Release or rollback operation
         required: true
@@ -79,19 +86,20 @@ permissions:
   contents: read
 
 concurrency:
-  group: qa-ecs-terraform
+  group: ${{ inputs.target_environment || 'qa' }}-ecs-terraform
   cancel-in-progress: false
 
 env:
+  RELEASE_ENVIRONMENT: ${{ inputs.target_environment || 'qa' }}
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
 
 jobs:
   plan:
     name: Plan approved QA ECS digests
-    if: github.ref == 'refs/heads/qa'
+    if: github.ref == format('refs/heads/{0}', inputs.target_environment || 'qa') && ((inputs.target_environment || 'qa') == 'qa' || inputs.target_environment == 'prod')
     runs-on: ubuntu-latest
-    environment: qa
+    environment: ${{ inputs.target_environment || 'qa' }}
     outputs:
       changes: ${{ steps.plan.outputs.changes }}
       artifact_id: ${{ steps.plan-artifact.outputs.artifact-id }}
@@ -101,7 +109,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Load the deployment target
-        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+        run: python3 scripts/deployment_target.py "$RELEASE_ENVIRONMENT" >> "$GITHUB_ENV"
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.17.2
@@ -111,14 +119,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/environments/qa-terraform-apply" |
-            jq -e '
+          [[ "$RELEASE_ENVIRONMENT" == qa || "$DEPLOYMENT_STACK" == clean-platform ]]
+          gh api "repos/$GITHUB_REPOSITORY/environments/$RELEASE_ENVIRONMENT-terraform-apply" |
+            jq -e --arg environment "$RELEASE_ENVIRONMENT" '
               (.can_admins_bypass == false) and
               any(.protection_rules[]; .type == "required_reviewers" and
-                any(.reviewers[]; .type == "User" and (.reviewer.login | ascii_downcase) == "mathiasfer"))
+                if $environment == "prod" then .prevent_self_review == true and (.reviewers | length > 0)
+                else any(.reviewers[]; .type == "User" and (.reviewer.login | ascii_downcase) == "mathiasfer") end)
             ' >/dev/null
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/environments/qa-terraform-apply/deployment-branch-policies" |
-            jq -e '[.[].branch_policies[] | select(.type == "branch") | .name] == ["qa"]' >/dev/null
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/environments/$RELEASE_ENVIRONMENT-terraform-apply/deployment-branch-policies" |
+            jq -e --arg environment "$RELEASE_ENVIRONMENT" '[.[].branch_policies[] | [.type, .name]] == [["branch", $environment]]' >/dev/null
       - uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -130,6 +140,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ inputs.operation }}
+          RELEASE_ARTIFACT: ${{ inputs.release_artifact_id }}
           QA_RUN: ${{ inputs.qa_run_id }}
           QA_ATTEMPT: ${{ inputs.qa_attempt }}
           ROLLBACK_ID: ${{ inputs.rollback_release_id }}
@@ -138,11 +149,22 @@ jobs:
           set -euo pipefail
           source scripts/lib/account-guard.sh
           source scripts/lib/release.sh
-          verify_aws_account "$EXPECTED_ACCOUNT_ID" qa
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "$RELEASE_ENVIRONMENT"
           [[ "$MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]]
           mkdir -m 700 "$RUNNER_TEMP/qa-release"
           manifest="$RUNNER_TEMP/qa-release/release.json"
-          if [[ "$OPERATION" == release ]]; then
+          if [[ "$OPERATION" == release && "$RELEASE_ENVIRONMENT" == prod ]]; then
+            [[ -z "$QA_RUN$QA_ATTEMPT$ROLLBACK_ID" ]]
+            [[ "$RELEASE_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" |
+              jq -e --arg id "$RELEASE_ARTIFACT" '
+                [.[].artifacts[] | select((.id | tostring) == $id and .expired == false
+                  and (.name | startswith("clean-prod-manifest-")))] | length == 1' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$RELEASE_ARTIFACT/zip" > "$RUNNER_TEMP/prod-release.zip"
+            unzip -p "$RUNNER_TEMP/prod-release.zip" release.json > "$manifest"
+            jq -e '.validated == false and .source_ref == "refs/heads/qa" and
+              (.qa_evidence_sha256 | test("^[0-9a-f]{64}$"))' "$manifest" >/dev/null
+          elif [[ "$OPERATION" == release ]]; then
             [[ "$QA_RUN" =~ ^[1-9][0-9]*$ && "$QA_ATTEMPT" =~ ^[1-9][0-9]*$ && -z "$ROLLBACK_ID" ]]
             run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/attempts/$QA_ATTEMPT")"
             revision="$(jq -er --arg attempt "$QA_ATTEMPT" '
@@ -156,7 +178,7 @@ jobs:
             git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
           else
             [[ "$OPERATION" == rollback && "$ROLLBACK_ID" =~ ^[A-Za-z0-9._-]+$ && -z "$QA_RUN" && -z "$QA_ATTEMPT" ]]
-            base=/huellamap/qa/app/releases
+            base="/huellamap/$RELEASE_ENVIRONMENT/app/releases"
             previous="$(aws ssm get-parameter --name "$base/previous" --query Parameter.Value --output text)"
             active="$(aws ssm get-parameter --name "$base/active" --query Parameter.Value --output text)"
             [[ "$ROLLBACK_ID" == "$previous" || "$ROLLBACK_ID" == "$active" ]]
@@ -166,10 +188,10 @@ jobs:
             python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.write_bytes(p.read_bytes().removesuffix(bytes([10])))' "$manifest"
           fi
           printf '%s  %s\n' "$MANIFEST_SHA" "$manifest" | sha256sum -c -
-          manifest_validate "$manifest" qa >/dev/null
-          entries="$(jq -er '(.services + (.projections // []))[] | [.repository, .digest] | @tsv' "$manifest")"
+          manifest_validate "$manifest" "$RELEASE_ENVIRONMENT" >/dev/null
+          entries="$(jq -er '(.services + (.projections // []) + (if .web then [.web] else [] end))[] | [.repository, .digest] | @tsv' "$manifest")"
           while IFS=$'\t' read -r repository digest; do
-            [[ "$repository" =~ ^huellamap/(identity-service|reports-service|search-service|analytics-service)$ ]]
+            [[ "$repository" =~ ^huellamap/(identity-service|reports-service|search-service|analytics-service|web)$ ]]
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
             resolved="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageDigest=$digest" --query 'imageDetails[0].imageDigest' --output text)"
             [[ "$resolved" == "$digest" ]]
@@ -184,7 +206,7 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/qa-release"
           approved="$(jq -er '[.services[] | select(.name == "reports-service") | .digest] | if length == 1 then .[0] else error("missing Reports image") end' "$work/release.json")"
-          task_definition="$(aws ecs describe-services --cluster huellamap-qa-reports --services reports --query 'services[0].taskDefinition' --output text)"
+          task_definition="$(aws ecs describe-services --cluster huellamap-$RELEASE_ENVIRONMENT-reports --services reports --query 'services[0].taskDefinition' --output text)"
           [[ -n "$task_definition" && "$task_definition" != None ]]
           current="$(aws ecs describe-task-definition --task-definition "$task_definition" \
             --query 'taskDefinition.containerDefinitions[?name==`reports`].image | [0]' --output text)"
@@ -199,8 +221,9 @@ jobs:
       - name: Generate, validate and encrypt the exact saved plan
         id: plan
         env:
-          PLAN_PUBLIC_KEY: ${{ vars.QA_TERRAFORM_PLAN_PUBLIC_KEY }}
-          PLAN_FINGERPRINT: ${{ vars.QA_TERRAFORM_PLAN_FINGERPRINT }}
+          CLEAN_TFVARS_JSON: ${{ vars[inputs.target_environment == 'prod' && 'PROD_CLEAN_TFVARS_JSON' || 'QA_CLEAN_TFVARS_JSON'] }}
+          PLAN_PUBLIC_KEY: ${{ vars[inputs.target_environment == 'prod' && 'PROD_TERRAFORM_PLAN_PUBLIC_KEY' || 'QA_TERRAFORM_PLAN_PUBLIC_KEY'] }}
+          PLAN_FINGERPRINT: ${{ vars[inputs.target_environment == 'prod' && 'PROD_TERRAFORM_PLAN_FINGERPRINT' || 'QA_TERRAFORM_PLAN_FINGERPRINT'] }}
         run: |
           set -euo pipefail
           umask 077
@@ -212,9 +235,15 @@ jobs:
           primary="$(gpg --batch --with-colons --list-keys | awk -F: '$1=="pub"{read_fpr=1;next} read_fpr && $1=="fpr"{print $10;read_fpr=0}')"
           [[ "$primary" == "$PLAN_FINGERPRINT" ]]
           tf=(terraform -chdir="$TF_STACK_DIR")
+          if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then
+            export "${RELEASE_ENVIRONMENT^^}_CLEAN_TFVARS_JSON=$CLEAN_TFVARS_JSON"
+            python3 scripts/clean-qa-delivery.py prepare "$work" "$RELEASE_ENVIRONMENT"
+            TF_BACKEND_FILE="$work/clean.backend.hcl"
+            TF_VARIABLES_FILE="$work/clean.tfvars.json"
+          fi
           "${tf[@]}" init -input=false -backend-config="$TF_BACKEND_FILE" >/dev/null
           # Supply the reviewed digest map without rewriting tracked Terraform configuration.
-          jq -e --arg images "$TF_IMAGES_VARIABLE" '{($images): ((.services + (.projections // [])) |
+          jq -e --arg images "$TF_IMAGES_VARIABLE" '{($images): ((.services + (.projections // []) + (if .web then [.web] else [] end)) |
             map({key: .name, value: .digest}) | from_entries)}' "$work/release.json" > "$work/release.tfvars.json"
           status=0
           "${tf[@]}" plan -detailed-exitcode -lock=true -lock-timeout=120s -var-file="$TF_VARIABLES_FILE" -var-file="$work/release.tfvars.json" -out="$work/candidate.tfplan" >/dev/null || status=$?
@@ -248,13 +277,13 @@ jobs:
   apply:
     name: Apply approved QA ECS saved plan
     needs: plan
-    if: github.ref == 'refs/heads/qa' && needs.plan.outputs.changes == 'true'
+    if: github.ref == format('refs/heads/{0}', inputs.target_environment || 'qa') && ((inputs.target_environment || 'qa') == 'qa' || inputs.target_environment == 'prod') && needs.plan.outputs.changes == 'true'
     runs-on: ubuntu-latest
-    environment: qa-terraform-apply
+    environment: ${{ format('{0}-terraform-apply', inputs.target_environment || 'qa') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Load the deployment target
-        run: python3 scripts/deployment_target.py qa >> "$GITHUB_ENV"
+        run: python3 scripts/deployment_target.py "$RELEASE_ENVIRONMENT" >> "$GITHUB_ENV"
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.17.2
@@ -269,15 +298,16 @@ jobs:
           path: ${{ runner.temp }}/qa-release
       - uses: aws-actions/configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722
         with:
-          aws-access-key-id: ${{ secrets.QA_TF_APPLY_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.QA_TF_APPLY_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.QA_TF_APPLY_SESSION_TOKEN }}
+          aws-access-key-id: ${{ secrets[inputs.target_environment == 'prod' && 'PROD_TF_APPLY_ACCESS_KEY_ID' || 'QA_TF_APPLY_ACCESS_KEY_ID'] }}
+          aws-secret-access-key: ${{ secrets[inputs.target_environment == 'prod' && 'PROD_TF_APPLY_SECRET_ACCESS_KEY' || 'QA_TF_APPLY_SECRET_ACCESS_KEY'] }}
+          aws-session-token: ${{ secrets[inputs.target_environment == 'prod' && 'PROD_TF_APPLY_SESSION_TOKEN' || 'QA_TF_APPLY_SESSION_TOKEN'] }}
           aws-region: us-east-1
           allowed-account-ids: ${{ env.EXPECTED_ACCOUNT_ID }}
       - name: Verify and apply the exact plan, then check serving tasks
         env:
-          PLAN_PRIVATE_KEY: ${{ secrets.QA_TERRAFORM_PLAN_PRIVATE_KEY }}
-          QA_ECS_BINDINGS: ${{ vars.QA_ECS_BINDINGS }}
+          CLEAN_TFVARS_JSON: ${{ vars[inputs.target_environment == 'prod' && 'PROD_CLEAN_TFVARS_JSON' || 'QA_CLEAN_TFVARS_JSON'] }}
+          PLAN_PRIVATE_KEY: ${{ secrets[inputs.target_environment == 'prod' && 'PROD_TERRAFORM_PLAN_PRIVATE_KEY' || 'QA_TERRAFORM_PLAN_PRIVATE_KEY'] }}
+          QA_ECS_BINDINGS: ${{ vars[inputs.target_environment == 'prod' && 'PROD_ECS_BINDINGS' || 'QA_ECS_BINDINGS'] }}
           EXPECTED_PLAN: ${{ needs.plan.outputs.plan_sha256 }}
           MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
           OPERATION: ${{ inputs.operation }}
@@ -287,7 +317,7 @@ jobs:
           set -euo pipefail
           umask 077
           source scripts/lib/account-guard.sh
-          verify_aws_account "$EXPECTED_ACCOUNT_ID" qa
+          verify_aws_account "$EXPECTED_ACCOUNT_ID" "$RELEASE_ENVIRONMENT"
           work="$RUNNER_TEMP/qa-release"
           export GNUPGHOME="$(mktemp -d)"
           trap 'rm -rf "$GNUPGHOME"; rm -f "$work/candidate.tfplan" "$work/apply.log"' EXIT
@@ -298,45 +328,60 @@ jobs:
           printf '%s  %s\n' "$EXPECTED_PLAN" "$work/candidate.tfplan" | sha256sum -c -
           printf '%s  %s\n' "$MANIFEST_SHA" "$work/release.json" | sha256sum -c -
           tf=(terraform -chdir="$TF_STACK_DIR")
+          if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then
+            export "${RELEASE_ENVIRONMENT^^}_CLEAN_TFVARS_JSON=$CLEAN_TFVARS_JSON"
+            python3 scripts/clean-qa-delivery.py prepare "$work" "$RELEASE_ENVIRONMENT"
+            TF_BACKEND_FILE="$work/clean.backend.hcl"
+            TF_VARIABLES_FILE="$work/clean.tfvars.json"
+          fi
           "${tf[@]}" init -input=false -backend-config="$TF_BACKEND_FILE" >/dev/null
           bootstrap_flag=""
           if [[ "$OPERATION" == "release" && "${{ inputs.reports_bootstrap }}" == "true" ]]; then
             bootstrap_flag="--bootstrap"
           fi
           "${tf[@]}" show -json "$work/candidate.tfplan" |
-            python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $bootstrap_flag
-          migration_mode="${{ inputs.operation == 'rollback' && 'check-rollback' || 'migrate' }}"
-          set +e
-          python3 scripts/run-reports-ecs-task.py \
-            --mode "$migration_mode" \
-            --manifest "$work/release.json" \
-            --cluster huellamap-qa-reports \
-            --service reports \
-            --region us-east-1 \
-            --expected-account "$EXPECTED_ACCOUNT_ID" \
-            $bootstrap_flag | tee -a "$GITHUB_STEP_SUMMARY"
-          gate_status="${PIPESTATUS[0]}"
-          set -e
-          if [[ "$gate_status" -ne 0 ]]; then
-            if [[ "$OPERATION" == "rollback" && "$ALLOW_SCHEMA_ROLLBACK" == "true" &&
-                  "$gate_status" -eq 3 && -n "$RECOVERY_APPROVAL" ]]; then
-              echo "::warning::Reports schema is ahead; continuing under explicit recovery approval: $RECOVERY_APPROVAL"
-              echo "Reports schema rollback approved: $RECOVERY_APPROVAL" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "::error::Reports schema gate failed (exit $gate_status); the saved Terraform plan was not applied."
-              exit 1
+            python3 scripts/check-qa-ecs-release-plan.py "$work/release.json" $bootstrap_flag | tee "$work/approved-changes"
+          if [[ "$DEPLOYMENT_STACK" != clean-platform ]] ||
+            grep -Fxq 'module.reports_ecs_intermediary[0].aws_ecs_task_definition.this' "$work/approved-changes" ||
+            grep -Fxq 'module.reports_ecs_intermediary[0].aws_ecs_service.this' "$work/approved-changes"; then
+            migration_mode="${{ inputs.operation == 'rollback' && 'check-rollback' || 'migrate' }}"
+            set +e
+            python3 scripts/run-reports-ecs-task.py \
+              --environment "$RELEASE_ENVIRONMENT" \
+              --mode "$migration_mode" \
+              --manifest "$work/release.json" \
+              --cluster huellamap-$RELEASE_ENVIRONMENT-reports \
+              --service reports \
+              --region us-east-1 \
+              --expected-account "$EXPECTED_ACCOUNT_ID" \
+              $bootstrap_flag | tee -a "$GITHUB_STEP_SUMMARY"
+            gate_status="${PIPESTATUS[0]}"
+            set -e
+            if [[ "$gate_status" -ne 0 ]]; then
+              if [[ "$OPERATION" == "rollback" && "$ALLOW_SCHEMA_ROLLBACK" == "true" &&
+                    "$gate_status" -eq 3 && -n "$RECOVERY_APPROVAL" ]]; then
+                echo "::warning::Reports schema is ahead; continuing under explicit recovery approval: $RECOVERY_APPROVAL"
+                echo "Reports schema rollback approved: $RECOVERY_APPROVAL" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "::error::Reports schema gate failed (exit $gate_status); the saved Terraform plan was not applied."
+                exit 1
+              fi
             fi
           fi
           if ! "${tf[@]}" apply -input=false -lock=true -lock-timeout=120s "$work/candidate.tfplan" > "$work/apply.log" 2>&1; then
             echo "::error::Saved plan apply failed. Review QA state and prepare a new plan; this workflow never replans during apply."
             exit 1
           fi
-          reports_desired="$(aws ecs describe-services --cluster huellamap-qa-reports --services reports \
+          reports_desired="$(aws ecs describe-services --cluster huellamap-$RELEASE_ENVIRONMENT-reports --services reports \
             --query 'services[0].desiredCount' --output text)"
           if [[ "$reports_desired" == "0" ]]; then
             echo "::notice::Reports is parked at desired_count=0; runtime verification will run after the migration scale-up apply."
           else
-            aws ecs wait services-stable --cluster huellamap-qa-identity-fargate --services huellamap-qa-identity
-            aws ecs wait services-stable --cluster huellamap-qa-reports --services reports
+            aws ecs wait services-stable --cluster huellamap-$RELEASE_ENVIRONMENT-identity-fargate --services huellamap-$RELEASE_ENVIRONMENT-identity
+            aws ecs wait services-stable --cluster huellamap-$RELEASE_ENVIRONMENT-reports --services reports
+            if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then
+              aws ecs wait services-stable --cluster huellamap-$RELEASE_ENVIRONMENT-identity-fargate --services huellamap-$RELEASE_ENVIRONMENT-web
+              aws ecs wait services-stable --cluster huellamap-$RELEASE_ENVIRONMENT-reports --services huellamap-$RELEASE_ENVIRONMENT-search huellamap-$RELEASE_ENVIRONMENT-analytics
+            fi
             python3 scripts/verify-qa-runtime.py "$work/release.json" "$QA_ECS_BINDINGS"
           fi

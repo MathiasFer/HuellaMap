@@ -125,6 +125,8 @@ try {
 
     # 7. refresh-aws-credentials.ps1 -FromProfile -Scope both: `gh secret set`
     #    receives each secret on stdin and never in argv (stubbed aws/gh).
+    $targets = Get-Content -LiteralPath (Join-Path $repoRoot 'infrastructure/terraform/environments/targets.json') -Raw | ConvertFrom-Json
+    $qaAccount = $targets.qa.account_id
     $stubDir = Join-Path $tmp 'bin'
     New-Item -ItemType Directory -Path $stubDir -Force | Out-Null
     $runningOnWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
@@ -132,7 +134,7 @@ try {
         $awsStub = Join-Path $stubDir 'aws.cmd'
         [System.IO.File]::WriteAllText(
             $awsStub,
-            "@echo off`r`n>>`"%AWS_ARGV_LOG%`" echo %*`r`nif `"%1`"==`"sts`" (`r`n  echo 485209667102`r`n  exit /b 0`r`n)`r`nexit /b 1`r`n",
+            "@echo off`r`n>>`"%AWS_ARGV_LOG%`" echo %*`r`nif `"%1`"==`"sts`" (`r`n  echo $qaAccount`r`n  exit /b 0`r`n)`r`nexit /b 1`r`n",
             [System.Text.Encoding]::ASCII
         )
         $ghStub = Join-Path $stubDir 'gh.cmd'
@@ -148,14 +150,14 @@ try {
 #!/bin/sh
 printf '%s\n' "$*" >> "$AWS_ARGV_LOG"
 if [ "$1" = "sts" ] && [ "$2" = "get-caller-identity" ]; then
-    printf '%s\n' "485209667102"
+    printf '%s\n' "__QA_ACCOUNT__"
     exit 0
 fi
 exit 1
 '@
         [System.IO.File]::WriteAllText(
             $awsStub,
-            ($awsStubContent -replace "`r`n|`r", "`n") + "`n",
+            ($awsStubContent.Replace('__QA_ACCOUNT__', $qaAccount) -replace "`r`n|`r", "`n") + "`n",
             [System.Text.Encoding]::ASCII
         )
 

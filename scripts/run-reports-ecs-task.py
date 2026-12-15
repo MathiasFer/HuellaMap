@@ -36,9 +36,9 @@ def image_digest(image):
     return image.rsplit("@", 1)[-1] if "@" in image else ""
 
 
-def approved_image(manifest, account, region):
-    if manifest.get("environment") != "qa":
-        raise ValueError("Expected a QA manifest")
+def approved_image(manifest, account, region, environment="qa"):
+    if environment not in ("qa", "prod") or manifest.get("environment") != environment:
+        raise ValueError("Manifest environment mismatch")
     entries = [entry for entry in manifest.get("services", [])
                if entry.get("name") == "reports-service"]
     if len(entries) != 1:
@@ -248,6 +248,7 @@ def main():
     parser.add_argument("--service", required=True)
     parser.add_argument("--region", default="us-east-1")
     parser.add_argument("--expected-account", required=True)
+    parser.add_argument("--environment", choices=("qa", "prod"), default="qa")
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--bootstrap", action="store_true")
     args = parser.parse_args()
@@ -257,8 +258,8 @@ def main():
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
         account = aws_json("sts", "get-caller-identity")["Account"]
         if account != args.expected_account:
-            raise ValueError("AWS account does not match the expected QA account")
-        image = approved_image(manifest, args.expected_account, args.region)
+            raise ValueError("AWS account does not match the expected deployment account")
+        image = approved_image(manifest, args.expected_account, args.region, args.environment)
         print(f"Approved Reports image: {image}")
         return migrate(args, manifest, image)
     except (KeyError, OSError, RuntimeError, TypeError, ValueError, TimeoutError,

@@ -20,12 +20,18 @@ def load(name):
     return module
 
 
+import deployment_target
+
 affected = load("affected-components")
 evidence = load("release-evidence")
 runtime = load("verify-qa-runtime")
 terraform = load("check-terraform-plan")
 java = load("qa-java-tests")
-qa_release = load("check-qa-ecs-release-plan")
+# These fixtures model historical platform resource addresses. Clean plans have separate tests.
+with patch.object(deployment_target, "load", return_value={
+    "account_id": "485209667102", "stack": "platform", "public_host": "qa.huellamap.dynv6.net",
+}):
+    qa_release = load("check-qa-ecs-release-plan")
 
 
 class DeliveryTest(unittest.TestCase):

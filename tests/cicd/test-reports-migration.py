@@ -58,6 +58,16 @@ class ReportsMigrationTest(unittest.TestCase):
             "485209667102.dkr.ecr.us-east-1.amazonaws.com/"
             "huellamap/reports-service@" + DIGEST)
 
+    def test_production_migration_resolves_only_the_production_registry_digest(self):
+        digest = "sha256:" + "a" * 64
+        manifest = {"environment": "prod", "services": [
+            {"name": "reports-service", "repository": "huellamap/reports-service", "digest": digest}
+        ]}
+        expected = "222222222222.dkr.ecr.us-east-1.amazonaws.com/huellamap/reports-service@" + digest
+        self.assertEqual(MIGRATION.approved_image(manifest, "222222222222", "us-east-1", "prod"), expected)
+        with self.assertRaises(ValueError):
+            MIGRATION.approved_image(manifest, "111111111111", "us-east-1")
+
     def test_approved_image_rejects_a_missing_reports_service(self):
         with self.assertRaisesRegex(ValueError, "exactly one reports-service"):
             MIGRATION.approved_image({"environment": "qa", "services": []},
