@@ -1,5 +1,5 @@
-name: Docker Hub login
-description: Authenticate Docker Hub pulls when read credentials are configured
+name: Docker Hub session
+description: Pull from Docker Hub with the configured read credentials, or anonymously when there are none
 inputs:
   username:
     description: Docker Hub username
@@ -8,7 +8,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Authenticate Docker Hub pulls
+    - name: Select the Docker Hub session
       shell: bash
       env:
         DOCKERHUB_USERNAME: ${{ inputs.username }}
@@ -16,6 +16,15 @@ runs:
       run: |
         set -euo pipefail
         if [[ -z "$DOCKERHUB_USERNAME" && -z "$DOCKERHUB_TOKEN" ]]; then
+          # Docker Hub rejected a login this repository never configured. Report which registries the
+          # runner has a stored session for (names only), then drop the Docker Hub one.
+          config="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+          if [[ -f "$config" ]]; then
+            echo "Stored registry sessions: $(jq -c '[(.auths // {} | keys[]), (.credHelpers // {} | keys[])]' "$config")"
+          else
+            echo "Stored registry sessions: none"
+          fi
+          docker logout
           echo "Docker Hub credentials are unset; using anonymous pulls."
           exit 0
         fi
