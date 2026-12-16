@@ -1,0 +1,45 @@
+name: Branch Policy
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - qa
+      - prod
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+      - ready_for_review
+
+permissions:
+  contents: read
+
+jobs:
+  validate-branch:
+    name: Validate Branch Policy
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate branching strategy
+        env:
+          SOURCE: ${{ github.head_ref }}
+          TARGET: ${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          TARGET_REPO: ${{ github.repository }}
+          AUTHORIZED_RELEASE: ${{ vars.PROD_RELEASE_BRANCH }}
+        run: bash scripts/branch-policy.sh
+      - name: Require increment content to be identical to qa
+        if: github.base_ref == 'prod' && github.head_ref != 'qa'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release-increment.py check "$BASE_SHA" "$GITHUB_SHA" origin/qa
+          python3 scripts/release-increment.py coverage | tee -a "$GITHUB_STEP_SUMMARY"
