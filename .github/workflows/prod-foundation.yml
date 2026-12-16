@@ -2,7 +2,14 @@ name: PROD Foundation Validation
 
 on:
   pull_request:
-    branches: [prod]
+    branches: [dev, prod]
+    paths:
+      - '.github/workflows/prod-foundation.yml'
+      - 'tests/terraform-foundation/**'
+      - 'infrastructure/terraform/bootstrap/**'
+      - 'infrastructure/terraform/modules/networking/**'
+      - 'infrastructure/terraform/modules/security/**'
+      - 'infrastructure/terraform/stacks/clean-platform/backend.prod.hcl.example'
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
