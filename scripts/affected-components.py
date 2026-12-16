@@ -32,10 +32,23 @@ def native_affected(paths):
     return selected
 
 
+FOUNDATION_POLICY_FILES = {
+    ".github/workflows/prod-foundation.yml",
+    "tests/terraform-foundation/networking.tftest.hcl",
+    "tests/terraform-foundation/security.tftest.hcl",
+}
+
+
 def affected(paths):
+    paths = set(paths)
+    if paths & FOUNDATION_POLICY_FILES and paths <= FOUNDATION_POLICY_FILES | {"scripts/affected-components.py"}:
+        return {"terraform-foundation"}
     result = set()
     for path in paths:
         parts = path.split("/")
+        if path in FOUNDATION_POLICY_FILES:
+            result.add("terraform-foundation")
+            continue
         if path.startswith("docs/") or path.lower().endswith(".md"):
             continue
         if path.startswith(("apps/android/", "apps/desktop/")) or path in {
