@@ -1,0 +1,80 @@
+name: PROD Foundation Validation
+
+on:
+  pull_request:
+    branches: [prod]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  foundation:
+    name: Terraform Foundation Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the foundation scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$GITHUB_BASE_REF" == prod ]]; then
+            [[ "$GITHUB_HEAD_REF" == release/prod-01-terraform-foundation ]]
+            python3 scripts/release-increment.py check "$BASE_SHA" "$GITHUB_SHA" origin/qa
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                infrastructure/terraform/bootstrap/.terraform.lock.hcl|infrastructure/terraform/bootstrap/README.md|infrastructure/terraform/bootstrap/backend.tf|infrastructure/terraform/bootstrap/bootstrap.ps1|infrastructure/terraform/bootstrap/main.tf|infrastructure/terraform/bootstrap/outputs.tf|infrastructure/terraform/bootstrap/providers.tf|infrastructure/terraform/bootstrap/variables.tf|infrastructure/terraform/bootstrap/versions.tf) ;;
+                infrastructure/terraform/modules/networking/main.tf|infrastructure/terraform/modules/networking/outputs.tf|infrastructure/terraform/modules/networking/variables.tf|infrastructure/terraform/modules/security/main.tf|infrastructure/terraform/modules/security/outputs.tf|infrastructure/terraform/modules/security/variables.tf) ;;
+                infrastructure/terraform/stacks/clean-platform/backend.prod.hcl.example) ;;
+                .github/workflows/branch-policy.yml|.github/workflows/prod-foundation.yml|scripts/branch-policy.sh|scripts/release-increment.py|tests/terraform-foundation/networking.tftest.hcl|tests/terraform-foundation/security.tftest.hcl) ;;
+                *) echo '::error::Change outside foundation scope'; exit 1 ;;
+              esac
+            done < <(git diff --name-only -z --no-renames "$BASE_SHA" "$GITHUB_SHA")
+          fi
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          | Release test category | Foundation scope |
+          | --- | --- |
+          | Unit | N/A — no application exercised |
+          | Functional | N/A — no application exercised |
+          | Load | N/A — no application exercised |
+          | E2E | N/A — no application exercised |
+
+          The Terraform gate checks formatting, configuration, simulated plans and security.
+          This evidence is not eligible for a deployment seal.
+          EOF
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Validate Terraform and run mocked plans
+        run: |
+          set -euo pipefail
+          root=infrastructure/terraform
+          terraform fmt -check "$root/bootstrap"
+          terraform fmt -check tests/terraform-foundation
+          terraform -chdir="$root/bootstrap" init -backend=false -input=false -lockfile=readonly
+          terraform -chdir="$root/bootstrap" validate
+          grep -Eq '^encrypt[[:space:]]*=[[:space:]]*true$' "$root/stacks/clean-platform/backend.prod.hcl.example"
+          grep -Eq '^use_lockfile[[:space:]]*=[[:space:]]*true$' "$root/stacks/clean-platform/backend.prod.hcl.example"
+          for module in networking security; do
+            source="$root/modules/$module"
+            temp="$RUNNER_TEMP/foundation-$module"
+            terraform fmt -check "$source"
+            mkdir -p "$temp/tests"
+            cp "$source"/*.tf "$temp/"
+            cp "$root/bootstrap/.terraform.lock.hcl" "$temp/"
+            cp "tests/terraform-foundation/$module.tftest.hcl" "$temp/tests/"
+            terraform -chdir="$temp" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$temp" validate
+            terraform -chdir="$temp" test
+          done
+      - name: Scan the exact increment for secrets
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            ghcr.io/gitleaks/gitleaks@sha256:e1b35e12a8c6fa8901f060459cfb6b2fc4c484d3afbe3b029733a3bbfab07055 git \
+            /repo --log-opts="$BASE_SHA..$GITHUB_SHA" --redact=100 --no-banner
