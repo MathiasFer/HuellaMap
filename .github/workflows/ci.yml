@@ -99,6 +99,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - uses: ./.github/actions/dockerhub-login
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Run bash test suite
         shell: bash
         run: |
@@ -180,6 +185,12 @@ jobs:
         shell: bash
         run: |
           echo "::notice::No microservice Dockerfiles found; image validation is not applicable yet. This is NOT a pass: mandatory quality gates (Unit, Functional, Load, E2E) are unmet; production readiness is NOT achieved." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: ./.github/actions/dockerhub-login
+        if: needs.detect-changes.outputs.has_services == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Validate Dockerfiles
         if: needs.detect-changes.outputs.has_services == 'true'
