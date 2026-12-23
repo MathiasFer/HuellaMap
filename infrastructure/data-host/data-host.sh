@@ -189,6 +189,9 @@ apply() {
     publish "kafka/$name/certificate-pem" SecureString "$TLS/clients/$name/server.pem"
     publish "kafka/$name/key-pem" SecureString "$TLS/clients/$name/server.key"
   done
+  # The certificates survive the host, so their presence does not say that this host finished.
+  cat "${INSTANCE_ID_FILE:-/var/lib/cloud/data/instance-id}" > "$RUNTIME/ready" 2>/dev/null || hostname > "$RUNTIME/ready"
+  publish data/host-ready SecureString "$RUNTIME/ready"
   echo "Data host ready"
 }
 

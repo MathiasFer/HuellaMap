@@ -8,6 +8,13 @@
   backup   --environment qa --account ID --output DIR [--start-database]
   verify   --input DIR [--rehearse]         check a backup without AWS, and restore it in a local container
 
+Only for QA, which is destroyed between the sessions of AWS Academy (docs/ephemeral-qa.md):
+  split    --environment qa --account ID [--apply]   move the persistent resources to their own Terraform state
+  down     --environment qa --account ID --output DIR   verified backup and destruction; "up" rebuilds everything
+  ready    --environment qa --account ID             fails if QA is not running, for the workflows
+  inputs   --environment qa --account ID             Terraform input for the workflows, without images or secrets
+  unlock   --environment qa --account ID             remove the lock of a computer that stopped
+
 "up" can be repeated at any time. It continues where it stopped, and with a new --release it updates the services.
 Everything that depends on the account is calculated from --account or read from AWS; nothing is written in Git.
 The progress is stored in the state bucket of the account, so another computer can continue.
@@ -47,6 +54,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 STACK = ROOT / "infrastructure/terraform/stacks/clean-platform"
 SETTINGS = ROOT / "infrastructure/terraform/environments/clean.json"
+PERSISTENT_STACK = ROOT / "infrastructure/terraform/stacks/clean-persistent"
 STAGES = ("foundation", "data", "identity", "services", "running")
 # Search and Analytics are projections: a new account rebuilds them from Reports. Their dumps are a safety copy.
 DATABASES = ("keycloak", "reports", "n8n")
@@ -63,7 +71,9 @@ BROKER_PARAMETERS = tuple(
 N8N_KEY = "automation/N8N_ENCRYPTION_KEY"
 GROQ_KEY = "reports-service/ecs/GROQ_API_KEY"
 DNS_TOKEN = "dns/DYNV6_TOKEN"
+HOST_READY = "data/host-ready"
 RELEASES = "app/releases"
+DATABASE_ADDRESS = "module.postgres_rds[0].aws_db_instance.this"
 JOBS = ROOT / "infrastructure/database-bootstrap"
 AMI = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 
@@ -77,6 +87,16 @@ def script(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def moment(value):
+    """AWS CLI timestamps: text by default, or a number if its configuration says so."""
+    return datetime.datetime.fromtimestamp(value, datetime.timezone.utc) if isinstance(value, (int, float)) \
+        else datetime.datetime.fromisoformat(value)
 
 
 def execute(command, data=None, show=False, env=None, check=True):
@@ -114,14 +134,19 @@ def variables(settings, environment, account, state, stage):
     registry = f"{account}.dkr.ecr.{region}.amazonaws.com/{project}"
     ca, images = settings["rds_ca_sha256"], state.get("images", {})
     issuer = f"https://{host}/auth/realms/huellamap"
+    persistent, database = state.get("persistent"), dict(settings["postgres"])
+    if persistent:
+        database["disposable"] = True
+        if state.get("recovery") and state.get("source") != "dumps":
+            database["snapshot_identifier"] = state["recovery"]["database"]
     values = {
         "project_name": project, "environment": environment, "aws_region": region, "expected_account_id": account,
         "vpc_cidr": network["vpc_cidr"], "public_subnet_cidrs": network["public_subnet_cidrs"],
         "private_subnet_cidrs": network["private_subnet_cidrs"],
         "academy_lab_role": state["academy_lab_role"],
-        "certificate_domains": [host],
+        "persistent": persistent, "certificate_domains": [] if persistent else [host],
         "photo_bucket_name": f"{project}-photos-{environment}-{account}",
-        "postgres_rds": settings["postgres"],
+        "postgres_rds": database,
         "database_bootstrap": {"execution_role_arn": role, "rds_ca_sha256": ca},
         # The script protects the temporary bucket itself, so a backup never applies Terraform.
         "database_restore_storage": False,
@@ -174,6 +199,25 @@ def variables(settings, environment, account, state, stage):
     return values
 
 
+def workflow_inputs(values):
+    """QA_CLEAN_TFVARS_JSON. The images come from the release manifest, and Terraform ignores the snapshot of an existing RDS."""
+    database = {name: value for name, value in values["postgres_rds"].items() if name != "snapshot_identifier"}
+    return {**{name: value for name, value in values.items() if name != "release_images"}, "postgres_rds": database}
+
+
+def persistent_variables(settings, environment, account, state):
+    """Terraform input of the resources that survive a teardown."""
+    network = settings[environment]
+    return {
+        "project_name": settings["project"], "environment": environment, "aws_region": settings["region"],
+        "expected_account_id": account, "certificate_domains": [state["host"]],
+        **{name: network[name] for name in ("vpc_cidr", "public_subnet_cidrs", "private_subnet_cidrs")},
+        "photo_bucket_name": f"{settings['project']}-photos-{environment}-{account}",
+        # Terraform ignores it while the volume exists.
+        "data_volume": {"snapshot_id": (state.get("recovery") or {}).get("volume")},
+    }
+
+
 def presign(region, bucket, key, credentials, method="PUT", moment=None, expires=900):
     """Temporary upload address. The AWS CLI can only sign downloads."""
     moment = moment or datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -196,9 +240,12 @@ def presign(region, bucket, key, credentials, method="PUT", moment=None, expires
 class Vault:
     """Encrypted files outside AWS, in the format of the first QA backup: gpg, AES-256 and one passphrase."""
 
+    typed = None
+
     def __init__(self, folder):
         self.folder = Path(folder).resolve()
-        self.passphrase = os.environ.get("HUELLAMAP_BACKUP_PASSPHRASE") or getpass.getpass("Backup passphrase: ")
+        self.passphrase = os.environ.get("HUELLAMAP_BACKUP_PASSPHRASE") or Vault.typed or getpass.getpass("Backup passphrase: ")
+        Vault.typed = self.passphrase
         if len(self.passphrase) < 20 or "\n" in self.passphrase:
             raise SystemExit("The backup passphrase must have at least 20 characters")
 
@@ -316,7 +363,10 @@ class Account:
         self.transfer = f"{self.project}-restore-{environment}-{account}"
         self.backups = f"{self.project}-backups-{environment}-{account}"
         self.database = f"{self.project}-{environment}-postgres"
-        self.state = {}
+        self.state, self.steps, self.began = {}, {}, time.monotonic()
+        # PROD is permanent: it keeps one state and has no teardown.
+        self.disposable = environment == "qa"
+        self.names = f"{self.project}-{environment}"
         # One folder per account, so Terraform never mixes the settings of two accounts.
         self.work = ROOT / ".bootstrap" / f"{environment}-{account}"
 
@@ -327,8 +377,8 @@ class Account:
             return None
         return result.stdout if raw else json.loads(result.stdout or b"{}")
 
-    def preflight(self):
-        for program in ("aws", "terraform", "docker"):
+    def preflight(self, *programs):
+        for program in ("aws", *programs):
             if not shutil.which(program):
                 raise SystemExit(f"{program} is not installed")
         identity = self.aws("sts", "get-caller-identity", check=False)
@@ -366,47 +416,140 @@ class Account:
         self.aws("s3", "cp", "-", f"s3://{self.state_bucket}/bootstrap/{self.environment}.json", "--sse", "AES256",
                  "--only-show-errors", data=json.dumps(self.state, indent=2, sort_keys=True).encode(), raw=True)
 
-    def parameters(self, names):
-        """Names that exist. The values are not requested."""
+    @contextlib.contextmanager
+    def step(self, name):
+        began = time.monotonic()
+        yield
+        self.steps[name] = round((time.monotonic() - began) / 60, 1)
+
+    def timing(self, operation):
+        """Durations of the last runs. They stay in the progress file."""
+        minutes = round((time.monotonic() - self.began) / 60, 1)
+        self.save(timings=[*self.state.get("timings", []), {
+            "operation": operation, "finished": now().isoformat(timespec="seconds"), "minutes": minutes, "steps": self.steps}][-10:])
+        print(f"{operation}: {minutes} minutes ({', '.join(f'{name} {value}' for name, value in self.steps.items())})")
+
+    # --- Lock --------------------------------------------------------------------------------------------------------
+    @property
+    def lock(self):
+        return f"bootstrap/{self.environment}.lock"
+
+    def lock_holder(self):
+        rows = self.aws("s3api", "list-objects-v2", "--bucket", self.state_bucket, "--prefix", self.lock).get("Contents", [])
+        return json.loads(self.aws("s3", "cp", f"s3://{self.state_bucket}/{self.lock}", "-", "--only-show-errors", raw=True)) \
+            if any(row["Key"] == self.lock for row in rows) else None
+
+    @contextlib.contextmanager
+    def exclusive(self, operation):
+        """One operation at a time, and none together with a deployment. The workflows check the same lock ("ready").
+
+        The lock is taken before looking for deployments, and a workflow is visible in GitHub before it looks for the lock.
+        One of the two always sees the other."""
+        if not self.disposable:
+            yield
+            return
+        with tempfile.TemporaryDirectory() as folder:
+            body = Path(folder) / "lock.json"
+            body.write_text(json.dumps({"operation": operation, "started": now().isoformat(timespec="seconds")}), encoding="utf-8")
+            # S3 only creates the object if it does not exist.
+            created = self.aws("s3api", "put-object", "--bucket", self.state_bucket, "--key", self.lock, "--body", str(body),
+                               "--if-none-match", "*", check=False)
+        if created is None:
+            holder = self.lock_holder()
+            raise SystemExit("The lock could not be created" if not holder else
+                             f"\"{holder['operation']}\" is running since {holder['started']}. If that computer stopped, use the "
+                             "unlock command and then repeat the interrupted operation.")
+        try:
+            self.no_deployments()
+            yield
+        finally:
+            self.aws("s3api", "delete-object", "--bucket", self.state_bucket, "--key", self.lock, raw=True)
+
+    def no_deployments(self):
+        origin = execute(["git", "-C", str(ROOT), "remote", "get-url", "origin"]).stdout.decode()
+        repository = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?\s*$", origin)
+        if not repository:
+            raise SystemExit("The origin of this repository is not in GitHub, so the running deployments are unknown")
+        runs = script("disposable").running_deployments(lambda *args: execute(["gh", *args]).stdout.decode(), repository[1])
+        if runs:
+            raise SystemExit("A deployment is running or waits for an approval. Finish or cancel it first:\n  " + "\n  ".join(runs))
+
+    def ready(self):
+        """For the workflows: they must not deploy to an environment that is down or that somebody is changing."""
+        holder, lifecycle = self.lock_holder(), self.state.get("lifecycle", "not separated yet")
+        if holder:
+            raise SystemExit(f"\"{holder['operation']}\" is running since {holder['started']}. Do not deploy now.")
+        if lifecycle != "up":
+            raise SystemExit(f"{self.environment.upper()} is not running ({lifecycle}). Rebuild it with \"up\" before deploying.")
+        print(f"{self.environment.upper()} is running and nobody is changing it")
+
+    def parameters(self, names, since=None):
+        """Names that exist, or that were written after a moment. The values are not requested."""
         found = self.aws("ssm", "describe-parameters", "--parameter-filters", json.dumps(
             [{"Key": "Name", "Option": "Equals", "Values": [self.prefix + name for name in names]}]))["Parameters"]
-        return {row["Name"].removeprefix(self.prefix) for row in found}
+        return {row["Name"].removeprefix(self.prefix) for row in found if not since or moment(row["LastModifiedDate"]) >= since}
 
-    def wait_for_parameters(self, names, source, minutes=25):
+    def wait_for_parameters(self, names, source, minutes=25, since=None):
         deadline = time.monotonic() + minutes * 60
-        while missing := set(names) - self.parameters(names):
+        while missing := set(names) - self.parameters(names, since):
             if time.monotonic() > deadline:
                 raise SystemExit(f"{source} did not publish {', '.join(sorted(missing))}. Read its log through Session "
                                  "Manager and repeat the command.")
             time.sleep(15)
 
     # --- Terraform ---------------------------------------------------------------------------------------------------
-    def terraform(self, *args, show=False, check=True):
-        return execute(["terraform", f"-chdir={STACK}", *args], show=show, check=check,
-                       env={"TF_DATA_DIR": str(self.work / "terraform"), "TF_IN_AUTOMATION": "1"})
+    def terraform(self, *args, show=False, check=True, layer="platform"):
+        stack, data = (STACK, "terraform") if layer == "platform" else (PERSISTENT_STACK, "terraform-persistent")
+        return execute(["terraform", f"-chdir={stack}", *args], show=show, check=check,
+                       env={"TF_DATA_DIR": str(self.work / data), "TF_IN_AUTOMATION": "1"})
 
-    def init(self):
+    def init(self, layer=None, suffix=""):
+        """Both states of a separated environment, or one of them. The suffix selects a copy for a rehearsal."""
+        if layer is None:
+            self.init("platform")
+            if self.state.get("persistent"):
+                self.init("persistent")
+            return
         self.work.mkdir(parents=True, exist_ok=True)
-        backend = self.work / "backend.hcl"
+        backend = self.work / f"backend{'' if layer == 'platform' else '-persistent'}.hcl"
         backend.write_text("".join(f"{name} = {json.dumps(value)}\n" for name, value in {
-            "bucket": self.state_bucket, "key": f"clean-platform/{self.environment}.tfstate", "region": self.region,
+            "bucket": self.state_bucket, "key": self.state_key(layer, suffix), "region": self.region,
             "encrypt": True, "use_lockfile": True, "allowed_account_ids": [self.account]}.items()), encoding="utf-8")
-        self.terraform("init", "-input=false", "-reconfigure", f"-backend-config={backend}")
+        self.terraform("init", "-input=false", "-reconfigure", f"-backend-config={backend}", layer=layer)
 
-    def plan(self, stage):
-        values = self.work / "variables.tfvars.json"
-        values.write_text(json.dumps(
-            variables(self.settings, self.environment, self.account, self.state, stage), indent=2), encoding="utf-8")
+    def state_key(self, layer, suffix=""):
+        return f"clean-{layer}/{self.environment}{suffix}.tfstate"
+
+    def plan_document(self, values, *options, layer="platform"):
+        """The saved plan as JSON, or None without changes."""
+        file = self.work / "variables.tfvars.json"
+        file.write_text(json.dumps(values, indent=2), encoding="utf-8")
         result = self.terraform("plan", "-input=false", "-no-color", "-lock-timeout=120s", "-detailed-exitcode",
-                                f"-var-file={values}", f"-out={self.work / 'plan'}", check=False)
+                                f"-var-file={file}", f"-out={self.work / 'plan'}", *options, check=False, layer=layer)
         if result.returncode not in (0, 2):
             raise SystemExit("Terraform plan failed:\n" + result.stderr.decode(errors="replace")[-3000:])
         if result.returncode == 0:
+            return None
+        return json.loads(self.terraform("show", "-json", str(self.work / "plan"), layer=layer).stdout)
+
+    def variables(self, stage):
+        return variables(self.settings, self.environment, self.account, self.state, stage)
+
+    def plan(self, stage):
+        document = self.plan_document(self.variables(stage))
+        if document is None:
             return []
-        document = json.loads(self.terraform("show", "-json", str(self.work / "plan")).stdout)
         # A plan can also change only its outputs; that must be applied too.
         return [change for change in document.get("resource_changes", [])
                 if change["change"]["actions"] not in (["no-op"], ["read"])] or [{"address": "outputs", "type": "", "change": {"actions": ["update"]}}]
+
+    def confirm(self, question):
+        if not self.yes and input(f"{question} [y/N] ").strip().lower() != "y":
+            raise SystemExit("Nothing was applied. Repeat the command to continue.")
+
+    def apply_plan(self, layer="platform", check=True):
+        return self.terraform("apply", "-input=false", "-no-color", "-lock-timeout=120s", str(self.work / "plan"),
+                              show=True, layer=layer, check=check)
 
     def apply(self, stage):
         """Apply a stage, or the furthest one reached: going back would delete services."""
@@ -423,12 +566,28 @@ class Account:
             raise SystemExit("The plan would delete or replace protected resources, so it was not applied: " + ", ".join(refused))
         print(f"{stage}: {len(changes)} changes in the {self.environment} account {self.account}; {len(removed)} removed or replaced"
               + "".join(f"\n  - {change['address']}" for change in removed), flush=True)
-        if not self.yes and input("Apply them? [y/N] ").strip().lower() != "y":
-            raise SystemExit("Nothing was applied. Repeat the command to continue.")
-        self.terraform("apply", "-input=false", "-no-color", "-lock-timeout=120s", str(self.work / "plan"), show=True)
+        self.confirm("Apply them?")
+        self.apply_plan()
 
-    def outputs(self):
-        return {name: item["value"] for name, item in json.loads(self.terraform("output", "-json").stdout).items()}
+    def apply_persistent(self):
+        """Resources that survive a teardown. Nothing here may ever be deleted or replaced."""
+        self.init("persistent")
+        document = self.plan_document(persistent_variables(self.settings, self.environment, self.account, self.state), layer="persistent")
+        if document:
+            changes = script("disposable").changes(document)
+            refused = [change["address"] for change in changes if "delete" in change["change"]["actions"]]
+            if refused:
+                raise SystemExit("The plan would delete or replace persistent resources, so it was not applied: " + ", ".join(refused))
+            print(f"persistent: {len(changes)} changes in the {self.environment} account {self.account}", flush=True)
+            self.confirm("Apply them?")
+            self.apply_plan("persistent")
+        self.save(persistent=self.outputs("persistent")["persistent"])
+
+    def outputs(self, layer=None):
+        """Outputs of one state, or of both: the certificate of a separated environment is in the persistent one."""
+        if layer is None:
+            return {**self.outputs("platform"), **(self.outputs("persistent") if self.state.get("persistent") else {})}
+        return {name: item["value"] for name, item in json.loads(self.terraform("output", "-json", layer=layer).stdout).items()}
 
     # --- Images ------------------------------------------------------------------------------------------------------
     def value(self, name):
@@ -584,6 +743,10 @@ class Account:
                          {"NumericGreaterThan": {"s3:signatureAge": "900000"}}, days=1)
             script("run-database-bootstrap").check_storage(self.region, self.transfer)
         elif self.state.get("transfer_storage"):
+            if self.aws("s3api", "head-bucket", "--bucket", self.transfer, check=False) is None:
+                # An interrupted run had already deleted it.
+                self.save(transfer_storage=False)
+                return
             script("run-database-bootstrap").clean(self.region, self.transfer)
             self.aws("s3api", "delete-bucket", "--bucket", self.transfer, raw=True)
             self.save(transfer_storage=False)
@@ -621,6 +784,8 @@ class Account:
     def databases(self, vault):
         launcher = script("run-database-bootstrap")
         if not vault:
+            if self.state.get("recovery") and not self.state["recovery"].get("verified"):
+                self.compare_recovery()
             launcher.run(self.outputs()["database_bootstrap"], [], 900)
             print("Databases ready")
             return
@@ -665,8 +830,9 @@ class Account:
             time.sleep(20)
 
     @contextlib.contextmanager
-    def running_database(self, start):
-        """A parked database runs only during the backup. The progress file remembers it if this computer stops."""
+    def running_database(self, start, park=True):
+        """A parked database runs only during the backup. The progress file remembers it if this computer stops.
+        Before a teardown it stays running, because a stopped one cannot lose its deletion protection."""
         status = self.status_of_database()
         if status != "available" and not (start or self.state.get("database_started")):
             raise SystemExit(f"RDS is {status}. Use --start-database to start it for the backup and stop it at the end")
@@ -680,8 +846,11 @@ class Account:
         try:
             self.wait_for_database("available")
             yield
+        except BaseException:
+            park = True
+            raise
         finally:
-            if self.state.get("database_started"):
+            if park and self.state.get("database_started"):
                 self.wait_for_database("available")
                 self.aws("rds", "stop-db-instance", "--db-instance-identifier", self.database)
                 print("Stopping RDS", flush=True)
@@ -721,7 +890,7 @@ class Account:
     def running_tasks(self):
         """Services that could still write while the backup is made."""
         rows = []
-        for cluster in (f"{self.project}-{self.environment}-identity-fargate", f"{self.project}-{self.environment}-reports"):
+        for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
             tasks = self.aws("ecs", "list-tasks", "--cluster", cluster, "--desired-status", "RUNNING", check=False)
             rows += tasks["taskArns"] if tasks else []
         return len(rows)
@@ -748,14 +917,16 @@ class Account:
         complete = sorted(row["Key"].split("/")[0] for row in rows if row["Key"].endswith("/backup.json"))
         return complete[:-keep]
 
-    def backup(self, output, start=False, keep=3):
+    def backup(self, output, start=False, keep=3, park=True):
         output = outside_repository(output)
+        if self.state.get("lifecycle") == "down":
+            raise SystemExit(f"The environment is down. Its last verified backup is {self.state['recovery']['stamp']}")
         if STAGES.index(self.state.get("stage", STAGES[0])) < STAGES.index("data"):
             raise SystemExit("This account has no databases to back up yet")
         vault, release = Vault(output), self.sealed()
-        now = datetime.datetime.now(datetime.timezone.utc)
-        stamp, began = now.strftime("%Y%m%dT%H%M%SZ"), time.monotonic()
-        with self.running_database(start):
+        created = now()
+        stamp, began = created.strftime("%Y%m%dT%H%M%SZ"), time.monotonic()
+        with self.running_database(start, park):
             writers = self.running_tasks()
             snapshots = self.snapshots(stamp)
             try:
@@ -784,7 +955,7 @@ class Account:
         vault.write("ssm/parameters.json", json.dumps(
             [{name: row[name] for name in ("Name", "Type", "Value")} for row in rows]).encode())
         states = [row["Key"] for row in self.aws("s3api", "list-objects-v2", "--bucket", self.state_bucket).get("Contents", [])
-                  if not row["Key"].endswith(".tflock")]
+                  if not row["Key"].endswith((".tflock", ".lock"))]
         for key in states:
             vault.write("tfstate/" + key.replace("/", "__"),
                         self.aws("s3", "cp", f"s3://{self.state_bucket}/{key}", "-", "--only-show-errors", raw=True))
@@ -794,10 +965,11 @@ class Account:
             vault.write("certificate.json", json.dumps(certificate).encode())
         vault.seal({"environment": self.environment, "photos": len(photos), "parameters": len(rows),
                     "release": release["release_id"] if release else self.state.get("release"),
+                    "snapshots": {"database": snapshots[0], "volume": snapshots[1]},
                     "databases": {name: {"tables": len(tables), "rows": sum(count for count, _ in tables.values())}
                                   for name, tables in inventory.items()},
                     # With writers the databases are consistent one by one, but not between them or with Kafka.
-                    "quiesced": writers == 0, "created": now.isoformat(timespec="seconds")})
+                    "quiesced": writers == 0, "created": created.isoformat(timespec="seconds")})
         vault.verify()
         self.upload_backup(output, stamp)
         minutes = (time.monotonic() - began) / 60
@@ -808,6 +980,285 @@ class Account:
             print(f"WARNING: {writers} service tasks were running. Stop them first for a backup before a teardown.")
         if old := self.expired_backups(keep):
             print(f"Backups beyond the newest {keep}, to delete by hand together with their snapshots: {', '.join(old)}")
+        return {"stamp": stamp, "created": created.isoformat(timespec="seconds"), "database": snapshots[0], "volume": snapshots[1],
+                "manifest": hashlib.sha256((output / "backup.json").read_bytes()).hexdigest(), "quiesced": writers == 0}
+
+    # --- Teardown ----------------------------------------------------------------------------------------------------
+    def instance(self, name):
+        """Host by its name, or None. The terminated ones stay visible for a while."""
+        found = self.aws("ec2", "describe-instances", "--filters", json.dumps(
+            [{"Name": "tag:Name", "Values": [f"{self.names}-{name}"]},
+             {"Name": "instance-state-name", "Values": ["pending", "running", "stopping", "stopped"]}]))["Reservations"]
+        hosts = [host for row in found for host in row["Instances"]]
+        if len(hosts) > 1:
+            raise SystemExit(f"Expected one host {self.names}-{name} and found {len(hosts)}")
+        return hosts[0] if hosts else None
+
+    def database_exists(self):
+        rows = self.aws("rds", "describe-db-instances")["DBInstances"]
+        return any(row.get("DBInstanceIdentifier") == self.database for row in rows)
+
+    def quiesce(self):
+        """Stop every writer, so the databases, Kafka and the photos agree with each other."""
+        for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
+            for service in (self.aws("ecs", "list-services", "--cluster", cluster, check=False) or {}).get("serviceArns", []):
+                self.aws("ecs", "update-service", "--cluster", cluster, "--service", service, "--desired-count", "0")
+        deadline = time.monotonic() + 10 * 60
+        while running := self.running_tasks():
+            if time.monotonic() > deadline:
+                raise SystemExit(f"{running} service tasks are still running, so nothing was backed up or destroyed")
+            time.sleep(10)
+        host = self.instance("data")
+        if host and host["State"]["Name"] != "stopped":
+            self.aws("ec2", "stop-instances", "--instance-ids", host["InstanceId"])
+            self.aws("ec2", "wait", "instance-stopped", "--instance-ids", host["InstanceId"], raw=True)
+        print("Services and data host stopped", flush=True)
+
+    def wake(self):
+        """Academy starts the hosts of a new session, but not a stopped database or a host stopped by an unfinished "down"."""
+        if self.database_exists() and self.status_of_database() in ("stopping", "stopped"):
+            self.wait_for_database("stopped")
+            self.aws("rds", "start-db-instance", "--db-instance-identifier", self.database)
+            print("Starting RDS", flush=True)
+            self.wait_for_database("available")
+        self.save(database_started=False)
+        host = self.instance("data")
+        if host and host["State"]["Name"] in ("stopping", "stopped"):
+            self.aws("ec2", "wait", "instance-stopped", "--instance-ids", host["InstanceId"], raw=True)
+            self.aws("ec2", "start-instances", "--instance-ids", host["InstanceId"])
+
+    def verify_recovery(self):
+        """The backup that will rebuild the environment, checked in AWS right before it is needed."""
+        recovery = self.state["recovery"]
+        one = self.aws("rds", "describe-db-snapshots", "--db-snapshot-identifier", recovery["database"])["DBSnapshots"][0]
+        two = self.aws("ec2", "describe-snapshots", "--snapshot-ids", recovery["volume"])["Snapshots"][0]
+        if (one["Status"], two["State"]) != ("available", "completed") or not (one["Encrypted"] and two["Encrypted"]):
+            raise SystemExit("The snapshots of the last backup are not usable")
+        source = f"s3://{self.backups}/{recovery['stamp']}/backup.json"
+        manifest = self.aws("s3", "cp", source, "-", "--only-show-errors", raw=True)
+        if hashlib.sha256(manifest).hexdigest() != recovery["manifest"]:
+            raise SystemExit(f"{source} is not the manifest of the verified backup")
+        found = {row["Key"].removeprefix(f"{recovery['stamp']}/") for row in self.aws(
+            "s3api", "list-objects-v2", "--bucket", self.backups, "--prefix", f"{recovery['stamp']}/").get("Contents", [])}
+        if set(json.loads(manifest)["files"]) - found:
+            raise SystemExit(f"The copy of the backup {recovery['stamp']} in S3 is not complete")
+        print(f"Backup {recovery['stamp']} is available: two encrypted snapshots and {len(found)} files", flush=True)
+
+    def compare_recovery(self):
+        """Every table of the restored instance against the backup, before any service can write."""
+        recovery = self.state["recovery"]
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("backup.json", "inventory.json.gpg"):
+                (Path(folder) / name).write_bytes(
+                    self.aws("s3", "cp", f"s3://{self.backups}/{recovery['stamp']}/{name}", "-", "--only-show-errors", raw=True))
+            manifest = json.loads((Path(folder) / "backup.json").read_bytes())
+            if hashlib.sha256((Path(folder) / "inventory.json.gpg").read_bytes()).hexdigest() != manifest["files"]["inventory.json.gpg"]:
+                raise SystemExit("The inventory of the backup is damaged")
+            expected = Vault(folder).inventory()
+        try:
+            self.transfer_storage(True)
+            found = self.read_databases((*DATABASES, *PROJECTIONS), dump=False)[1]
+        finally:
+            self.transfer_storage(False)
+        if wrong := differences(expected, found):
+            raise SystemExit("The restored data does not match the backup: " + ", ".join(wrong[:10]))
+        print(f"Restored data verified: {sum(map(len, expected.values()))} tables, "
+              f"{sum(count for tables in expected.values() for count, _ in tables.values())} rows, 0 mismatches")
+
+    def reusable_backup(self):
+        """An interrupted teardown or reconstruction can keep its backup only if nothing could write after it."""
+        recovery, lifecycle = self.state.get("recovery"), self.state.get("lifecycle")
+        if not recovery or recovery.get("verified"):
+            return False
+        # The services had not started, or the destruction already began.
+        if lifecycle == "starting" or self.state.get("destroying"):
+            return True
+        host = self.instance("data")
+        return bool(lifecycle == "stopping" and not self.running_tasks() and host and host["State"]["Name"] == "stopped"
+                    and moment(host["LaunchTime"]) < moment(recovery["created"]))
+
+    def destroy_plan(self):
+        """Addresses that would be deleted. It stops if the plan contains anything that is not disposable."""
+        document = self.plan_document(self.variables(self.state["stage"]), "-destroy")
+        return script("disposable").check_destroy(document or {}, self.account, self.environment, {
+            **self.state["persistent"], "certificate": self.state.get("certificate_arn"), "photos": self.photos,
+            "backups": self.backups, "state": self.state_bucket})
+
+    def release_database(self):
+        """Switch off the deletion protection. Terraform must change only that, and only here."""
+        if not self.database_exists():
+            return
+        values = self.variables(self.state["stage"])
+        values["postgres_rds"]["deletion_protection"] = False
+        self.wait_for_database("available")
+        document = self.plan_document(values, f"-target={DATABASE_ADDRESS}")
+        for row in script("disposable").changes(document or {}):
+            before, after = row["change"]["before"] or {}, row["change"]["after"] or {}
+            changed = {name for name in after if before.get(name) != after[name]}
+            if row["address"] != DATABASE_ADDRESS or row["change"]["actions"] != ["update"] or \
+                    changed - {"deletion_protection", "skip_final_snapshot", "final_snapshot_identifier"}:
+                raise SystemExit(f"Unexpected change before the teardown: {row['address']} ({', '.join(sorted(changed))})")
+        if document:
+            self.apply_plan()
+
+    def leftovers(self):
+        """Resources of this environment that cost money and should not exist after a teardown."""
+        balancers = self.aws("elbv2", "describe-load-balancers")["LoadBalancers"]
+        rows = [row["LoadBalancerName"] for row in balancers if row["LoadBalancerName"].startswith(f"{self.names}-")]
+        rows += [name for name in ("data", "storage-broker-primary", "storage-broker-secondary") if self.instance(name)]
+        return rows + ([self.database] if self.database_exists() else [])
+
+    def persistent_present(self):
+        persistent = self.state["persistent"]
+        self.aws("ec2", "describe-vpcs", "--vpc-ids", persistent["vpc_id"])
+        self.aws("ec2", "describe-subnets", "--subnet-ids", *persistent["public_subnet_ids"], *persistent["private_subnet_ids"])
+        self.aws("ec2", "describe-volumes", "--volume-ids", persistent["data_volume_id"])
+        self.aws("ecr", "describe-repositories", "--repository-names", *(
+            f"{self.project}/{name}" for name in persistent["ecr_repository_urls"]))
+        self.aws("acm", "describe-certificate", "--certificate-arn", self.state["certificate_arn"])
+        for bucket in (self.photos, self.backups, self.state_bucket):
+            self.aws("s3api", "head-bucket", "--bucket", bucket, "--expected-bucket-owner", self.account, raw=True)
+        print("Persistent resources verified: network, data volume, registry, certificate and buckets")
+
+    def separated(self):
+        if not self.state.get("persistent"):
+            raise SystemExit("The persistent resources still share their Terraform state with the rest. Use the split command first")
+
+    def down(self, output):
+        """Verified backup, and then the destruction of everything that can be rebuilt. It can be repeated."""
+        target = script("deployment_target").load(self.environment)["account_id"]
+        if not self.disposable or self.account != target:
+            raise SystemExit(f"Only the {self.environment.upper()} account of targets.json can be destroyed ({target})")
+        self.separated()
+        if self.state.get("lifecycle") == "down":
+            print(f"The environment is already down. Its last verified backup is {self.state['recovery']['stamp']}")
+            return
+        if self.reusable_backup():
+            print(f"Continuing with the backup {self.state['recovery']['stamp']}")
+            # A new Academy session starts the hosts again.
+            if self.instance("data"):
+                self.quiesce()
+        else:
+            # A refused plan must not cost a backup or stop any service.
+            self.destroy_plan()
+            self.save(lifecycle="stopping")
+            with self.step("stop"):
+                self.quiesce()
+            with self.step("backup"):
+                folder = Path(output) / now().strftime("%Y%m%dT%H%M%SZ")
+                recovery = self.backup(folder, start=True, park=False)
+                if not recovery.pop("quiesced"):
+                    raise SystemExit("A service started during the backup, so nothing was destroyed. Repeat the command")
+                rehearse(Vault(folder))
+                # Recorded only when it is usable, so a damaged copy is never taken again by the next attempt.
+                self.state["recovery"] = {**recovery, "verified": False}
+                self.verify_recovery()
+                self.save(source="snapshot")
+        with self.step("destroy"):
+            self.verify_recovery()
+            addresses = self.destroy_plan()
+            print(f"{len(addresses)} resources of the {self.environment} account {self.account} will be destroyed; none is persistent", flush=True)
+            self.confirm("Destroy them?")
+            self.save(lifecycle="stopping", destroying=True)
+            self.release_database()
+            for attempt in range(1, 5):
+                # Some network interfaces take minutes to disappear. Every attempt is planned and checked again.
+                if not self.destroy_plan():
+                    break
+                if attempt == 4 or (self.apply_plan(check=False).returncode and attempt == 3):
+                    raise SystemExit("Some resources could not be destroyed. Repeat the command: it continues from here")
+        if rows := self.leftovers():
+            raise SystemExit("Terraform finished, but these resources still exist and cost money: " + ", ".join(rows))
+        self.persistent_present()
+        self.save(lifecycle="down", stage=STAGES[0], destroying=False, database_started=False)
+        self.timing("down")
+        print("The environment is down. \"up\" rebuilds it from this backup.")
+
+    # --- Separation of the states ------------------------------------------------------------------------------------
+    def split(self, apply):
+        """Move the persistent resources to their own state. AWS resources do not change."""
+        if self.state.get("persistent"):
+            print("The states are already separated")
+            return
+        rules = script("disposable")
+        self.init("platform")
+        original = self.terraform("state", "pull").stdout
+        self.init("persistent")
+        stored = self.terraform("state", "pull", layer="persistent").stdout
+        stored = stored if rules.content(json.loads(stored or b"{}")) else None
+
+        def local(*args):
+            execute(["terraform", f"-chdir={folder}", *args], env={"TF_DATA_DIR": str(Path(folder) / "data")})
+
+        with tempfile.TemporaryDirectory() as folder:
+            platform, persistent, moved = rules.split_state(original, folder, local)
+        if moved and stored and rules.content(json.loads(stored)) != rules.content(json.loads(persistent)):
+            raise SystemExit("The persistent state already holds other resources. Review it by hand")
+        persistent = stored or persistent
+        if not persistent:
+            raise SystemExit("The state has no persistent resources to move")
+        print(f"{len(rules.content(json.loads(persistent)))} persistent resources, {len(rules.content(json.loads(platform)))} disposable")
+        self.rehearse_split(platform, persistent)
+        if not apply:
+            print("Nothing was changed. Repeat the command with --apply to separate the states")
+            return
+        self.confirm("Separate the states? No AWS resource changes.")
+        if moved:
+            self.aws("s3", "cp", "-", f"s3://{self.state_bucket}/{self.state_key('platform', '.before-split')}", "--sse", "AES256",
+                     "--only-show-errors", data=original, raw=True)
+        # First the copy and then the removal: after an interruption a resource is in both states, never in none.
+        for layer, content, needed in (("persistent", persistent, not stored), ("platform", platform, bool(moved))):
+            if needed:
+                self.push_state(layer, content)
+        self.apply_persistent()
+        self.save(certificate_arn=self.outputs("persistent")["certificate_arn"], lifecycle="starting")
+        print("The states are separated. The workflows stay blocked until \"up\" finishes")
+
+    def push_state(self, layer, content):
+        file = self.work / "push.tfstate"
+        try:
+            file.write_bytes(content)
+            self.terraform("state", "push", str(file), layer=layer)
+        finally:
+            file.unlink(missing_ok=True)
+        rules = script("disposable")
+        if rules.content(json.loads(self.terraform("state", "pull", layer=layer).stdout)) != rules.content(json.loads(content)):
+            raise SystemExit(f"The {layer} state was not stored correctly")
+
+    def rehearse_split(self, platform, persistent):
+        """Plan both stacks against copies of the new states. The plans are never applied."""
+        rules, copies = script("disposable"), ".rehearsal"
+
+        def clean():
+            for layer in ("platform", "persistent"):
+                self.aws("s3", "rm", f"s3://{self.state_bucket}/{self.state_key(layer, copies)}", "--only-show-errors", raw=True)
+
+        clean()
+        try:
+            for layer, content in (("persistent", persistent), ("platform", platform)):
+                self.init(layer, copies)
+                self.push_state(layer, content)
+            document = self.plan_document(
+                persistent_variables(self.settings, self.environment, self.account, self.state), layer="persistent")
+            changed = [f"{row['address']} ({'/'.join(row['change']['actions'])})" for row in rules.changes(document or {})
+                       if row["type"] != "terraform_data" or row["change"]["actions"] != ["create"]]
+            if changed:
+                raise SystemExit("The persistent stack does not match the real resources: " + ", ".join(changed))
+            # Without changes, an interrupted separation had already applied it.
+            planned = document["planned_values"]["outputs"]["persistent"]["value"] if document else self.outputs("persistent")["persistent"]
+            document = self.plan_document(variables(
+                self.settings, self.environment, self.account, {**self.state, "persistent": planned}, self.state["stage"]))
+            rows = rules.changes(document or {})
+            wrong = [row["address"] for row in rows if row["type"] in rules.PERSISTENT or
+                     (row["type"] in PROTECTED and "delete" in row["change"]["actions"])]
+            if wrong:
+                raise SystemExit("The separation would change resources that must stay: " + ", ".join(wrong))
+            print(f"Rehearsal: the persistent resources do not change. Pending changes of the disposable ones: {len(rows)}"
+                  + "".join(f"\n  - {'/'.join(row['change']['actions'])} {row['address']}" for row in rows))
+        finally:
+            clean()
+            for layer in ("platform", "persistent"):
+                self.init(layer)
 
     # --- Services ----------------------------------------------------------------------------------------------------
     def check_dns(self, outputs):
@@ -854,6 +1305,7 @@ class Account:
 
     def verify(self):
         host = f"https://{self.state['host']}"
+        self.check_images()
         for path, expected in {"/": 200, "/auth/realms/huellamap": 200, "/api/reports": 200, "/api/search/reports": 200,
                                "/api/analytics/reports/summary": 401}.items():
             wait_for(host + path, path, expected)
@@ -861,12 +1313,47 @@ class Account:
             raise SystemExit("The services answer, but a second plan still shows changes")
         print(f"{host} is ready. A second plan shows no changes.")
 
+    def check_images(self):
+        """The services must run exactly the approved digests."""
+        for cluster, services in ((f"{self.names}-identity-fargate", {"identity": f"{self.names}-identity", "web": f"{self.names}-web"}),
+                                  (f"{self.names}-reports", {"reports": "reports", "search": f"{self.names}-search",
+                                                             "analytics": f"{self.names}-analytics"})):
+            rows = self.aws("ecs", "describe-services", "--cluster", cluster, "--services", *services.values())["services"]
+            for container, service in services.items():
+                row = next(row for row in rows if row["serviceName"] == service)
+                task = self.aws("ecs", "describe-task-definition", "--task-definition", row["taskDefinition"])["taskDefinition"]
+                image = next(item["image"] for item in task["containerDefinitions"] if item["name"] == container)
+                wanted = self.state["images"]["web" if container == "web" else f"{container}-service"]
+                if image.rsplit("@", 1)[-1] != wanted:
+                    raise SystemExit(f"{service} uses {image} instead of the approved {wanted}")
+        print("The services use the approved image digests")
+
+    def wait_for_host(self, minutes=25):
+        """The certificates survive the data host, so this host says when it has finished."""
+        host, deadline = self.outputs()["data_host"]["instance_id"], time.monotonic() + minutes * 60
+        while not self.parameters([HOST_READY]) or self.value(HOST_READY).strip() != host:
+            if time.monotonic() > deadline:
+                raise SystemExit(f"The data host {host} did not finish. Read its log through Session Manager and repeat the command.")
+            time.sleep(15)
+
     def up(self, args):
-        self.preflight()
+        self.preflight("terraform", "docker")
         self.bucket(self.state_bucket, versions=True)
+        with self.exclusive("up"):
+            self.build(args)
+
+    def build(self, args):
         state = self.load()
+        if self.disposable and state.get("stage"):
+            self.separated()
+        if state.get("destroying"):
+            raise SystemExit("A teardown is not finished. Repeat the down command first")
         installed = state.get("stage") == "running"
+        rebuild = bool(state.get("recovery")) and not installed
         vault = None
+        if args.restore and state.get("lifecycle") == "down":
+            # Explicit alternative to the snapshot. The bootstrap still refuses to overwrite existing tables.
+            self.save(restore="pending", source="dumps")
         if state.get("restore") == "pending" and not args.restore:
             raise SystemExit("This installation was started with --restore. Repeat the command with the same backup.")
         if args.restore and state.get("restore") != "done":
@@ -888,42 +1375,67 @@ class Account:
         # Kept for the whole life of the installation: a new image would replace the hosts.
         ami = state.get("ami_id") or self.aws("ssm", "get-parameter", "--name", AMI)["Parameter"]["Value"]
         self.save(environment=self.environment, account=self.account, host=host, ami_id=ami, academy_lab_role=True,
-                  **({"restore": "pending"} if vault else {}))
+                  **({"restore": "pending"} if vault else {}), **({"lifecycle": "starting"} if self.disposable and not installed else {}))
 
         self.secrets(vault)
         self.save(groq=bool(self.parameters([GROQ_KEY])))
         self.bucket(self.photos)
-        self.init()
+        if self.disposable:
+            with self.step("persistent"):
+                self.apply_persistent()
+        self.init("platform")
         if state.get("transfer_storage") and not vault:
             # A previous restore or backup was interrupted.
             self.transfer_storage(False)
-        if not installed:
-            self.apply("foundation")
+        if self.disposable and installed:
+            self.wake()
         candidate = script("candidate-evidence").verify_archives(Path(args.release).resolve()) if args.release else None
+        if rebuild:
+            # Before anything is billed: the backup and the approved images must exist.
+            self.verify_recovery()
+            self.use_sealed(candidate)
+        if not installed:
+            with self.step("foundation"):
+                self.apply("foundation")
         if vault and candidate and (manifest := vault.release()):
             same_release(candidate, manifest)
         if not self.use_sealed(candidate) and args.release:
             images, release = self.publish(args.release)
             self.save(images=images, release=release)
+        if self.disposable:
+            # From here the workflows wait until the end, also when only a new release is installed.
+            self.save(lifecycle="starting")
         if not installed:
-            self.databases(vault)
-            if vault:
-                self.save(restore="done")
-            self.apply("data")
-            self.wait_for_parameters(DATA_PARAMETERS, "The data host")
-            outputs = self.outputs()
-            self.check_dns(outputs)
-            self.save(certificate_arn=outputs["certificate_arn"])
-            self.apply("identity")
+            with self.step("databases"):
+                self.databases(vault)
+                self.save(**({"restore": "done"} if vault else {}),
+                          **({"recovery": {**state["recovery"], "verified": True}} if rebuild else {}))
+            with self.step("data host"):
+                self.apply("data")
+                self.wait_for_parameters(DATA_PARAMETERS, "The data host")
+                self.wait_for_host()
+            with self.step("DNS"):
+                outputs = self.outputs()
+                self.check_dns(outputs)
+                self.save(certificate_arn=outputs["certificate_arn"])
+            with self.step("identity"):
+                self.apply("identity")
+                self.realm()
+            with self.step("services"):
+                self.apply("services")
+                # The parameters of the previous hosts survive a teardown, so only the ones of these hosts count.
+                host = self.instance("storage-broker-primary")
+                self.wait_for_parameters(BROKER_PARAMETERS, "The storage broker", since=moment(host["LaunchTime"]))
+        with self.step("start"):
+            self.migrate_reports()
+            self.apply("running")
+            # A load balancer that was created again has another address.
+            self.check_dns(self.outputs())
             self.realm()
-            self.apply("services")
-            self.wait_for_parameters(BROKER_PARAMETERS, "The storage broker")
-        self.migrate_reports()
-        self.apply("running")
-        # A load balancer that was created again has another address.
-        self.check_dns(self.outputs())
-        self.realm()
-        self.verify()
+            self.verify()
+        if self.disposable:
+            self.save(lifecycle="up")
+        self.timing("up")
         name = self.environment.upper()
         print(f"For the GitHub workflows:\n  gh variable set {name}_AWS_ACCOUNT_ID --body {self.account}\n"
               f"  gh variable set {name}_PUBLIC_HOST --body {host}")
@@ -931,7 +1443,7 @@ class Account:
             print("Events are off, so Search and Analytics receive nothing yet (docs/account-replacement.md).")
 
     def events(self, changes):
-        if self.state.get("stage") != "running":
+        if self.state.get("stage") != "running" or self.state.get("lifecycle", "up") != "up":
             raise SystemExit("Finish the installation before activating events")
         wanted = dict(self.state.get("events", {}))
         for change in changes:
@@ -1031,6 +1543,9 @@ def build_release(output):
     print(f"Release {head} ready in {output}. It was built on this computer, so it has no QA evidence.")
 
 
+DISPOSABLE_COMMANDS = ("split", "down", "ready", "inputs", "unlock")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1038,9 +1553,9 @@ def main(argv=None):
     command = commands.add_parser("verify")
     command.add_argument("--input", required=True)
     command.add_argument("--rehearse", action="store_true", help="Also restore it in a local container. Needs Docker.")
-    for name in ("up", "status", "events", "backup"):
+    for name in ("up", "status", "events", "backup", *DISPOSABLE_COMMANDS):
         command = commands.add_parser(name)
-        command.add_argument("--environment", choices=("qa", "prod"), required=True)
+        command.add_argument("--environment", choices=("qa",) if name in DISPOSABLE_COMMANDS else ("qa", "prod"), required=True)
         command.add_argument("--account", required=True, help="Account that must own the active credentials.")
         command.add_argument("--yes", action="store_true", help="Apply the plans without asking.")
         if name == "up":
@@ -1050,6 +1565,10 @@ def main(argv=None):
             command.add_argument("--academy-lab-role", action="store_true", help="Accept the shared roles of AWS Academy.")
         elif name == "events":
             command.add_argument("--set", action="append", required=True, metavar="NAME=on|off")
+        elif name == "split":
+            command.add_argument("--apply", action="store_true", help="Without it, only a rehearsal on copies of the states.")
+        elif name == "down":
+            command.add_argument("--output", required=True, help="Folder outside the repository. Each backup gets its own subfolder.")
         elif name == "backup":
             command.add_argument("--output", required=True)
             command.add_argument("--start-database", action="store_true", help="Start a stopped RDS and stop it at the end.")
@@ -1075,17 +1594,37 @@ def main(argv=None):
             print(step)
             return 3
         return 0
-    account.preflight()
+    account.preflight(*(() if args.command in ("status", "ready", "inputs", "unlock") else ("terraform", "docker")))
+    if args.command == "unlock":
+        holder = account.lock_holder()
+        if holder:
+            account.confirm(f"Remove the lock of \"{holder['operation']}\", started {holder['started']}?")
+            account.aws("s3api", "delete-object", "--bucket", account.state_bucket, "--key", account.lock, raw=True)
+        print("Lock removed" if holder else "There is no lock")
+        return 0
     if not account.load():
         raise SystemExit("This account has no installation")
     if args.command == "status":
         print(json.dumps(account.state, indent=2, sort_keys=True))
-        return 0
-    account.init()
-    if args.command == "events":
-        account.events(args.set)
+    elif args.command == "ready":
+        account.ready()
+    elif args.command == "inputs":
+        account.separated()
+        print(json.dumps(workflow_inputs(account.variables("running")), indent=2, sort_keys=True))
     else:
-        account.backup(args.output, args.start_database, args.keep)
+        with account.exclusive(args.command):
+            # Another computer could have changed it while this one waited.
+            account.load()
+            if args.command == "split":
+                account.split(args.apply)
+                return 0
+            account.init()
+            if args.command == "events":
+                account.events(args.set)
+            elif args.command == "down":
+                account.down(args.output)
+            else:
+                account.backup(args.output, args.start_database, args.keep)
     return 0
 
 

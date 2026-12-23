@@ -4,8 +4,11 @@ The second class checks the generated Terraform input with a mocked provider. It
 stack and only runs with CLEAN_ACCOUNT_TERRAFORM=1.
 """
 import contextlib
+import copy
+import datetime
 import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -22,6 +25,17 @@ import urllib.parse
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import clean_account  # noqa: E402
+import disposable  # noqa: E402
+
+PERSISTENT = {"vpc_id": "vpc-1", "public_subnet_ids": ["subnet-1", "subnet-2"], "private_subnet_ids": ["subnet-3", "subnet-4"],
+              "ecr_repository_urls": {"web": "registry/huellamap/web"}, "data_volume_id": "vol-1"}
+DATABASE = "module.postgres_rds[0].aws_db_instance.this"
+
+
+def change(address, *actions, before=None, after=None):
+    kind = re.sub(r"\[[^]]*\]", "", address).split(".")[-2]
+    return {"address": address, "type": kind, "mode": "managed", "change": {"actions": list(actions), "before": before, "after": after}}
+
 
 FIRST, SECOND = "123456789012", "210987654321"
 SETTINGS = json.loads(clean_account.SETTINGS.read_text(encoding="utf-8"))
@@ -56,6 +70,7 @@ class World:
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
         self.damage, self.dns_records, self.dns_calls = None, {}, []
+        self.deployments, self.destroyed, self.extra_deletions, self.failed_destroys = [], 0, [], 0
         self.reset()
 
     def reset(self):
@@ -65,7 +80,7 @@ class World:
     def here(self):
         return self.accounts.setdefault(self.active, {
             "buckets": {}, "parameters": {}, "images": {}, "state": {}, "tasks": [], "login": False, "reports": None,
-            "database": "available", "snapshots": [], "power": [], "running": []})
+            "database": "available", "snapshots": [], "power": [], "running": [], "hosts": {}, "hosts_made": 0})
 
     def run(self, command, input=None, **options):
         self.calls += 1
@@ -108,53 +123,134 @@ class World:
             here["images"][repository, tag] = CONTENT[self.tagged[arguments[-1]]]
         return b"", 0
 
+    def git(self, _arguments, _data, _options):
+        return b"git@github.com:owner/repository.git\n", 0
+
+    def gh(self, arguments, _data, _options):
+        assert "repos/owner/repository/actions/runs?status=" in arguments[2]
+        return "".join("\t".join(row) + "\n" for row in self.deployments if "waiting" in arguments[2]).encode(), 0
+
+    def host(self, name, state="running"):
+        here = self.here
+        here["hosts_made"] += 1
+        here["hosts"][name] = {"InstanceId": f"i-{here['hosts_made']}", "State": {"Name": state}, "LaunchTime": "2026-01-01T00:00:00+00:00"}
+        return here["hosts"][name]["InstanceId"]
+
     def terraform(self, arguments, _data, options):
         folder = options["env"]["TF_DATA_DIR"]
         operation, rest = arguments[1], arguments[2:]
         option = {part.split("=", 1)[0]: part.split("=", 1)[1] for part in rest if "=" in part}
+        here = self.here
         if operation == "init":
             backend = dict(re.findall(r'^(\w+) = (.+)$', Path(option["-backend-config"]).read_text(), re.M))
             assert json.loads(backend["allowed_account_ids"]) == [self.active] and self.active in backend["bucket"]
-            assert json.loads(backend["bucket"]) in self.here["buckets"]
+            assert json.loads(backend["bucket"]) in here["buckets"]
             self.local_backend[folder] = json.loads(backend["key"])
             return b"", 0
+        if operation == "state" and rest[0] == "mv":
+            source, target = (Path(option[name]) for name in ("-state", "-state-out"))
+            old = json.loads(source.read_bytes())
+            new = json.loads(target.read_bytes()) if target.is_file() else {"resources": []}
+            inside = [row for row in old["resources"] if ".".join(filter(None, (row.get("module"), row["type"], row["name"]))) == rest[-2]
+                      or row.get("module") == rest[-2]]
+            old["resources"] = [row for row in old["resources"] if row not in inside]
+            for row in inside:
+                if row["type"] == "aws_ebs_volume":
+                    row.pop("module")
+                    row["name"] = "data"
+            new["resources"] += inside
+            source.write_text(json.dumps(old), encoding="utf-8")
+            target.write_text(json.dumps(new), encoding="utf-8")
+            return b"", 0
         key = self.local_backend[folder]
-        current = self.here["state"].get(key, {})
+        current = here["state"].get(key, {})
+        if operation == "state":
+            if rest[0] == "pull":
+                return json.dumps(current).encode() if current else b"", 0
+            assert rest[0] == "push"
+            here["state"][key] = json.loads(Path(rest[-1]).read_bytes())
+            return b"", 0
+        persistent = key.startswith("clean-persistent/")
         if operation == "plan":
             wanted = json.loads(Path(option["-var-file"]).read_text(encoding="utf-8"))
             assert wanted["expected_account_id"] == self.active
-            for level in LEVELS[:3]:
-                assert level in wanted or level not in current, f"{level} would be deleted"
-            assert wanted["database_restore_storage"] is False
-            Path(option["-out"]).write_text(json.dumps(wanted), encoding="utf-8")
-            return b"", 2 if wanted != current else 0
+            kind = "destroy" if "-destroy" in rest else "target" if "-target" in option else "apply"
+            if persistent:
+                assert kind == "apply", "the persistent resources are never destroyed"
+            elif kind == "apply" and "resources" not in current:
+                for level in LEVELS[:3]:
+                    assert level in wanted or level not in current, f"{level} would be deleted"
+                assert wanted["database_restore_storage"] is False
+                assert wanted["persistent"] == (PERSISTENT if wanted["environment"] == "qa" else None)
+            if kind == "target":
+                # As ignore_changes: the snapshot of an existing instance never changes.
+                database = {name: value for name, value in wanted["postgres_rds"].items() if name != "snapshot_identifier"}
+                database |= {name: value for name, value in current["postgres_rds"].items() if name == "snapshot_identifier"}
+                wanted = {**current, "postgres_rds": database}
+            Path(option["-out"]).write_text(json.dumps({"kind": kind, "values": wanted, "key": key}), encoding="utf-8")
+            return b"", 2 if (current if kind == "destroy" else wanted != current) else 0
         if operation == "show":
-            return json.dumps({"resource_changes": self.changes}).encode(), 0
+            saved = json.loads(Path(rest[-1]).read_text(encoding="utf-8"))
+            rows = self.changes
+            if saved["kind"] == "destroy":
+                rows = [change("aws_ecs_service.one", "delete"), change(DATABASE, "delete"), *self.extra_deletions]
+            elif saved["kind"] == "target":
+                rows = [change(DATABASE, "update", before=current["postgres_rds"], after=saved["values"]["postgres_rds"])]
+            elif persistent:
+                rows = self.persistent_changes
+            return json.dumps({"resource_changes": rows, "planned_values": {"outputs": {"persistent": {"value": PERSISTENT}}}}).encode(), 0
         if operation == "apply":
-            wanted = json.loads(Path(rest[-1]).read_text(encoding="utf-8"))
-            self.here["state"][key] = wanted
+            saved = json.loads(Path(rest[-1]).read_text(encoding="utf-8"))
+            wanted = saved["values"]
+            assert saved["key"] == key and ".rehearsal" not in key
+            if saved["kind"] == "destroy":
+                assert here["database"] is None or current["postgres_rds"]["deletion_protection"] is False
+                assert not here["running"] and here["snapshots"], "destroyed without a backup"
+                if self.failed_destroys:
+                    self.failed_destroys -= 1
+                    here["database"] = None
+                    return b"", 1
+                self.destroyed += 1
+                here.update(database=None, hosts={}, reports=None)
+                here["state"][key] = {}
+                return b"", 0
+            here["state"][key] = {**current, "applied": wanted} if persistent and "resources" in current else wanted
+            if persistent:
+                return b"", 0
             self.applied.append(wanted)
+            if here["database"] is None:
+                here["database"], here["restored_from"] = "available", wanted["postgres_rds"].get("snapshot_identifier")
             prefix = f"/huellamap/{wanted['environment']}/"
+            if "data_host" in wanted and "data" not in here["hosts"]:
+                here["parameters"][prefix + clean_account.HOST_READY] = self.host("data")
+            if "storage_broker" in wanted:
+                for role in ("primary", "secondary"):
+                    if f"storage-broker-{role}" not in here["hosts"]:
+                        self.host(f"storage-broker-{role}")
             published = (clean_account.DATA_PARAMETERS if "data_host" in wanted else ()) + (
                 clean_account.BROKER_PARAMETERS if "storage_broker" in wanted else ())
             for name in published:
-                self.here["parameters"].setdefault(prefix + name, "published by the host")
+                here["parameters"].setdefault(prefix + name, "published by the host")
             if "reports_ecs_intermediary" in wanted:
-                self.here["reports"] = wanted["reports_ecs_intermediary"]["desired_count"]
-                self.here["reports_image"] = wanted["release_images"]["reports-service"]
+                here["reports"] = wanted["reports_ecs_intermediary"]["desired_count"]
+                here["reports_image"] = wanted["release_images"]["reports-service"]
             return b"", 0
         assert operation == "output"
         task = {"account": self.active, "region": "us-east-1", "cluster": "jobs", "subnets": ["subnet-1"], "security_group": "sg-1"}
         arn = f"arn:aws:ecs:us-east-1:{self.active}:task-definition/"
-        return json.dumps({name: {"value": value} for name, value in {
+        certificate = {
+            "certificate_arn": f"arn:aws:acm:us-east-1:{self.active}:certificate/one",
+            "certificate_dns_records": [{"type": "CNAME", "name": "_check.example.org", "value": "_x.acm-validations.aws"}]}
+        values = {"persistent": PERSISTENT, **certificate} if persistent else {
             "database_bootstrap": {**task, "task_definition": arn + "database:1", "backup_task": arn + "database-backup:1",
                                    "transfer_bucket": None},
             "realm_task": {**task, "task_definition": arn + "realm:1"},
-            "certificate_arn": f"arn:aws:acm:us-east-1:{self.active}:certificate/one",
-            "certificate_dns_records": [{"type": "CNAME", "name": "_check.example.org", "value": "_x.acm-validations.aws"}],
+            "data_host": {"instance_id": here["hosts"].get("data", {}).get("InstanceId")},
             "gateway_public_alb_dns_name": "balancer.example",
-        }.items()}).encode(), 0
+            **(certificate if current.get("persistent") is None else {"certificate_arn": None, "certificate_dns_records": []})}
+        return json.dumps({name: {"value": value} for name, value in values.items()}).encode(), 0
 
+    persistent_changes = [change("terraform_data.protected", "create")]
     changes = [{"address": "aws_ecs_service.one", "type": "aws_ecs_service", "change": {"actions": ["update"]}}]
 
     def aws(self, arguments, data, _options):
@@ -184,7 +280,35 @@ class World:
         elif operation == "list-object-versions":
             answer = {"Versions": list(buckets[bucket])}
         elif operation == "describe-db-instances":
-            answer = {"DBInstances": [{"DBInstanceStatus": here["database"]}]}
+            answer = {"DBInstances": [{"DBInstanceIdentifier": "huellamap-qa-postgres", "DBInstanceStatus": here["database"]}]
+                      if here["database"] else []}
+        elif operation == "put-object":
+            if option["--key"] in buckets[bucket]:
+                return b"", 254
+            buckets[bucket][option["--key"]] = (Path(option["--body"]).read_bytes(), None)
+        elif operation == "delete-object":
+            buckets[bucket].pop(option["--key"], None)
+        elif operation == "describe-load-balancers":
+            answer = {"LoadBalancers": [{"LoadBalancerName": name} for name in self.balancers]}
+        elif operation == "describe-instances":
+            name = json.loads(option["--filters"])[0]["Values"][0].split("-", 2)[2]
+            answer = {"Reservations": [{"Instances": [here["hosts"][name]]}] if name in here["hosts"] else []}
+        elif operation in ("stop-instances", "start-instances"):
+            host = next(host for host in here["hosts"].values() if host["InstanceId"] == option["--instance-ids"])
+            host["State"]["Name"] = "stopped" if operation.startswith("stop") else "running"
+        elif operation == "list-services":
+            answer = {"serviceArns": ["one"] if here["reports"] is not None else []}
+        elif operation == "update-service":
+            assert option["--desired-count"] == "0"
+            here["running"], here["reports"] = [], 0
+        elif operation == "describe-services":
+            names = rest[rest.index("--services") + 1:]
+            answer = {"services": [{"serviceName": name, "taskDefinition": name} for name in names]}
+        elif operation == "describe-task-definition":
+            name = {"reports": "reports"}.get(option["--task-definition"], option["--task-definition"].rsplit("-", 1)[-1])
+            images = here["state"][f"clean-platform/{self.environment}.tfstate"]["release_images"]
+            image = self.wrong_image or images["web" if name == "web" else f"{name}-service"]
+            answer = {"taskDefinition": {"containerDefinitions": [{"name": "sidecar", "image": "x"}, {"name": name, "image": f"registry/{name}@{image}"}]}}
         elif operation in ("start-db-instance", "stop-db-instance"):
             here["power"].append(operation)
             here["database"] = "available" if operation.startswith("start") else "stopped"
@@ -197,7 +321,7 @@ class World:
             here["snapshots"].append("snap-1")
             answer = {"SnapshotId": "snap-1"}
         elif operation == "describe-db-snapshots":
-            answer = {"DBSnapshots": [{"Status": "available", "Encrypted": True}]}
+            answer = {"DBSnapshots": [{"Status": self.snapshot_status, "Encrypted": True}]}
         elif operation == "describe-snapshots":
             answer = {"Snapshots": [{"State": "completed", "Encrypted": True}]}
         elif operation == "get-parameters-by-path":
@@ -224,13 +348,17 @@ class World:
             buckets[name][key] = (data if source == "-" else Path(source).read_bytes(), option.get("--content-type"))
             return b"", 0
         elif arguments[0] == "s3" and operation == "rm":
-            buckets[rest[0][5:].split("/")[0]].clear()
+            name, _, key = rest[0][5:].partition("/")
+            if key:
+                here["state"].pop(key, None)
+            else:
+                buckets[name].clear()
             return b"", 0
         elif operation == "presign":
             return f"https://s3.example/{rest[0][5:]}?X-Amz-Signature=x".encode(), 0
         elif operation == "describe-parameters":
             wanted = json.loads(option["--parameter-filters"])[0]["Values"]
-            answer = {"Parameters": [{"Name": name, "Type": "SecureString"} for name in wanted if name in here["parameters"]]}
+            answer = {"Parameters": [{"Name": name, "Type": "SecureString", "LastModifiedDate": "2026-01-01T00:01:00+00:00"} for name in wanted if name in here["parameters"]]}
         elif operation == "put-parameter":
             payload = json.loads(Path(option["--cli-input-json"].removeprefix("file://")).read_text(encoding="utf-8"))
             assert payload["Name"] not in here["parameters"]
@@ -307,6 +435,8 @@ class World:
         response.status = 200
         return response
 
+    environment, wrong_image, snapshot_status, balancers = "qa", None, "available", ("another-project",)
+
     def resolve(self, name):
         return {"192.0.2.1"} if self.dns or name == "balancer.example" else set()
 
@@ -337,6 +467,8 @@ class CleanAccountTest(unittest.TestCase):
             elif name == "run-reports-ecs-task":
                 module.migrate = self.world.migrate
                 module.describe_service = lambda _cluster, _service: {"desiredCount": self.world.here["reports"]}
+            elif name == "deployment_target":
+                module.load = lambda _environment: {"account_id": FIRST}
             return module
 
         def which(name):
@@ -348,7 +480,10 @@ class CleanAccountTest(unittest.TestCase):
             original(this, *args, **kwargs)
             this.work = self.root / "work" / this.work.name
 
+        # Every reading of the clock is one minute later, so two backups never have the same name.
+        clock = (datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc) + datetime.timedelta(minutes=n) for n in itertools.count())
         for target, name, value in (
+                (clean_account, "now", lambda: next(clock)),
                 (subprocess, "run", self.world.run), (clean_account.shutil, "which", which), (clean_account.time, "sleep", lambda _s: None),
                 (clean_account.urllib.request, "urlopen", self.world.urlopen), (clean_account, "resolve", self.world.resolve),
                 (clean_account, "script", script), (clean_account.Account, "__init__", account)):
@@ -360,10 +495,10 @@ class CleanAccountTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def run_main(self, command, account, *args, environment="qa"):
-        output = io.StringIO()
+        output, self.world.environment = io.StringIO(), environment
         with contextlib.redirect_stdout(output):
             code = clean_account.main([command, "--environment", environment, "--account", account,
-                                       *(() if command == "status" else ("--yes",)), *map(str, args)])
+                                       "--yes", *map(str, args)])
         self.output = output.getvalue()
         return code
 
@@ -406,11 +541,18 @@ class CleanAccountTest(unittest.TestCase):
                     with self.assertRaises(Interrupted):
                         self.up(FIRST, *restore)
                     self.world.stop_at = None
+                    self.unlock()
                     self.assertEqual(self.up(FIRST, *restore), 0)
                     self.assertEqual(self.final(FIRST), expected)
                     self.assertNotIn(f"huellamap-restore-qa-{FIRST}", self.world.accounts[FIRST]["buckets"])
                     if restore:
                         self.assertEqual(self.world.accounts[FIRST]["parameters"]["/huellamap/qa/automation/N8N_ENCRYPTION_KEY"], self.key)
+
+    def unlock(self):
+        """Only needed when the computer stopped exactly while it released the lock."""
+        buckets = self.world.here["buckets"]
+        if "bootstrap/qa.lock" in buckets.get(f"huellamap-tfstate-{FIRST}-us-east-1", {}):
+            self.run_main("unlock", FIRST)
 
     def backup(self):
         """Backup of an installation in the second account."""
@@ -507,9 +649,9 @@ class CleanAccountTest(unittest.TestCase):
         self.assertIn("WARNING: 2 service tasks", self.output)
         manifest = json.loads((folder / "backup.json").read_text(encoding="utf-8"))
         self.assertEqual((manifest["release"], manifest["quiesced"]), ("qa-sealed", False))
-        copy = {key.split("/", 1)[1]: data for key, (data, _) in here["buckets"][f"huellamap-backups-qa-{FIRST}"].items()}
-        self.assertEqual(copy, {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()})
-        self.assertEqual({name for name in copy if name.startswith("tfstate/")}, {"tfstate/bootstrap__qa.json.gpg"})
+        stored = {key.split("/", 1)[1]: data for key, (data, _) in here["buckets"][f"huellamap-backups-qa-{FIRST}"].items()}
+        self.assertEqual(stored, {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()})
+        self.assertEqual({name for name in stored if name.startswith("tfstate/")}, {"tfstate/bootstrap__qa.json.gpg"})
         vault = clean_account.Vault(folder)
         self.assertEqual(vault.release()["release_id"], "qa-sealed")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -623,6 +765,315 @@ class CleanAccountTest(unittest.TestCase):
         self.assertEqual(set(self.final(FIRST)), set(self.final(SECOND, "prod")))
 
 
+class DisposableTest(CleanAccountTest):
+    """Teardown and reconstruction of QA."""
+
+    def setUp(self):
+        super().setUp()
+        self.world.dns = True
+        patcher = patch.object(clean_account, "rehearse", lambda vault: self.rehearsed.append(vault.folder))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.rehearsed = []
+
+    def install(self):
+        self.up(FIRST)
+        self.digests = self.seal(FIRST)
+        self.run_main("up", FIRST)
+        self.run_main("events", FIRST, "--set", "outbox=on")
+        self.here = self.world.accounts[FIRST]
+
+    def progress(self):
+        return json.loads(self.here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"]["bootstrap/qa.json"][0])
+
+    def down(self):
+        return self.run_main("down", FIRST, "--output", self.root / "backups")
+
+    def test_a_complete_cycle_keeps_the_data_and_the_release(self):
+        self.install()
+        before, here = self.final(FIRST), self.here
+        persistent = here["state"]["clean-persistent/qa.tfstate"]
+        self.run_main("ready", FIRST)
+        self.assertEqual(self.down(), 0)
+        self.assertEqual((here["database"], here["hosts"], self.final(FIRST)), (None, {}, {}))
+        self.assertEqual(len(self.rehearsed), 1, "the backup is restored locally before destroying anything")
+        self.assertIn("Persistent resources verified", self.output)
+        with self.assertRaisesRegex(SystemExit, "not running"):
+            self.run_main("ready", FIRST)
+        with self.assertRaisesRegex(SystemExit, "environment is down"):
+            self.run_main("backup", FIRST, "--output", self.root / "other")
+        self.assertEqual(self.down(), 0)
+        self.assertEqual(self.world.destroyed, 1, "a second teardown does nothing")
+
+        tasks, pushed = len(here["tasks"]), dict(here["images"])
+        self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertEqual(here["restored_from"], self.progress()["recovery"]["database"])
+        self.assertEqual(here["tasks"][tasks][0], "database-backup", "the rows are compared before anything can write")
+        self.assertIn("Restored data verified: 5 tables", self.output)
+        after = self.final(FIRST)
+        self.assertEqual(after["release_images"], self.digests)
+        self.assertEqual(here["images"], pushed, "no image is built or pushed")
+        self.assertEqual(after["events"], before["events"])
+        self.assertEqual(clean_account.workflow_inputs(after), clean_account.workflow_inputs(before), "the input of the workflows is stable")
+        self.assertEqual({**persistent, "data_volume": 0}, {**here["state"]["clean-persistent/qa.tfstate"], "data_volume": 0})
+        self.run_main("ready", FIRST)
+        self.assertEqual([row["operation"] for row in self.progress()["timings"]][-2:], ["down", "up"])
+        self.assertIn("foundation", self.progress()["timings"][-1]["steps"])
+        # The next teardown needs its own backup.
+        self.down()
+        self.assertEqual((len(self.rehearsed), self.world.destroyed), (2, 2))
+
+    def test_every_interruption_of_a_cycle_can_be_resumed(self):
+        self.install()
+        start = copy.deepcopy(self.world.accounts)
+        self.world.calls = 0
+        self.down()
+        middle = self.world.calls
+        self.run_main("up", FIRST)
+        expected, total = clean_account.workflow_inputs(self.final(FIRST)), self.world.calls
+        for step in range(1, total + 1):
+            self.world.accounts = copy.deepcopy(start)
+            self.here, self.world.destroyed = self.world.accounts[FIRST], 0
+            self.world.calls, self.world.stop_at = 0, step
+            with self.subTest(step=step, operation="down" if step <= middle else "up"):
+                with self.assertRaises(Interrupted):
+                    self.down()
+                    self.run_main("up", FIRST)
+                self.world.stop_at = None
+                self.unlock()
+                if self.world.destroyed == 0 or self.progress()["lifecycle"] == "stopping":
+                    self.down()
+                self.assertEqual(self.world.destroyed, 1)
+                self.run_main("up", FIRST)
+                self.assertEqual(clean_account.workflow_inputs(self.final(FIRST)), expected)
+                self.assertTrue(self.progress()["recovery"]["verified"])
+                self.assertEqual(self.here["database"], "available")
+                self.run_main("ready", FIRST)
+
+    def refused(self, message, exists=True):
+        with self.assertRaisesRegex(SystemExit, message):
+            self.down()
+        self.assertEqual(self.world.destroyed, 0)
+        if exists:
+            self.assertIsNotNone(self.here["database"])
+            self.assertTrue(self.final(FIRST)["postgres_rds"].get("deletion_protection", True))
+        self.assertNotIn("bootstrap/qa.lock", self.here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"])
+
+    def test_nothing_is_destroyed_without_a_verified_backup(self):
+        self.install()
+        self.world.damage = {"reports.dump": b"PGDMP changed"}
+        self.refused("does not match its hashes")
+        self.world.damage, self.world.snapshot_status = None, "failed"
+        self.refused("snapshots are not ready")
+        self.world.snapshot_status = "available"
+
+        def differs(_vault):
+            raise SystemExit("The restored data does not match the backup: reports")
+        with patch.object(clean_account, "rehearse", differs):
+            self.refused("does not match the backup")
+        upload = clean_account.Account.upload_backup
+
+        def lost(account, folder, stamp):
+            upload(account, folder, stamp)
+            self.here["buckets"][account.backups].pop(f"{stamp}/db/reports.dump.gpg")
+        with patch.object(clean_account.Account, "upload_backup", lost):
+            self.refused("in S3 is not complete")
+        # A writer that starts during the backup.
+        with patch.object(clean_account.Account, "quiesce", lambda account: self.here["running"].append("task")):
+            self.refused("service started during the backup")
+        # The interrupted teardown can also be abandoned.
+        self.here["running"], self.here["database"] = [], "stopped"
+        self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertEqual((self.here["database"], self.here["hosts"]["data"]["State"]["Name"]), ("available", "running"))
+
+    def test_a_plan_with_anything_else_is_refused_before_the_backup(self):
+        self.install()
+        for row, reason in (
+                (change("module.networking.aws_vpc.this", "delete"), "it is persistent"),
+                (change("aws_ebs_volume.data", "delete"), "it is persistent"),
+                (change("aws_sqs_queue.new", "delete"), "not classified"),
+                (change("aws_instance.one", "delete", "create"), "not a deletion"),
+                (change("aws_security_group.one", "delete", before={"id": "vpc-1"}), "persistent state owns it"),
+                (change("aws_lb.one", "delete", before={"arn": f"arn:aws:elasticloadbalancing:us-east-1:{SECOND}:loadbalancer/one"}), "another account"),
+                (change("aws_lb.one", "delete", before={"tags_all": {"Environment": "prod"}}), "another environment")):
+            with self.subTest(reason=reason):
+                self.world.extra_deletions = [row]
+                self.refused(reason)
+        self.assertEqual((self.rehearsed, self.here["snapshots"], self.here["hosts"]["data"]["State"]["Name"]), ([], [], "running"))
+
+    def test_only_the_reviewed_qa_account_can_be_destroyed(self):
+        self.world.active = SECOND
+        self.up(SECOND)
+        with self.assertRaisesRegex(SystemExit, "Only the QA account"):
+            self.run_main("down", SECOND, "--output", self.root / "backups")
+        for command in ("down", "split", "ready"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.run_main(command, SECOND, environment="prod")
+        self.world.active = FIRST
+        with self.assertRaisesRegex(SystemExit, f"belong to account {FIRST}"):
+            self.run_main("down", SECOND, "--output", self.root / "backups")
+        self.assertEqual(self.world.destroyed, 0)
+
+    def test_deployments_and_operations_exclude_each_other(self):
+        self.install()
+        self.world.deployments = [(".github/workflows/deploy-qa.yml@refs/heads/qa", "workflow_dispatch", "https://github.com/run/1")]
+        self.refused("https://github.com/run/1")
+        self.world.deployments = [(".github/workflows/terraform.yml", "pull_request", "a"), (".github/workflows/ci.yml", "push", "b")]
+        locks = self.here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"]
+        locks["bootstrap/qa.lock"] = (json.dumps({"operation": "up", "started": "2026-01-01"}).encode(), None)
+        for command in (("down", "--output", self.root / "x"), ("up",), ("backup", "--output", self.root / "x"), ("ready",)):
+            with self.assertRaisesRegex(SystemExit, "is running since 2026-01-01"):
+                self.run_main(command[0], FIRST, *command[1:])
+        self.assertIn("bootstrap/qa.lock", locks, "a lock of another computer is never removed")
+        self.run_main("unlock", FIRST)
+        self.assertEqual(self.down(), 0)
+
+    def test_a_failed_destruction_continues(self):
+        self.install()
+        self.world.failed_destroys = 3
+        self.refused("could not be destroyed", exists=False)
+        self.world.balancers = ("huellamap-qa-alb",)
+        with self.assertRaisesRegex(SystemExit, "teardown is not finished"):
+            self.run_main("up", FIRST)
+        with self.assertRaisesRegex(SystemExit, "still exist and cost money: huellamap-qa-alb"):
+            self.down()
+        self.world.balancers = ()
+        self.assertEqual(self.down(), 0)
+        self.assertEqual((len(self.rehearsed), self.world.destroyed), (1, 1), "the same backup is used")
+
+    def test_a_reconstruction_needs_its_backup_and_its_release(self):
+        self.install()
+        self.down()
+        applied = len(self.world.applied)
+        self.world.snapshot_status = "deleted"
+        with self.assertRaisesRegex(SystemExit, "snapshots of the last backup"):
+            self.run_main("up", FIRST)
+        self.world.snapshot_status = "available"
+        images = dict(self.here["images"])
+        self.here["images"].pop(("huellamap/web", "sealed"))
+        with self.assertRaisesRegex(SystemExit, "web: the registry does not hold"):
+            self.run_main("up", FIRST)
+        self.here["images"] = images
+        self.assertEqual(len(self.world.applied), applied, "nothing is billed before these checks")
+        self.world.wrong_image = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(SystemExit, "instead of the approved"):
+            self.run_main("up", FIRST)
+        with self.assertRaisesRegex(SystemExit, "not running"):
+            self.run_main("ready", FIRST)
+        self.world.wrong_image = None
+        self.assertEqual(self.run_main("up", FIRST), 0)
+
+    def test_restored_rows_that_differ_stop_the_reconstruction(self):
+        self.install()
+        self.down()
+        read = clean_account.Account.read_databases
+
+        def changed(account, names, dump=True):
+            dumps, inventory = read(account, names, dump)
+            inventory["reports"]["public.reports_table"][0] += 1
+            return dumps, inventory
+        with patch.object(clean_account.Account, "read_databases", changed), self.assertRaisesRegex(SystemExit, "reports: public.reports_table"):
+            self.run_main("up", FIRST)
+        self.assertNotIn("identity_ecs", self.final(FIRST))
+        # Nothing wrote to the restored database, so the teardown reuses the original backup.
+        self.assertEqual(self.down(), 0)
+        self.assertEqual(len(self.rehearsed), 1)
+        # The dumps are the alternative to the snapshot.
+        folder = self.rehearsed[0]
+        self.assertEqual(self.run_main("up", FIRST, "--restore", folder), 0)
+        self.assertIsNone(self.here["restored_from"])
+        self.assertEqual([item["name"] for item in next(dumps for name, dumps in self.here["tasks"] if name == "database" and dumps)], list(clean_account.DATABASES))
+
+    def shared_state(self):
+        """State of QA before the separation."""
+        def row(kind, name, identifier, module=None, index=None):
+            item = {"attributes": {"id": identifier}, **({"index_key": index} if index is not None else {})}
+            return {"mode": "managed", "type": kind, "name": name, "instances": [item], **({"module": module} if module else {})}
+        return {"version": 4, "lineage": "one", "serial": 5, "resources": [
+            row("aws_vpc", "this", "vpc-1", "module.networking"), row("aws_ecr_repository", "this", "web", "module.ecr", "web"),
+            row("aws_acm_certificate", "public", "certificate", index=0), row("aws_s3_bucket_policy", "report_photos", "photos", index=0),
+            row("aws_ebs_volume", "this", "vol-1", "module.data_host[0]"), row("aws_instance", "this", "i-1", "module.data_host[0]"),
+            row("aws_lb", "this", "alb", "module.load_balancer"), row("terraform_data", "account_guard", "guard")]}
+
+    def test_the_states_are_separated_without_losing_a_resource(self):
+        original = self.shared_state()
+        state = {"stage": "running", "host": "map.example.org", "ami_id": "ami-1", "academy_lab_role": True, "images": CONTENT,
+                 "certificate_arn": "one"}
+
+        def start():
+            self.world.accounts.clear()
+            self.here = self.world.here
+            self.here["state"]["clean-platform/qa.tfstate"] = copy.deepcopy(original)
+            self.here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"] = {"bootstrap/qa.json": (json.dumps(state).encode(), None)}
+        start()
+        with self.assertRaisesRegex(SystemExit, "Use the split command"):
+            self.up(FIRST)
+        with self.assertRaisesRegex(SystemExit, "Use the split command"):
+            self.down()
+        self.run_main("split", FIRST)
+        self.assertEqual(self.here["state"], {"clean-platform/qa.tfstate": original}, "a rehearsal changes nothing")
+        for rows, target in (([change("aws_subnet.one", "delete", "create")], "persistent_changes"),
+                             ([change("module.postgres_rds[0].aws_db_instance.this", "delete", "create")], "changes")):
+            with patch.object(World, target, rows), self.assertRaisesRegex(SystemExit, "real resources|must stay"):
+                self.run_main("split", FIRST, "--apply")
+            self.assertEqual(self.here["state"], {"clean-platform/qa.tfstate": original})
+        self.world.calls = 0
+        self.run_main("split", FIRST, "--apply")
+        total = self.world.calls
+        for step in range(1, total + 1):
+            start()
+            self.world.calls, self.world.stop_at = 0, step
+            with self.subTest(step=step):
+                with self.assertRaises(Interrupted):
+                    self.run_main("split", FIRST, "--apply")
+                found = self.here["state"].get("clean-platform/qa.tfstate", {}), self.here["state"].get("clean-persistent/qa.tfstate", {})
+                self.assertLessEqual(set(disposable.content(original)), {item for state in found for item in disposable.content(state)})
+                self.world.stop_at = None
+                self.unlock()
+                self.run_main("split", FIRST, "--apply")
+                platform, persistent = (self.here["state"][f"clean-{name}/qa.tfstate"] for name in ("platform", "persistent"))
+                self.assertEqual({kind for kind, _ in disposable.content(platform)}, {"aws_instance", "aws_lb"})
+                self.assertEqual(disposable.content(platform, persistent), disposable.content(original))
+                self.assertEqual(self.progress()["persistent"], PERSISTENT)
+                self.assertFalse([key for key in self.here["state"] if "rehearsal" in key])
+        with self.assertRaisesRegex(SystemExit, "not running"):
+            self.run_main("ready", FIRST)
+
+    def test_every_resource_type_is_classified(self):
+        self.assertFalse(disposable.DISPOSABLE & disposable.PERSISTENT)
+        terraform = clean_account.STACK.parents[1]
+        used = set(re.findall(r"source\s+= \"../../modules/([a-z0-9-]+)\"", "".join(
+            path.read_text(encoding="utf-8") for path in clean_account.STACK.glob("*.tf"))))
+        files = [*clean_account.STACK.glob("*.tf"), *(path for name in used for path in (terraform / "modules" / name).glob("*.tf"))]
+        types = {found for path in files for found in re.findall(r'^resource "(\w+)"', path.read_text(encoding="utf-8"), re.M)}
+        self.assertEqual(types, disposable.DISPOSABLE | disposable.PERSISTENT)
+
+
+@unittest.skipUnless(shutil.which("terraform"), "Terraform is not installed")
+class TerraformStateTest(unittest.TestCase):
+    def test_the_real_terraform_separates_the_state(self):
+        """Only local files: "terraform state mv" needs neither a provider nor credentials."""
+        original = {**DisposableTest.shared_state(None), "terraform_version": "1.10.0", "outputs": {}}
+        for row in original["resources"]:
+            source = "terraform.io/builtin/terraform" if row["type"] == "terraform_data" else "registry.terraform.io/hashicorp/aws"
+            row["provider"] = f'provider["{source}"]'
+            row["instances"][0]["schema_version"] = 0
+        with tempfile.TemporaryDirectory() as folder:
+            def run(*args):
+                subprocess.run(["terraform", f"-chdir={folder}", *args], check=True, capture_output=True)
+            platform, persistent, moved = disposable.split_state(json.dumps(original).encode(), folder, run)
+        self.assertEqual({kind for kind, _ in disposable.content(json.loads(platform))}, {"aws_instance", "aws_lb"})
+        self.assertEqual(set(disposable.resources(json.loads(persistent)).values()), {
+            "module.networking.aws_vpc.this", 'module.ecr.aws_ecr_repository.this["web"]', "aws_acm_certificate.public[0]",
+            "aws_s3_bucket_policy.report_photos[0]", "aws_ebs_volume.data"})
+        self.assertEqual(len(moved), 5)
+
+
+# The inherited tests already run in their own class.
+for inherited in [name for name in dir(CleanAccountTest) if name.startswith("test_")]:
+    setattr(DisposableTest, inherited, None)
+
+
 @unittest.skipUnless(os.environ.get("CLEAN_ACCOUNT_TERRAFORM"), "needs an initialized clean-platform stack")
 class GeneratedInputTest(unittest.TestCase):
     """Empty state, two accounts, both environments and every stage, against the real Terraform files."""
@@ -631,6 +1082,10 @@ class GeneratedInputTest(unittest.TestCase):
         for environment, account, known in (("qa", FIRST, True), ("prod", SECOND, True), ("qa", SECOND, False)):
             state = {"host": f"{environment}.example.org", "ami_id": "ami-0123456789abcdef0", "academy_lab_role": True, "groq": True,
                      "certificate_arn": f"arn:aws:acm:us-east-1:{account}:certificate/one", "images": CONTENT}
+            if environment == "qa":
+                state["persistent"] = {**PERSISTENT, "ecr_repository_urls": {
+                    name: f"{account}.dkr.ecr.us-east-1.amazonaws.com/huellamap/{name}" for name in CONTENT}}
+                state["recovery"] = {"database": "huellamap-qa-postgres-one", "volume": "snap-1"}
             header = (clean_account.STACK / "tests/qa.tftest.hcl").read_text(encoding="utf-8").split("\nvariables {")[0]
             text = header.replace("111111111111", account).replace("huellamap-qa", f"huellamap-{environment}").replace('defaults = { address = ', (
                 'defaults = { master_user_secret = [{ secret_arn = "arn:aws:secretsmanager:us-east-1:%s:secret:admin", '

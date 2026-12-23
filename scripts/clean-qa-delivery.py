@@ -21,6 +21,9 @@ def tf_inputs(target, raw, environment="qa"):
         raise ValueError("Clean tfvars must match the reviewed QA account, project and region")
     if values.get("identity_ecs", {}).get("hostname") != target["public_host"]:
         raise ValueError("Clean tfvars must use the reviewed QA hostname")
+    if environment == "qa" and not values.get("persistent"):
+        # Without it Terraform would plan a second network, registry and data volume.
+        raise ValueError("Clean QA tfvars need the persistent resources: use the output of clean_account.py inputs")
     if "release_images" in values:
         raise ValueError("Image inputs must come exclusively from the reviewed release manifest")
     return values

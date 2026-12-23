@@ -23,7 +23,7 @@ resource "aws_ecs_task_definition" "realm" {
     local.identity_containers["rds-ca"],
     {
       name       = "administrator"
-      image      = "${module.ecr.repository_urls["identity-service"]}@${each.value.digest}"
+      image      = "${local.repository_urls["identity-service"]}@${each.value.digest}"
       essential  = false
       entryPoint = ["/opt/keycloak/bin/kc.sh"]
       # A run that stopped halfway leaves this client, with the same secret. The next container then uses it.
@@ -61,7 +61,7 @@ output "realm_task" {
     region          = var.aws_region
     cluster         = one(aws_ecs_cluster.identity[*].arn)
     task_definition = aws_ecs_task_definition.realm["live"].arn
-    subnets         = module.networking.public_subnet_ids
+    subnets         = local.network.public_subnet_ids
     security_group  = aws_security_group.qa_identity["live"].id
   }
 }

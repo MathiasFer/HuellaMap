@@ -7,7 +7,7 @@ variable "photo_bucket_name" {
 # AWS Academy denies reading the Object Lock settings, which Terraform does for every aws_s3_bucket. The bucket is
 # created by scripts/clean_account.py, and Terraform manages its protection.
 locals {
-  report_photos     = var.photo_bucket_name == null ? [] : [var.photo_bucket_name]
+  report_photos     = var.photo_bucket_name == null || var.persistent != null ? [] : [var.photo_bucket_name]
   report_photos_arn = "arn:aws:s3:::${coalesce(var.photo_bucket_name, "disabled")}"
 }
 

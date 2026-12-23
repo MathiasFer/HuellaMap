@@ -2,10 +2,12 @@
 
 Wait until the bootstrap owner confirms the new account is ready. Do not run the historical platform workflows against clean resources. The account number, public hostname and clean-platform selection belong in the reviewed QA entry of infrastructure/terraform/environments/targets.json. This PR selects the clean QA target in Git. Workflow activation and repository settings remain owner operations.
 
+QA is destroyed between sessions ([ephemeral-qa.md](ephemeral-qa.md)). Validation, plan and apply stop while it is down or while somebody is changing it. Staging with `stage_only` still works.
+
 ## Bootstrap handoff
 
 - Confirm the bootstrap backend bucket and key match clean_account.py, the private origin and public ALB have verified HTTPS, and all five ECS services have healthy tasks. Obtain the actual bucket, task and route mappings from the bootstrap owner.
-- Export clean_account.variables for the running stage from the approved bootstrap inputs. Remove release_images and any sensitive material, keep the reviewed runtime configuration intact, and set the JSON as QA_CLEAN_TFVARS_JSON in both qa and qa-terraform-apply. The workflow checks the expected account, host, project and region and binds the canonical JSON hash to the staged manifest. Both environments must provide the same values.
+- Set the output of `python scripts/clean_account.py inputs --environment qa --account <number>` as QA_CLEAN_TFVARS_JSON in both qa and qa-terraform-apply. The workflow checks the expected account, host, project and region and binds the canonical JSON hash to the staged manifest. Both environments must provide the same values.
 - Set QA_ECS_BINDINGS in both environments to the actual cluster, service and container for identity-service, reports-service, search-service, analytics-service and web. Use QA-only credentials with read access to ECS, ECR, ELB and API Gateway for verification. Staging also requires ECR upload permissions. Keep the Terraform apply environment's owner approval, QA-only branch policy, disabled admin bypass and existing GPG plan keys.
 - Supply the authorized disposable QA E2E accounts. Full consumer propagation and n8n are separate live scopes and remain unverified unless exercised. Do not enable the real outbox for a release just to satisfy the pipeline.
 
@@ -38,7 +40,7 @@ Claude's handoff records account 612504579039, region us-east-1, the canonical h
 | search-service | huellamap-qa-reports | huellamap-qa-search | search |
 | analytics-service | huellamap-qa-reports | huellamap-qa-analytics | analytics |
 
-Generate the protected input map from the approved running bootstrap progress using `clean_account.variables` with the checked-in clean.json settings, the reviewed target account and stage `running`. Verify the progress host and ACM ARN against the target. Remove `release_images` and review the result before setting the same JSON in both QA environments. Keep the original progress off GitHub. Preserve the actual AMI, route settings and event flags. The handoff records AMI ami-077b05da33b42e8ba, outbox and both projection consumers enabled, and no Groq. The Markdown summary alone cannot recover the exact input map.
+Generate the protected input map with the `inputs` command, which leaves out the images. Verify its host and ACM ARN against the target before setting the same JSON in both QA environments. Keep the original progress off GitHub. Preserve the actual AMI, route settings and event flags. The handoff records AMI ami-077b05da33b42e8ba, outbox and both projection consumers enabled, and no Groq. The Markdown summary alone cannot recover the exact input map.
 
 The handoff records source 0244e4e03683bcbd40a6f2a7641b991ea15de4fb and six immutable ECR digests including the Reports certificate renewer sidecar. [QA Candidate run 49390469323, attempt 1](https://github.com/MathiasFer/HuellaMap/actions/runs/49390469323) passed Unit, Functional, Load and E2E for that source. The handoff lacks the candidate.json SHA-256, web bundle checksum and live QA seal binding the deployed digests to that attempt. Obtain the original records if available. Otherwise stage the next approved candidate and complete live verification and finalization before recording an active release or proposing PROD promotion.
 

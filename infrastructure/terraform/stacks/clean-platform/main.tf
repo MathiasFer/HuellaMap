@@ -1,4 +1,5 @@
 module "networking" {
+  count  = local.owned
   source = "../../modules/networking"
 
   project_name               = var.project_name
@@ -18,7 +19,7 @@ module "security" {
 
   project_name            = var.project_name
   environment             = var.environment
-  vpc_id                  = module.networking.vpc_id
+  vpc_id                  = local.network.vpc_id
   alb_ingress_cidr_blocks = var.alb_ingress_cidr_blocks
   alb_listener_ports      = var.alb_listener_ports
   app_ports               = var.app_ports
@@ -29,6 +30,7 @@ module "security" {
 }
 
 module "ecr" {
+  count  = local.owned
   source = "../../modules/ecr"
 
   project_name             = var.project_name
@@ -43,8 +45,8 @@ module "load_balancer" {
 
   project_name               = var.project_name
   environment                = var.environment
-  vpc_id                     = module.networking.vpc_id
-  public_subnet_ids          = module.networking.public_subnet_ids
+  vpc_id                     = local.network.vpc_id
+  public_subnet_ids          = local.network.public_subnet_ids
   alb_security_group_id      = module.security.alb_security_group_id
   target_groups              = {}
   default_target_group_key   = var.lb_default_target_group_key

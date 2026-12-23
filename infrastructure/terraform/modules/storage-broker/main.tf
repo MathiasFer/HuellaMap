@@ -182,6 +182,12 @@ resource "aws_lb_target_group_attachment" "this" {
   target_id        = each.value.id
 }
 
+# The hosts write the address of the load balancer in their certificate and configuration, and only at their first start.
+# A new load balancer therefore needs new hosts, also when it was deleted outside Terraform. Their CA stays in SSM.
+resource "terraform_data" "address" {
+  triggers_replace = aws_lb.this.arn
+}
+
 resource "aws_instance" "this" {
   for_each = local.subnets
 
@@ -209,6 +215,10 @@ resource "aws_instance" "this" {
   }
 
   tags = merge(var.tags, { Name = "${var.name}-${each.key}" })
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.address]
+  }
 
   depends_on = [terraform_data.guard]
 }

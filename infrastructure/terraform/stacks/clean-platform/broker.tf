@@ -56,12 +56,12 @@ module "storage_broker" {
   environment = var.environment
   account_id  = var.expected_account_id
   region      = var.aws_region
-  vpc_id      = module.networking.vpc_id
+  vpc_id      = local.network.vpc_id
   vpc_cidr    = var.vpc_cidr
   subnet_ids = (
     var.storage_broker.subnet_ids != null
     ? var.storage_broker.subnet_ids
-    : slice(module.networking.public_subnet_ids, 0, 2)
+    : slice(local.network.public_subnet_ids, 0, 2)
   )
   ami_id        = var.storage_broker.ami_id
   instance_type = var.storage_broker.instance_type

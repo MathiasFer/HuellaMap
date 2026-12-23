@@ -158,6 +158,10 @@ jobs:
           source scripts/lib/account-guard.sh
           source scripts/lib/release.sh
           verify_aws_account "$EXPECTED_ACCOUNT_ID" "$RELEASE_ENVIRONMENT"
+          if [[ "$RELEASE_ENVIRONMENT" == qa && "$DEPLOYMENT_STACK" == clean-platform ]]; then
+            # QA is destroyed between sessions: never plan or apply while it is down or being changed.
+            python3 scripts/clean_account.py ready --environment qa --account "$EXPECTED_ACCOUNT_ID"
+          fi
           [[ "$MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]]
           mkdir -m 700 "$RUNNER_TEMP/qa-release"
           manifest="$RUNNER_TEMP/qa-release/release.json"
@@ -344,6 +348,10 @@ jobs:
           umask 077
           source scripts/lib/account-guard.sh
           verify_aws_account "$EXPECTED_ACCOUNT_ID" "$RELEASE_ENVIRONMENT"
+          if [[ "$RELEASE_ENVIRONMENT" == qa && "$DEPLOYMENT_STACK" == clean-platform ]]; then
+            # QA is destroyed between sessions: never plan or apply while it is down or being changed.
+            python3 scripts/clean_account.py ready --environment qa --account "$EXPECTED_ACCOUNT_ID"
+          fi
           work="$RUNNER_TEMP/qa-release"
           export GNUPGHOME="$(mktemp -d)"
           trap 'rm -rf "$GNUPGHOME"; rm -f "$work/candidate.tfplan" "$work/apply.log"' EXIT

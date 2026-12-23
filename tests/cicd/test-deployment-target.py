@@ -236,7 +236,8 @@ class CleanStackTest(unittest.TestCase):
 class CleanDeliveryTest(unittest.TestCase):
     def inputs(self):
         return {"environment": "qa", "aws_region": "us-east-1", "project_name": "huellamap",
-                "expected_account_id": CLEAN["account_id"], "identity_ecs": {"hostname": CLEAN["public_host"]}}
+                "expected_account_id": CLEAN["account_id"], "identity_ecs": {"hostname": CLEAN["public_host"]},
+                "persistent": {"vpc_id": "vpc-1"}}
 
     def test_backend_and_configuration_are_bound_to_the_manifest(self):
         values = self.inputs()
@@ -252,6 +253,8 @@ class CleanDeliveryTest(unittest.TestCase):
             with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": json.dumps(values)}), self.assertRaisesRegex(
                     ValueError, "different deployment target or Terraform configuration"):
                 delivery.prepare(work)
+        with self.assertRaisesRegex(ValueError, "persistent resources"):
+            delivery.tf_inputs(CLEAN, json.dumps({**self.inputs(), "persistent": None}))
         with self.assertRaisesRegex(ValueError, "exclusively"):
             delivery.tf_inputs(CLEAN, json.dumps({**self.inputs(), "release_images": {"web": OLD}}))
 
