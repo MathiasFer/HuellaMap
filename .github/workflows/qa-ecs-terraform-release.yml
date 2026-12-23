@@ -159,8 +159,8 @@ jobs:
           source scripts/lib/release.sh
           verify_aws_account "$EXPECTED_ACCOUNT_ID" "$RELEASE_ENVIRONMENT"
           if [[ "$RELEASE_ENVIRONMENT" == qa && "$DEPLOYMENT_STACK" == clean-platform ]]; then
-            # QA is destroyed between sessions: never plan or apply while it is down or being changed.
-            python3 scripts/clean_account.py ready --environment qa --account "$EXPECTED_ACCOUNT_ID"
+            # QA is destroyed between sessions: never plan or apply while it is down, being changed or about to end.
+            python3 scripts/clean_account.py ready --environment qa --account "$EXPECTED_ACCOUNT_ID" --minutes 30
           fi
           [[ "$MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]]
           mkdir -m 700 "$RUNNER_TEMP/qa-release"
@@ -349,8 +349,8 @@ jobs:
           source scripts/lib/account-guard.sh
           verify_aws_account "$EXPECTED_ACCOUNT_ID" "$RELEASE_ENVIRONMENT"
           if [[ "$RELEASE_ENVIRONMENT" == qa && "$DEPLOYMENT_STACK" == clean-platform ]]; then
-            # QA is destroyed between sessions: never plan or apply while it is down or being changed.
-            python3 scripts/clean_account.py ready --environment qa --account "$EXPECTED_ACCOUNT_ID"
+            # QA is destroyed between sessions: never plan or apply while it is down, being changed or about to end.
+            python3 scripts/clean_account.py ready --environment qa --account "$EXPECTED_ACCOUNT_ID" --minutes 20
           fi
           work="$RUNNER_TEMP/qa-release"
           export GNUPGHOME="$(mktemp -d)"

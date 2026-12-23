@@ -177,7 +177,7 @@ jobs:
           mkdir -p dist
           if [[ "$STAGE_ONLY" != true ]]; then
             # The registry survives a teardown, so staging does not need a running QA. Validating a release does.
-            python3 scripts/clean_account.py ready --environment qa --account "$EXPECTED_ACCOUNT_ID"
+            python3 scripts/clean_account.py ready --environment qa --account "$EXPECTED_ACCOUNT_ID" --minutes 30
           fi
           baseline="$(python3 scripts/clean-qa-delivery.py active)"
           echo "baseline_release_id=$baseline" >> "$GITHUB_OUTPUT"
