@@ -4,7 +4,7 @@ QA is destroyed at the end of a work session and rebuilt at the start of the nex
 and the certificate stay. PROD is permanent: it has one state and no teardown.
 
 **Status:** tested with simulated accounts and local Terraform. No step has run in AWS yet, and the end of a real session neither. The targets are 15 to 30 minutes for `up`
-and at most 30 for `down`, both **pending until HM-57 measures them**.
+and at most 30 for `down`, both **pending until HM-57 measures them** ([checklist](hm-57-reconstruction-validation.md)).
 
 ## What stays and what is rebuilt
 
@@ -15,7 +15,7 @@ and at most 30 for `down`, both **pending until HM-57 measures them**.
 | Secrets and active release | SSM Parameter Store |
 | RDS and data volume snapshots | Created by `backup`, never deleted automatically |
 
-Everything else is in `clean-platform/qa.tfstate` and is destroyed: load balancers, ECS, RDS, hosts, API Gateway, security groups and
+Everything else is in `clean-disposable/qa.tfstate` and is destroyed: load balancers, ECS, RDS, hosts, API Gateway, security groups and
 log groups. `down` first saves the CloudWatch logs and the deployment evidence. The container logs of the hosts (Kafka, Elasticsearch,
 n8n and the storage broker) stay on their disks and are lost.
 
@@ -103,6 +103,8 @@ of them no command can stop or delete anything, so nothing here depends on a las
 | The backup or the rehearsal fails | Nothing was destroyed. Repeat `down`, or `up` to start the services again |
 | "A teardown is not finished" | Repeat `down`. It uses the same verified backup |
 | "still exist and cost money" | Look at the listed resources in AWS. Repeat `down` |
+| "The old state path is open" | `up` closes it. Nobody may run an older workflow until then |
+| "The old state path holds a real Terraform state" | An older workflow or script wrote it. Stop and compare it with AWS: it can own a second network |
 | "The restored data does not match the backup" | No service has started. Repeat `down`, then `up --restore <backup folder>`, which uses the dumps. Then run the Search and Analytics backfill |
 | The registry does not hold an image | `up --release <folder>` with the candidate of the sealed release |
 | A workflow says that QA is not running | Run `up` before deploying. Staging with `stage_only` works while QA is down |
@@ -139,13 +141,16 @@ This moves entries between Terraform states. No AWS resource changes.
    python scripts/clean_account.py split --environment qa --account <number>
    ```
 
-2. Repeat it with `--apply`. The original state is kept in `clean-platform/qa.before-split.tfstate`, and the bucket has versions. The
-   persistent state is written first: after an interruption a resource can be in both states, never in none. Repeat the command.
+2. Freeze the deployments ([how](hm-57-reconstruction-validation.md#deployment-freeze)) and repeat it with `--apply`. The original state is kept in `clean-platform/qa.before-split.tfstate`, and the bucket has versions. Then the
+   old path `clean-platform/qa.tfstate` is closed with a file that Terraform refuses, so a workflow without the separation cannot plan or
+   apply. The two new states are written last. After an interruption, repeat the command: it continues from the copy.
 3. Set the output of this command as `QA_CLEAN_TFVARS_JSON` in the `qa` and `qa-terraform-apply` environments:
 
    ```
    python scripts/clean_account.py inputs --environment qa --account <number>
    ```
+
+   It has a new format, so the workflows from before the separation refuse it.
 
 4. Run `down` and then `up`. The workflows stay blocked until `up` finishes.
 
@@ -157,7 +162,7 @@ evidence belongs to another Terraform configuration, and a sealed manifest is ne
   has a new seal for the current configuration. Its images are not built again.
 - The rollback works as before between releases sealed after the separation. Do it once after the migration, before relying on it.
 
-To go back before the first `down`, push the copy of the original state, remove `persistent`, `lifecycle` and `certificate_arn`
+To go back before the first `down`, copy the original state over the closed path, delete the two new states, remove `persistent`, `lifecycle` and `certificate_arn`
 from the progress file, and use the previous version of the code. After a `down`, go forward with `up`.
 
 ## Public name
