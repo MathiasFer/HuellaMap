@@ -72,7 +72,9 @@ def affected(paths):
             result.add("terraform")
         elif path.startswith("tests/identity/"):
             result.update({"identity-service", "reports-service", "tooling"})
-        elif path.startswith(("scripts/", "tests/", ".github/", "infrastructure/storage-broker/")) or path in {
+        elif path.startswith((
+            "scripts/", "tests/", ".github/", "infrastructure/storage-broker/", "infrastructure/database-bootstrap/",
+        )) or path in {
             "compose.yaml", "nx.json", "package.json", "package-lock.json", ".env.example",
         }:
             result.update(RUNTIME | {"n8n", "contracts", "tooling"})

@@ -5,7 +5,8 @@
   up       --environment qa --account ID --host NAME --release DIR --academy-lab-role [--restore DIR]
   status   --environment qa --account ID
   events   --environment qa --account ID --set outbox=on
-  backup   --environment qa --account ID --output DIR
+  backup   --environment qa --account ID --output DIR [--start-database]
+  verify   --input DIR [--rehearse]         check a backup without AWS, and restore it in a local container
 
 "up" can be repeated at any time. It continues where it stopped, and with a new --release it updates the services.
 Everything that depends on the account is calculated from --account or read from AWS; nothing is written in Git.
@@ -20,14 +21,18 @@ Exit code 3 means that it waits for a manual step, which it prints. See docs/acc
 """
 import argparse
 import base64
+import contextlib
 import datetime
 import getpass
 import hashlib
 import hmac
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -43,7 +48,9 @@ ROOT = Path(__file__).resolve().parents[1]
 STACK = ROOT / "infrastructure/terraform/stacks/clean-platform"
 SETTINGS = ROOT / "infrastructure/terraform/environments/clean.json"
 STAGES = ("foundation", "data", "identity", "services", "running")
+# Search and Analytics are projections: a new account rebuilds them from Reports. Their dumps are a safety copy.
 DATABASES = ("keycloak", "reports", "n8n")
+PROJECTIONS = ("search", "analytics")
 SERVICES = ("identity-service", "reports-service", "search-service", "analytics-service")
 EVENTS = ("search_consumer", "analytics_consumer", "outbox", "backfill", "n8n")
 # Losing one of these means losing data, the public address or the approved images.
@@ -55,6 +62,9 @@ BROKER_PARAMETERS = tuple(
     f"reports-service/ecs/BROKER_{name}" for name in ("CLIENT_P12", "STORE_PASSWORD", "SERVER_CA", "RENEWAL_CA"))
 N8N_KEY = "automation/N8N_ENCRYPTION_KEY"
 GROQ_KEY = "reports-service/ecs/GROQ_API_KEY"
+DNS_TOKEN = "dns/DYNV6_TOKEN"
+RELEASES = "app/releases"
+JOBS = ROOT / "infrastructure/database-bootstrap"
 AMI = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 
 
@@ -113,7 +123,8 @@ def variables(settings, environment, account, state, stage):
         "photo_bucket_name": f"{project}-photos-{environment}-{account}",
         "postgres_rds": settings["postgres"],
         "database_bootstrap": {"execution_role_arn": role, "rds_ca_sha256": ca},
-        "database_restore_storage": bool(state.get("transfer_storage")),
+        # The script protects the temporary bucket itself, so a backup never applies Terraform.
+        "database_restore_storage": False,
     }
     if reached >= STAGES.index("data"):
         values["data_host"] = {"private_ip": network["data_host_ip"], "ami_id": state["ami_id"],
@@ -209,12 +220,41 @@ class Vault:
     def names(self, folder):
         return sorted(path.relative_to(self.folder).as_posix()[:-4] for path in (self.folder / folder).glob("*.gpg"))
 
+    def parameter(self, name):
+        """Value of a parameter of the original account, or None."""
+        for file in ("ssm/parameters.json", "ssm/active-parameters.json"):
+            if file in self.names("ssm"):
+                return next((row["Value"] for row in json.loads(self.read(file)) if row["Name"].endswith("/" + name)), None)
+        return None
+
+    def inventory(self):
+        """Rows and content hash of every table, or None in a backup made before they were recorded."""
+        return json.loads(self.read("inventory.json")) if (self.folder / "inventory.json.gpg").is_file() else None
+
+    def release(self):
+        """Manifest of the sealed release that was active, or None."""
+        active = self.parameter(f"{RELEASES}/active")
+        return json.loads(self.parameter(f"{RELEASES}/{active}")) if active else None
+
+    def verify(self):
+        """Decrypt everything and compare the dumps with the inventory. Needs no AWS access."""
+        self.check()
+        if not (self.folder / "backup.json").is_file():
+            raise SystemExit("The backup has no backup.json, so it was not completed")
+        recorded = {path.relative_to(self.folder).as_posix() for path in self.folder.rglob("*.gpg")}
+        files = json.loads((self.folder / "backup.json").read_text(encoding="utf-8"))["files"]
+        if recorded != set(files):
+            raise SystemExit("The backup has files that its manifest does not list")
+        for name in files:
+            data = self.read(name.removesuffix(".gpg"))
+            if name.startswith("db/") and name.endswith(".dump.gpg") and not data.startswith(b"PGDMP"):
+                raise SystemExit(f"{name} is not a database dump")
+        return len(files)
+
     def n8n_key(self):
         if "ssm/n8n-encryption-key" in self.names("ssm"):
             return self.read("ssm/n8n-encryption-key").decode()
-        # The first QA backup keeps every parameter in one file.
-        rows = json.loads(self.read("ssm/active-parameters.json"))
-        return next(row["Value"] for row in rows if row["Name"].endswith("/" + N8N_KEY))
+        return self.parameter(N8N_KEY)
 
     def seal(self, details):
         files = {path.relative_to(self.folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -233,6 +273,38 @@ class Vault:
                     raise SystemExit(f"The backup file {name} is missing or damaged")
 
 
+def differences(expected, found):
+    """Tables of the backup that are missing or different. The bootstrap can add tables, never change them."""
+    return [f"{database}: {table}" for database, tables in expected.items() for table, content in tables.items()
+            if found.get(database, {}).get(table) != content]
+
+
+def unpack(archive):
+    """Files of the backup task, checked with the hashes that it calculated."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            files = {item.name: tar.extractfile(item).read() for item in tar.getmembers() if item.isfile()}
+        sums = dict(reversed(line.split(maxsplit=1)) for line in files.pop("SHA256SUMS").decode().splitlines())
+    except (tarfile.TarError, KeyError, EOFError):
+        raise SystemExit("The backup archive is not complete") from None
+    if set(sums) != set(files) or any(hashlib.sha256(files[name]).hexdigest() != digest for name, digest in sums.items()):
+        raise SystemExit("The backup archive does not match its hashes")
+    inventory = {name.removesuffix(".tsv"): {
+        table: [int(rows), digest] for table, rows, digest in (line.split("\t") for line in data.decode().splitlines())}
+        for name, data in files.items() if name.endswith(".tsv")}
+    return {name.removesuffix(".dump"): data for name, data in files.items() if name.endswith(".dump")}, inventory
+
+
+def same_release(candidate, manifest):
+    """The candidate must hold the content of the sealed release, not of an older or newer one."""
+    sealed = {row["name"]: row["image_config_digest"] for row in manifest["services"] + manifest["projections"]}
+    if {name: entry["image_id"] for name, entry in candidate["images"].items()} != sealed or \
+            (candidate["frontend"] or {}).get("sha256") != manifest["web"]["bundle_sha256"]:
+        origin = manifest.get("quality_gates", {}).get("candidate", {})
+        raise SystemExit(f"--release does not contain the sealed release {manifest['release_id']}, so it was not used. Its candidate is "
+                         f"the artifact qa-candidate-{origin.get('attempt', '?')} of the workflow run {origin.get('run_id', '?')}")
+
+
 class Account:
     def __init__(self, environment, account, yes=False):
         self.settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
@@ -242,6 +314,8 @@ class Account:
         self.state_bucket = f"{self.project}-tfstate-{account}-{self.region}"
         self.photos = f"{self.project}-photos-{environment}-{account}"
         self.transfer = f"{self.project}-restore-{environment}-{account}"
+        self.backups = f"{self.project}-backups-{environment}-{account}"
+        self.database = f"{self.project}-{environment}-postgres"
         self.state = {}
         # One folder per account, so Terraform never mixes the settings of two accounts.
         self.work = ROOT / ".bootstrap" / f"{environment}-{account}"
@@ -357,6 +431,48 @@ class Account:
         return {name: item["value"] for name, item in json.loads(self.terraform("output", "-json").stdout).items()}
 
     # --- Images ------------------------------------------------------------------------------------------------------
+    def value(self, name):
+        return self.aws("ssm", "get-parameter", "--name", self.prefix + name, "--with-decryption")["Parameter"]["Value"]
+
+    def sealed(self):
+        """Manifest of the active release that the workflows sealed, or None if this account never had one."""
+        if not self.parameters([f"{RELEASES}/active"]):
+            return None
+        active = self.value(f"{RELEASES}/active")
+        if not self.parameters([f"{RELEASES}/{active}"]):
+            raise SystemExit(f"The active release {active} has no manifest")
+        manifest = json.loads(self.value(f"{RELEASES}/{active}"))
+        entries = [*manifest.get("services", []), *manifest.get("projections", []), manifest.get("web") or {}]
+        if (manifest.get("release_id") != active or manifest.get("environment") != self.environment
+                or manifest.get("validated") is not True
+                or manifest.get("deployment_target", {}).get("account_id") != self.account
+                or sorted(row.get("name", "") for row in entries) != sorted((*SERVICES, "web"))
+                or any(row["repository"] != f"{self.project}/{row['name']}" or
+                       not re.fullmatch(r"sha256:[a-f0-9]{64}", row["digest"]) for row in entries)):
+            raise SystemExit(f"The manifest of {active} is not a validated release of this account")
+        return manifest
+
+    def use_sealed(self, candidate=None):
+        """The sealed release decides the images. The progress file can be older, because the workflows do not write it."""
+        manifest = self.sealed()
+        if not manifest:
+            return False
+        if candidate:
+            same_release(candidate, manifest)
+        images = {row["name"]: row["digest"] for row in (*manifest["services"], *manifest["projections"], manifest["web"])}
+        renewer = self.state.get("images", {}).get("storage-renewer")
+        if not renewer:
+            raise SystemExit("The progress file has no storage-renewer image")
+        images["storage-renewer"] = renewer
+        for name, digest in images.items():
+            if not self.aws("ecr", "batch-get-image", "--repository-name", f"{self.project}/{name}",
+                            "--image-ids", f"imageDigest={digest}").get("images"):
+                raise SystemExit(f"{name}: the registry does not hold the sealed image {digest}")
+        if images != self.state["images"] or self.state.get("release") != manifest["source_commit"]:
+            self.save(images=images, release=manifest["source_commit"])
+        print(f"Sealed release: {manifest['release_id']}")
+        return True
+
     def pushed(self, repository, tag):
         """Digest of an image of the registry, and the digest of its content."""
         def get(reference):
@@ -428,28 +544,79 @@ class Account:
     def secrets(self, vault):
         arguments = ["--environment", self.environment, "--expected-account", self.account, "--region", self.region, "--apply"]
         if vault:
-            # The restored n8n database can only be read with its original key.
-            if not self.parameters([N8N_KEY]):
+            # The restored n8n database can only be read with its original key. The other two belong to third parties.
+            # Every other secret and certificate is new in each account.
+            for name, original in ((N8N_KEY, vault.n8n_key()), *((name, vault.parameter(name)) for name in (GROQ_KEY, DNS_TOKEN))):
+                if original is None or self.parameters([name]):
+                    continue
                 with tempfile.TemporaryDirectory() as folder:
                     path = Path(folder) / "parameter.json"
                     private_file(path, json.dumps({
-                        "Name": self.prefix + N8N_KEY, "Type": "SecureString", "Value": vault.n8n_key()}).encode())
+                        "Name": self.prefix + name, "Type": "SecureString", "Value": original}).encode())
                     self.aws("ssm", "put-parameter", "--cli-input-json", f"file://{path}")
             arguments.append("--restored-n8n")
         script("bootstrap-secrets").main(arguments)
 
+    def protect(self, bucket, encryption, *statements, days=None):
+        """Same protection as database-restore.tf, without a Terraform run."""
+        arn = f"arn:aws:s3:::{bucket}"
+        rule = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": encryption}, "BucketKeyEnabled": encryption == "aws:kms"}
+        self.aws("s3api", "put-bucket-encryption", "--bucket", bucket, "--server-side-encryption-configuration",
+                 json.dumps({"Rules": [rule]}), raw=True)
+        if days:
+            # Safety net if the operator's computer stops before the verified cleanup.
+            self.aws("s3api", "put-bucket-lifecycle-configuration", "--bucket", bucket, "--lifecycle-configuration", json.dumps(
+                {"Rules": [{"ID": "expire", "Status": "Enabled", "Filter": {}, "Expiration": {"Days": days},
+                            "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": days}}]}), raw=True)
+        denied = [("s3:*", [arn, f"{arn}/*"], {"Bool": {"aws:SecureTransport": "false"}}), *(
+            ("s3:GetObject", f"{arn}/*", condition) for condition in statements)]
+        self.aws("s3api", "put-bucket-policy", "--bucket", bucket, "--policy", json.dumps({"Version": "2012-10-17", "Statement": [
+            {"Effect": "Deny", "Principal": "*", "Action": action, "Resource": resource, "Condition": condition}
+            for action, resource, condition in denied]}), raw=True)
+
     def transfer_storage(self, enabled):
-        """Temporary bucket of a restore or a backup, with the protection of database-restore.tf."""
+        """Temporary bucket of a restore or a backup."""
         if enabled:
             self.bucket(self.transfer)
             self.save(transfer_storage=True)
-            self.apply(self.state["stage"])
+            # In AWS Academy every host shares LabRole, so only signed addresses of up to 15 minutes can read.
+            self.protect(self.transfer, "aws:kms", {"StringNotEquals": {"s3:authType": "REST-QUERY-STRING"}},
+                         {"NumericGreaterThan": {"s3:signatureAge": "900000"}}, days=1)
+            script("run-database-bootstrap").check_storage(self.region, self.transfer)
         elif self.state.get("transfer_storage"):
             script("run-database-bootstrap").clean(self.region, self.transfer)
+            self.aws("s3api", "delete-bucket", "--bucket", self.transfer, raw=True)
             self.save(transfer_storage=False)
-            self.apply(self.state["stage"])
-            self.aws("s3api", "delete-bucket", "--bucket", self.transfer)
             print("Temporary storage deleted")
+
+    def read_databases(self, names, dump=True):
+        """Run the backup task with the current scripts. It returns the dumps and the inventory of each database."""
+        config, launcher = self.outputs()["database_bootstrap"], script("run-database-bootstrap")
+        key = f"backup/{secrets.token_hex(16)}.tar"
+        credentials = json.loads(execute(["aws", "configure", "export-credentials", "--format", "process"]).stdout)
+
+        def text(name):
+            return (JOBS / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+        overrides = [
+            {"name": "dump", "command": [text("backup.sh")], "environment": [
+                {"name": "DATABASES", "value": " ".join(names)}, {"name": "DUMP", "value": str(int(dump))}]},
+            {"name": "upload", "command": [text("send.py")], "environment": [
+                {"name": "UPLOAD", "value": presign(self.region, self.transfer, key, credentials)}]}]
+        if len(json.dumps({"containerOverrides": overrides})) > 8192:
+            raise SystemExit("The backup task needs more than the 8192 characters that ECS accepts")
+        launcher.run_task(config, config["backup_task"], ("fetch", "dump", "upload"), 900, overrides)
+        address = self.aws("s3", "presign", f"s3://{self.transfer}/{key}", "--expires-in", "900", raw=True)
+        try:
+            with urllib.request.urlopen(address.decode().strip(), timeout=300) as response:
+                archive = response.read()
+        except OSError as error:
+            raise SystemExit(f"The download of the backup failed: {type(error).__name__}") from None
+        dumps, inventory = unpack(archive)
+        if set(inventory) != set(names) or set(dumps) != (set(names) if dump else set()) or \
+                not all(data.startswith(b"PGDMP") for data in dumps.values()):
+            raise SystemExit("The backup archive does not contain every database")
+        return dumps, inventory
 
     def databases(self, vault):
         launcher = script("run-database-bootstrap")
@@ -461,13 +628,22 @@ class Account:
         try:
             with tempfile.TemporaryDirectory() as folder:
                 config = Path(folder) / "config.json"
-                config.write_text(json.dumps(self.outputs()["database_bootstrap"]), encoding="utf-8")
+                config.write_text(json.dumps({**self.outputs()["database_bootstrap"], "transfer_bucket": self.transfer}),
+                                  encoding="utf-8")
                 arguments = ["--config", str(config), "--expected-account", self.account]
                 for name in DATABASES:
                     path = Path(folder) / f"{name}.dump"
                     private_file(path, vault.read(f"db/{name}.dump"))
                     arguments += ["--restore", f"{name}={path}"]
                 launcher.main(arguments)
+            expected = {name: tables for name, tables in (vault.inventory() or {}).items() if name in DATABASES}
+            if expected:
+                wrong = differences(expected, self.read_databases(DATABASES, dump=False)[1])
+                if wrong:
+                    raise SystemExit("The restored data does not match the backup: " + ", ".join(wrong[:10]))
+                print(f"Restored data verified: {sum(map(len, expected.values()))} tables, 0 mismatches")
+            else:
+                print("This backup has no inventory, so the restored rows were not compared")
         finally:
             self.transfer_storage(False)
         photos = [name for name in vault.names("s3-reports") if not name.endswith(".metadata.json")]
@@ -478,66 +654,185 @@ class Account:
                      data=vault.read(name), raw=True)
         print(f"Photos restored: {len(photos)}")
 
-    def backup(self, output):
+    def status_of_database(self):
+        return self.aws("rds", "describe-db-instances", "--db-instance-identifier", self.database)["DBInstances"][0]["DBInstanceStatus"]
+
+    def wait_for_database(self, wanted, minutes=30):
+        deadline = time.monotonic() + minutes * 60
+        while (status := self.status_of_database()) != wanted:
+            if time.monotonic() > deadline:
+                raise SystemExit(f"RDS is {status} instead of {wanted}. Check it before closing the session: it is billed while it runs")
+            time.sleep(20)
+
+    @contextlib.contextmanager
+    def running_database(self, start):
+        """A parked database runs only during the backup. The progress file remembers it if this computer stops."""
+        status = self.status_of_database()
+        if status != "available" and not (start or self.state.get("database_started")):
+            raise SystemExit(f"RDS is {status}. Use --start-database to start it for the backup and stop it at the end")
+        if status == "stopping":
+            self.wait_for_database("stopped")
+            status = "stopped"
+        if status == "stopped":
+            self.save(database_started=True)
+            self.aws("rds", "start-db-instance", "--db-instance-identifier", self.database)
+            print("Starting RDS", flush=True)
+        try:
+            self.wait_for_database("available")
+            yield
+        finally:
+            if self.state.get("database_started"):
+                self.wait_for_database("available")
+                self.aws("rds", "stop-db-instance", "--db-instance-identifier", self.database)
+                print("Stopping RDS", flush=True)
+                self.wait_for_database("stopped")
+                self.save(database_started=False)
+                print("RDS is stopped. AWS starts it again after 7 days")
+
+    def snapshots(self, stamp):
+        """Encrypted copies inside the account: RDS, and the volume with Kafka, Elasticsearch and their certificates."""
+        tags = [{"Key": "Name", "Value": f"{self.project}-{self.environment}-backup"}, {"Key": "Backup", "Value": stamp}]
+        volumes = self.aws("ec2", "describe-volumes", "--filters", json.dumps(
+            [{"Name": "tag:Name", "Values": [f"{self.project}-{self.environment}-data"]}]))["Volumes"]
+        # The root disk of the host does not have this name, so only one volume can match.
+        if len(volumes) != 1:
+            raise SystemExit(f"Expected one data volume and found {len(volumes)}")
+        database = f"{self.database}-{stamp.lower()}"
+        self.aws("rds", "create-db-snapshot", "--db-instance-identifier", self.database, "--db-snapshot-identifier", database,
+                 "--tags", json.dumps(tags))
+        disk = self.aws("ec2", "create-snapshot", "--volume-id", volumes[0]["VolumeId"], "--tag-specifications", json.dumps(
+            [{"ResourceType": "snapshot", "Tags": tags}]))["SnapshotId"]
+        return database, disk
+
+    def wait_for_snapshots(self, database, disk, minutes=30):
+        deadline = time.monotonic() + minutes * 60
+        while True:
+            one = self.aws("rds", "describe-db-snapshots", "--db-snapshot-identifier", database)["DBSnapshots"][0]
+            two = self.aws("ec2", "describe-snapshots", "--snapshot-ids", disk)["Snapshots"][0]
+            if one["Status"] == "available" and two["State"] == "completed":
+                break
+            if "failed" in one["Status"] or two["State"] == "error" or time.monotonic() > deadline:
+                raise SystemExit(f"The snapshots are not ready: RDS {one['Status']}, volume {two['State']}")
+            time.sleep(15)
+        if not (one["Encrypted"] and two["Encrypted"]):
+            raise SystemExit("A snapshot is not encrypted")
+        print(f"Snapshots ready: {database}, {disk}")
+
+    def running_tasks(self):
+        """Services that could still write while the backup is made."""
+        rows = []
+        for cluster in (f"{self.project}-{self.environment}-identity-fargate", f"{self.project}-{self.environment}-reports"):
+            tasks = self.aws("ecs", "list-tasks", "--cluster", cluster, "--desired-status", "RUNNING", check=False)
+            rows += tasks["taskArns"] if tasks else []
+        return len(rows)
+
+    def upload_backup(self, folder, stamp):
+        """Durable copy that survives the teardown. backup.json goes last, so a copy without it is not complete."""
+        self.bucket(self.backups)
+        self.protect(self.backups, "AES256")
+        target = f"s3://{self.backups}/{stamp}"
+        # S3 checks the SHA-256 of every file before it accepts it.
+        options = ("--sse", "AES256", "--checksum-algorithm", "SHA256", "--only-show-errors")
+        self.aws("s3", "cp", str(folder), target, "--recursive", "--exclude", "backup.json", *options, raw=True)
+        found = {row["Key"].removeprefix(f"{stamp}/"): row["Size"] for row in self.aws(
+            "s3api", "list-objects-v2", "--bucket", self.backups, "--prefix", f"{stamp}/").get("Contents", [])}
+        local = {path.relative_to(folder).as_posix(): path.stat().st_size for path in folder.rglob("*.gpg")}
+        if found != local:
+            raise SystemExit("The copy in S3 is not complete")
+        self.aws("s3", "cp", str(folder / "backup.json"), f"{target}/backup.json", *options, raw=True)
+        print(f"Copy in {target}")
+
+    def expired_backups(self, keep):
+        """Complete copies older than the newest ones. They are only reported: nothing is deleted here."""
+        rows = self.aws("s3api", "list-objects-v2", "--bucket", self.backups).get("Contents", [])
+        complete = sorted(row["Key"].split("/")[0] for row in rows if row["Key"].endswith("/backup.json"))
+        return complete[:-keep]
+
+    def backup(self, output, start=False, keep=3):
         output = outside_repository(output)
         if STAGES.index(self.state.get("stage", STAGES[0])) < STAGES.index("data"):
             raise SystemExit("This account has no databases to back up yet")
-        vault = Vault(output)
-        launcher = script("run-database-bootstrap")
-
-        def download(name):
-            address = self.aws("s3", "presign", f"s3://{self.transfer}/backup/{name}", "--expires-in", "900", raw=True)
+        vault, release = Vault(output), self.sealed()
+        now = datetime.datetime.now(datetime.timezone.utc)
+        stamp, began = now.strftime("%Y%m%dT%H%M%SZ"), time.monotonic()
+        with self.running_database(start):
+            writers = self.running_tasks()
+            snapshots = self.snapshots(stamp)
             try:
-                with urllib.request.urlopen(address.decode().strip(), timeout=300) as response:
-                    return response.read()
-            except OSError as error:
-                raise SystemExit(f"The download of {name} failed: {type(error).__name__}") from None
-
-        try:
-            self.transfer_storage(True)
-            config = self.outputs()["database_bootstrap"]
-            launcher.check_storage(self.region, self.transfer)
-            credentials = json.loads(execute(["aws", "configure", "export-credentials", "--format", "process"]).stdout)
-            uploads = {name + suffix: presign(self.region, self.transfer, f"backup/{name}{suffix}", credentials)
-                       for name in DATABASES for suffix in ("", ".sha256")}
-            launcher.run_task(config, config["backup_task"], ("fetch", "dump", "upload"), 900,
-                              [{"name": "upload", "environment": [{"name": "UPLOADS", "value": json.dumps(uploads)}]}])
-            for name in DATABASES:
-                data = download(name)
-                if not data.startswith(b"PGDMP") or hashlib.sha256(data).hexdigest() != download(f"{name}.sha256").decode():
-                    raise SystemExit(f"{name}: the dump is not complete")
-                vault.write(f"db/{name}.dump", data)
-        finally:
-            self.transfer_storage(False)
+                self.transfer_storage(True)
+                dumps, inventory = self.read_databases((*DATABASES, *PROJECTIONS))
+            finally:
+                self.transfer_storage(False)
+            self.wait_for_snapshots(*snapshots)
+        for name, data in dumps.items():
+            vault.write(f"db/{name}.dump", data)
+        vault.write("inventory.json", json.dumps(inventory).encode())
 
         photos = self.aws("s3api", "list-objects-v2", "--bucket", self.photos).get("Contents", [])
         for photo in photos:
             name = "s3-reports/" + photo["Key"].replace("/", "__")
             kind = self.aws("s3api", "head-object", "--bucket", self.photos, "--key", photo["Key"])["ContentType"]
             data = self.aws("s3", "cp", f"s3://{self.photos}/{photo['Key']}", "-", "--only-show-errors", raw=True)
-            if len(data) != photo["Size"]:
+            tag = photo.get("ETag", "").strip('"')
+            # The ETag of an object sent in one part is its MD5.
+            if len(data) != photo["Size"] or (re.fullmatch(r"[a-f0-9]{32}", tag) and hashlib.md5(data).hexdigest() != tag):
                 raise SystemExit("A photo was not downloaded completely")
             vault.write(name, data)
             vault.write(f"{name}.metadata.json", json.dumps({"ContentType": kind}).encode())
-        key = self.aws("ssm", "get-parameter", "--name", self.prefix + N8N_KEY, "--with-decryption")["Parameter"]["Value"]
-        vault.write("ssm/n8n-encryption-key", key.encode())
-        vault.seal({"environment": self.environment, "release": self.state.get("release"), "photos": len(photos),
-                    "created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")})
-        print(f"Backup ready in {output}: 3 databases, {len(photos)} photos and the n8n key.\n"
-              "Keep a second copy of the folder, and the passphrase in another place.")
+
+        rows = self.aws("ssm", "get-parameters-by-path", "--path", self.prefix, "--recursive", "--with-decryption")["Parameters"]
+        vault.write("ssm/parameters.json", json.dumps(
+            [{name: row[name] for name in ("Name", "Type", "Value")} for row in rows]).encode())
+        states = [row["Key"] for row in self.aws("s3api", "list-objects-v2", "--bucket", self.state_bucket).get("Contents", [])
+                  if not row["Key"].endswith(".tflock")]
+        for key in states:
+            vault.write("tfstate/" + key.replace("/", "__"),
+                        self.aws("s3", "cp", f"s3://{self.state_bucket}/{key}", "-", "--only-show-errors", raw=True))
+        if self.state.get("certificate_arn"):
+            # AWS never gives the key of this certificate. The account keeps it, and a new account requests another one.
+            certificate = self.aws("acm", "describe-certificate", "--certificate-arn", self.state["certificate_arn"])["Certificate"]
+            vault.write("certificate.json", json.dumps(certificate).encode())
+        vault.seal({"environment": self.environment, "photos": len(photos), "parameters": len(rows),
+                    "release": release["release_id"] if release else self.state.get("release"),
+                    "databases": {name: {"tables": len(tables), "rows": sum(count for count, _ in tables.values())}
+                                  for name, tables in inventory.items()},
+                    # With writers the databases are consistent one by one, but not between them or with Kafka.
+                    "quiesced": writers == 0, "created": now.isoformat(timespec="seconds")})
+        vault.verify()
+        self.upload_backup(output, stamp)
+        minutes = (time.monotonic() - began) / 60
+        print(f"Backup verified in {output}: {len(dumps)} databases, {len(photos)} photos, {len(rows)} parameters and "
+              f"{len(states)} state files, in {minutes:.1f} minutes.\n"
+              "Keep the passphrase in another place: without it the backup is useless.")
+        if writers:
+            print(f"WARNING: {writers} service tasks were running. Stop them first for a backup before a teardown.")
+        if old := self.expired_backups(keep):
+            print(f"Backups beyond the newest {keep}, to delete by hand together with their snapshots: {', '.join(old)}")
 
     # --- Services ----------------------------------------------------------------------------------------------------
     def check_dns(self, outputs):
         """The certificate and the public name depend on an external DNS."""
-        host, balancer, records = self.state["host"], outputs["gateway_public_alb_dns_name"], []
-        status = self.aws("acm", "describe-certificate", "--certificate-arn", outputs["certificate_arn"])["Certificate"]["Status"]
-        if status != "ISSUED":
-            records += [f"{row['type']}  {row['name']}  ->  {row['value']}" for row in outputs["certificate_dns_records"]]
-        if not resolve(host) & resolve(balancer):
-            records.append(f"CNAME  {host}  ->  {balancer}")
+        host, balancer = self.state["host"], outputs["gateway_public_alb_dns_name"]
+
+        def pending():
+            status = self.aws("acm", "describe-certificate", "--certificate-arn", outputs["certificate_arn"])["Certificate"]["Status"]
+            records = {} if status == "ISSUED" else {row["name"]: row["value"] for row in outputs["certificate_dns_records"]}
+            if not resolve(host) & resolve(balancer):
+                records[host] = balancer
+            return status, records
+
+        status, records = pending()
+        if records and self.parameters([DNS_TOKEN]):
+            changed = script("dynv6").publish(self.value(DNS_TOKEN), records)
+            print(f"DNS records updated: {', '.join(changed) or 'none, they were already correct'}", flush=True)
+            deadline = time.monotonic() + 15 * 60
+            while records and time.monotonic() < deadline:
+                time.sleep(15)
+                status, records = pending()
         if records:
             raise Waiting("Publish these records in the external DNS, wait a few minutes and repeat the same command:\n  "
-                          + "\n  ".join(records) + f"\nCertificate: {status}")
+                          + "\n  ".join(f"CNAME  {name}  ->  {value}" for name, value in records.items())
+                          + f"\nCertificate: {status}")
 
     def realm(self):
         wait_for(f"https://{self.state['host']}/auth/realms/huellamap/.well-known/openid-configuration", "Identity")
@@ -604,7 +899,10 @@ class Account:
             self.transfer_storage(False)
         if not installed:
             self.apply("foundation")
-        if args.release:
+        candidate = script("candidate-evidence").verify_archives(Path(args.release).resolve()) if args.release else None
+        if vault and candidate and (manifest := vault.release()):
+            same_release(candidate, manifest)
+        if not self.use_sealed(candidate) and args.release:
             images, release = self.publish(args.release)
             self.save(images=images, release=release)
         if not installed:
@@ -622,6 +920,8 @@ class Account:
             self.wait_for_parameters(BROKER_PARAMETERS, "The storage broker")
         self.migrate_reports()
         self.apply("running")
+        # A load balancer that was created again has another address.
+        self.check_dns(self.outputs())
         self.realm()
         self.verify()
         name = self.environment.upper()
@@ -641,6 +941,7 @@ class Account:
             wanted[name] = value == "on"
         if (wanted.get("backfill") or wanted.get("n8n")) and not wanted.get("outbox"):
             raise SystemExit("The backfill and n8n need the outbox")
+        self.use_sealed()
         self.state["events"] = wanted
         self.apply("running")
         print("Events: " + ", ".join(f"{name}={'on' if wanted.get(name) else 'off'}" for name in EVENTS))
@@ -670,6 +971,44 @@ def wait_for(address, name, expected=200, minutes=10):
         time.sleep(10)
 
 
+def rehearse(vault):
+    """Restore every dump in a disposable container without network, and compare the rows and hashes."""
+    expected = vault.inventory()
+    if not expected:
+        raise SystemExit("This backup has no inventory to compare with")
+    image = re.search(r'"(docker\.io/postgis/postgis@sha256:[a-f0-9]{64})"', (STACK / "database.tf").read_text(encoding="utf-8"))[1]
+    name = f"huellamap-rehearsal-{secrets.token_hex(4)}"
+
+    def run(command, data=None, check=True):
+        return execute(["docker", "exec", "-i", "-e", "PGUSER=postgres", "-e", f"DATABASES={' '.join(expected)}", "-e", "DUMP=0",
+                        name, "bash", "-euo", "pipefail", "-c", command], data=data, check=check)
+
+    began = time.monotonic()
+    try:
+        # The data stays in memory and disappears with the container.
+        execute(["docker", "run", "-d", "--name", name, "--network", "none", "--tmpfs", "/var/lib/postgresql/data",
+                 "--tmpfs", "/work", "-e", "POSTGRES_PASSWORD=local-only", image])
+        for _ in range(60):
+            # The final server is the only one that listens on TCP.
+            if run("pg_isready -q -h 127.0.0.1", check=False).returncode == 0:
+                break
+            time.sleep(1)
+        for database in expected:
+            # RDS adds internal pg_attver options to its dumps.
+            run(f"createdb -T template0 {database}; cat > /work/dump; pg_restore --no-owner --no-privileges -f - /work/dump | "
+                f"sed -E '/^ALTER TABLE ONLY .* SET \\(pg_attver=[0-9]+\\);$/d' | "
+                f"psql -Xq -v ON_ERROR_STOP=1 --single-transaction -d {database} >/dev/null", vault.read(f"db/{database}.dump"))
+        run((JOBS / "backup.sh").read_text(encoding="utf-8").replace("\r\n", "\n"))
+        found = unpack(run("cat /work/backup.tar").stdout)[1]
+    finally:
+        execute(["docker", "rm", "-f", name], check=False)
+    if wrong := differences(expected, found):
+        raise SystemExit("The restored data does not match the backup: " + ", ".join(wrong[:10]))
+    for database, tables in expected.items():
+        print(f"{database}: {len(tables)} tables, {sum(count for count, _ in tables.values())} rows, 0 mismatches")
+    print(f"Restore rehearsed in {time.monotonic() - began:.0f} seconds")
+
+
 def build_release(output):
     """Same steps as the QA Candidate workflow, for when its artifact is not available."""
     output = outside_repository(output)
@@ -696,6 +1035,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("release").add_argument("--output", required=True)
+    command = commands.add_parser("verify")
+    command.add_argument("--input", required=True)
+    command.add_argument("--rehearse", action="store_true", help="Also restore it in a local container. Needs Docker.")
     for name in ("up", "status", "events", "backup"):
         command = commands.add_parser(name)
         command.add_argument("--environment", choices=("qa", "prod"), required=True)
@@ -710,9 +1052,18 @@ def main(argv=None):
             command.add_argument("--set", action="append", required=True, metavar="NAME=on|off")
         elif name == "backup":
             command.add_argument("--output", required=True)
+            command.add_argument("--start-database", action="store_true", help="Start a stopped RDS and stop it at the end.")
+            command.add_argument("--keep", type=int, choices=range(1, 31), default=3, metavar="N",
+                                 help="Report the copies in S3 beyond the newest N.")
     args = parser.parse_args(argv)
     if args.command == "release":
         build_release(args.output)
+        return 0
+    if args.command == "verify":
+        vault = Vault(args.input)
+        print(f"{vault.verify()} encrypted files verified")
+        if args.rehearse:
+            rehearse(vault)
         return 0
     if not (len(args.account) == 12 and args.account.isdigit()):
         raise SystemExit("--account must be a 12 digit number")
@@ -734,7 +1085,7 @@ def main(argv=None):
     if args.command == "events":
         account.events(args.set)
     else:
-        account.backup(args.output)
+        account.backup(args.output, args.start_database, args.keep)
     return 0
 
 
