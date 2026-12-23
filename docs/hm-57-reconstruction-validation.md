@@ -32,7 +32,7 @@ Both sessions, one day apart, need a balance of **4.96**. Add 0.45 for each day 
 
 - [ ] HM-57 merged, or its branch checked out. The code of `dev` before HM-57 leaves the old state path open.
 - [ ] Offline rehearsal passed with the real state: `validate_reconstruction.py rehearse --backup <backup folder>`.
-- [ ] No Deploy QA, Rollback or Terraform run is active or waits for an approval, and nobody will start one.
+- [ ] Deployment freeze authorized and applied: `qa-deployment-freeze.py status` says `FROZEN` and lists no unfinished run.
 - [ ] Docker started. `gh auth status` works. The backup passphrase is at hand.
 - [ ] In this terminal only: `QA_E2E_USER_A_*`, `QA_E2E_USER_B_*` and `QA_E2E_ORG_*` (`USERNAME` and `PASSWORD`). GitHub does not show them again.
 - [ ] A folder outside the repository for captures and backups, with 5 GB free.
@@ -47,7 +47,7 @@ Both sessions, one day apart, need a balance of **4.96**. Add 0.45 for each day 
 | 0 | Record the time of the lab page | `Q session --remaining HH:MM` |
 | 1 | Balance | `T budget --session A --balance <USD>` |
 | 2 | Inventory | `T capture --label start --balance <USD>`, `Q status` |
-| **G1** | **Go** if the budget says GO, the account is right, at least 3 h 20 min remain and no workflow is active | |
+| **G1** | **Go** if the budget says GO, the account is right, the deployments are frozen, at least 3 h 20 min remain and no workflow is active | |
 | 10 | Rehearsal on copies of the state | `Q split` |
 | **G2** | **Go** if no persistent resource changes, and only the three load balancers and what depends on them are created again | |
 | 18 | Separation | `Q split --apply` |
@@ -133,8 +133,33 @@ credentials. Both were tried offline with the real code of `qa` and a local AWS 
 
 Limit: Deploy QA can push approved images to the registry before it reads the input. That changes no service, state or release.
 
-Optional third barrier: disable "Deploy QA" and "QA ECS Terraform release" in GitHub until `dev` is promoted. The four gates of the pull
-requests do not use them. Do not renew the AWS credentials of GitHub until then either.
+### Deployment freeze
+
+The freeze comes first, and both barriers stay as additional protection. It disables only the workflows in GitHub that can deploy QA with
+the older code. It changes GitHub settings, so `--apply` needs authorization of the owner.
+
+| Workflow | Now (2026-12-22) | During the freeze | Afterwards |
+|---|---|---|---|
+| Deploy QA | Active | Disabled | Active |
+| QA ECS Terraform release | Active | Disabled | Active |
+| Rollback | Disabled | Disabled | Disabled, as before |
+
+It does not touch the seven workflows of the pull request checks, PROD, environments, secrets or approvals. The "Terraform" workflow stays
+active because it is one of those checks; started by hand, it can only plan.
+
+```
+python scripts/qa-deployment-freeze.py status
+python scripts/qa-deployment-freeze.py on            # shows the changes
+python scripts/qa-deployment-freeze.py on --apply    # needs authorization
+```
+
+- **Start:** before session A. It fails if GitHub does not confirm the change, or if a run is not finished: disabling does not stop it.
+- **During:** nobody deploys QA from GitHub, and nobody runs an old one again. `split --apply` refuses to start without the freeze.
+- **End:** `off --apply`, after `dev` is promoted to `qa` through its gates and the new input is in both environments. It refuses while the
+  branch `qa` has the older code.
+- **If the separation is not applied:** `off --apply --migration-cancelled`. Never use it after `split --apply`.
+
+Do not renew the AWS credentials of GitHub during the freeze either.
 
 After the promotion the workflows use the new path, the lock and `ready`.
 

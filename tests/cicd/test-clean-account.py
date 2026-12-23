@@ -71,6 +71,8 @@ class World:
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
         self.damage, self.dns_records, self.dns_calls = None, {}, []
+        self.workflows = {**dict.fromkeys(disposable.GATES, "active"), **dict.fromkeys(disposable.INCOMPATIBLE, "disabled_manually")}
+        self.qa_code = "old code"
         self.deployments, self.destroyed, self.extra_deletions, self.failed_destroys = [], 0, [], 0
         self.reset()
 
@@ -128,6 +130,11 @@ class World:
         return b"git@github.com:owner/repository.git\n", 0
 
     def gh(self, arguments, _data, _options):
+        if arguments[2].startswith("repos/owner/repository/actions/workflows?"):
+            return "".join(f".github/workflows/{name}\t{state}\n" for name, state in self.workflows.items()).encode(), 0
+        if "/contents/" in arguments[-1]:
+            assert arguments[-1].endswith("?ref=qa")
+            return self.qa_code.encode(), 0
         assert "repos/owner/repository/actions/runs?status=" in arguments[2]
         return "".join("\t".join(row) + "\n" for row in self.deployments if "waiting" in arguments[2]).encode(), 0
 
@@ -1106,6 +1113,15 @@ class DisposableTest(CleanAccountTest):
             with patch.object(World, target, rows), self.assertRaisesRegex(SystemExit, "real resources|must stay"):
                 self.run_main("split", FIRST, "--apply")
             self.assertEqual((self.here["state"], content()), ({}, untouched))
+        # A freeze that is missing, or a run that started before it.
+        for name in disposable.INCOMPATIBLE:
+            self.world.workflows[name] = "active"
+            with self.assertRaisesRegex(SystemExit, f"not frozen.*{name}"):
+                self.run_main("split", FIRST, "--apply")
+            self.world.workflows[name] = "disabled_manually"
+        with patch.object(clean_account.Account, "no_deployments", side_effect=[None, SystemExit("a run")]), self.assertRaisesRegex(SystemExit, "a run"):
+            self.run_main("split", FIRST, "--apply")
+        self.assertEqual((self.here["state"], content()), ({}, untouched))
         self.bucket[self.OLD + ".tflock"] = (b"{}", None)
         with self.assertRaisesRegex(SystemExit, "holds the lock of the old state"):
             self.run_main("split", FIRST, "--apply")

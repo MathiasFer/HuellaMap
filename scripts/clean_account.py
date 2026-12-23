@@ -630,13 +630,21 @@ class Account:
                 # The first error is the one that matters.
                 print("WARNING: the lock could not be removed. With new credentials, use the unlock command before repeating this one.")
 
-    def no_deployments(self, operation):
+    def repository(self):
         origin = execute(["git", "-C", str(ROOT), "remote", "get-url", "origin"]).stdout.decode()
         repository = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?\s*$", origin)
         if not repository:
             raise SystemExit("The origin of this repository is not in GitHub, so the running deployments are unknown")
+        return repository[1]
+
+    @staticmethod
+    def gh(*args):
+        return execute(["gh", *args]).stdout.decode()
+
+    def no_deployments(self, operation):
+        repository = self.repository()
         try:
-            runs = script("disposable").running_deployments(lambda *args: execute(["gh", *args]).stdout.decode(), repository[1])
+            runs = script("disposable").running_deployments(self.gh, repository)
         except SystemExit as error:
             if operation != "contain":
                 raise
@@ -1578,6 +1586,11 @@ class Account:
         if not apply:
             print("Nothing was changed. Repeat the command with --apply to separate the states")
             return
+        if enabled := rules.not_frozen(self.gh, self.repository()):
+            raise SystemExit("The deployments of QA are not frozen, so nothing was changed. These workflows still have code from before "
+                             f"the separation: {', '.join(enabled)}. Use scripts/qa-deployment-freeze.py on")
+        # One could have started before the freeze.
+        self.no_deployments("split")
         self.confirm("Separate the states? No AWS resource changes.")
         # First the copy, then the old path is closed, and then the new states. After any interruption the copy has every resource.
         if not closed:

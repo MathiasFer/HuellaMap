@@ -39,6 +39,13 @@ MOVES = (
 # Workflows that read or change a deployed environment. Pull request checks never touch AWS.
 DEPLOYMENTS = {"deploy-qa.yml", "deploy-prod.yml", "qa-ecs-terraform-release.yml", "rollback.yml", "terraform.yml",
                "validate-qa-reports-v3.yml"}
+# The versions of these from before the separation could plan a second network, or seal and activate a release. They stay disabled from
+# before the separation until the branch qa has the new code. "terraform.yml" is not here: it is also a check of the pull requests,
+# and it can only plan.
+THAWED = ("deploy-qa.yml", "qa-ecs-terraform-release.yml")
+INCOMPATIBLE = (*THAWED, "rollback.yml")
+GATES = ("branch-policy.yml", "ci.yml", "qa-candidate.yml", "prod-promotion-gates.yml", "prod-foundation.yml", "terraform.yml",
+         "native-packages.yml")
 ACTIVE_STATUSES = ("in_progress", "queued", "waiting", "pending", "requested")
 
 
@@ -127,6 +134,28 @@ def split_state(original, folder, run):
     if wrong := [address for (kind, *_), address in resources(kept).items() if kind not in PERSISTENT]:
         raise SystemExit("These resources are not persistent: " + ", ".join(wrong))
     return platform.read_bytes(), persistent.read_bytes() if persistent.is_file() else None, moved
+
+
+def workflow_states(gh, repository):
+    output = gh("api", "--paginate", f"repos/{repository}/actions/workflows?per_page=100", "--jq", ".workflows[] | [.path, .state] | @tsv")
+    states = {path.rsplit("/", 1)[-1]: state for path, state in (line.split("\t") for line in output.splitlines())}
+    if missing := set(INCOMPATIBLE) - set(states):
+        raise SystemExit("GitHub does not list these workflows: " + ", ".join(sorted(missing)))
+    return states
+
+
+def qa_knows_the_separation(gh, repository):
+    """The workflows run the code of the branch qa, not the one of this computer."""
+    def has(path, text):
+        return text in gh("api", "-H", "Accept: application/vnd.github.raw+json", f"repos/{repository}/contents/{path}?ref=qa")
+    return has("scripts/clean-qa-delivery.py", "clean_account.SEPARATED") and has(".github/workflows/deploy-qa.yml", "clean_account.py ready")
+
+
+def not_frozen(gh, repository):
+    """Workflows that could still start with code from before the separation."""
+    states = workflow_states(gh, repository)
+    enabled = [name for name in INCOMPATIBLE if states[name] == "active"]
+    return [] if not enabled or qa_knows_the_separation(gh, repository) else enabled
 
 
 def running_deployments(gh, repository):

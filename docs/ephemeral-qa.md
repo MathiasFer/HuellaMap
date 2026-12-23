@@ -141,7 +141,7 @@ This moves entries between Terraform states. No AWS resource changes.
    python scripts/clean_account.py split --environment qa --account <number>
    ```
 
-2. Repeat it with `--apply`. The original state is kept in `clean-platform/qa.before-split.tfstate`, and the bucket has versions. Then the
+2. Freeze the deployments ([how](hm-57-reconstruction-validation.md#deployment-freeze)) and repeat it with `--apply`. The original state is kept in `clean-platform/qa.before-split.tfstate`, and the bucket has versions. Then the
    old path `clean-platform/qa.tfstate` is closed with a file that Terraform refuses, so a workflow without the separation cannot plan or
    apply. The two new states are written last. After an interruption, repeat the command: it continues from the copy.
 3. Set the output of this command as `QA_CLEAN_TFVARS_JSON` in the `qa` and `qa-terraform-apply` environments:

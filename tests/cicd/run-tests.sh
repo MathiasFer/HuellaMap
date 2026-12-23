@@ -28,6 +28,7 @@ run_suite "bootstrap-github-environments" "$SCRIPT_DIR/test-bootstrap-github-env
 run_suite "bootstrap-secrets" "$SCRIPT_DIR/test-bootstrap-secrets.py"
 run_suite "clean-account" "$SCRIPT_DIR/test-clean-account.py"
 run_suite "validate-reconstruction" "$SCRIPT_DIR/test-validate-reconstruction.py"
+run_suite "qa-deployment-freeze" "$SCRIPT_DIR/test-qa-deployment-freeze.py"
 run_suite "database-bootstrap" "$SCRIPT_DIR/test-database-bootstrap.sh"
 run_suite "run-database-bootstrap" "$SCRIPT_DIR/test-run-database-bootstrap.py"
 run_suite "realm-reconcile" "$SCRIPT_DIR/test-realm-reconcile.sh"
