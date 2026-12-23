@@ -2,7 +2,7 @@
 
 Wait until the bootstrap owner confirms the new account is ready. Do not run the historical platform workflows against clean resources. The account number, public hostname and clean-platform selection belong in the reviewed QA entry of infrastructure/terraform/environments/targets.json. This PR selects the clean QA target in Git. Workflow activation and repository settings remain owner operations.
 
-QA is destroyed between sessions ([ephemeral-qa.md](ephemeral-qa.md)). Validation, plan and apply stop while it is down or while somebody is changing it. Staging with `stage_only` still works.
+QA is destroyed between sessions ([ephemeral-qa.md](ephemeral-qa.md)). Validation, plan and apply stop while it is down, while somebody is changing it, or when the recorded Academy session has no time for the deployment and a later teardown. Staging with `stage_only` still works.
 
 ## Bootstrap handoff
 

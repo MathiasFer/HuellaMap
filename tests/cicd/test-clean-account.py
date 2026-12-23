@@ -8,7 +8,6 @@ import copy
 import datetime
 import hashlib
 import io
-import itertools
 import json
 import os
 from pathlib import Path
@@ -29,6 +28,7 @@ import disposable  # noqa: E402
 
 PERSISTENT = {"vpc_id": "vpc-1", "public_subnet_ids": ["subnet-1", "subnet-2"], "private_subnet_ids": ["subnet-3", "subnet-4"],
               "ecr_repository_urls": {"web": "registry/huellamap/web"}, "data_volume_id": "vol-1"}
+CREATED = "2026-01-01T00:00:00+00:00"
 DATABASE = "module.postgres_rds[0].aws_db_instance.this"
 
 
@@ -67,6 +67,7 @@ class World:
     """AWS accounts, Docker, Terraform and gpg as seen from their command lines."""
 
     def __init__(self):
+        self.ignored = {}
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
         self.damage, self.dns_records, self.dns_calls = None, {}, []
@@ -90,7 +91,7 @@ class World:
         output, code = getattr(self, command[0])(command[1:], input, options)
         if options.get("text") and isinstance(output, bytes):
             output = output.decode()
-        result = subprocess.CompletedProcess(command, code, output, "" if options.get("text") else b"")
+        result = subprocess.CompletedProcess(command, code, output, "" if options.get("text") else (self.error if code and not self.valid else b""))
         if options.get("check") and code:
             raise subprocess.CalledProcessError(code, command)
         return result
@@ -133,7 +134,8 @@ class World:
     def host(self, name, state="running"):
         here = self.here
         here["hosts_made"] += 1
-        here["hosts"][name] = {"InstanceId": f"i-{here['hosts_made']}", "State": {"Name": state}, "LaunchTime": "2026-01-01T00:00:00+00:00"}
+        here["hosts"][name] = {"InstanceId": f"i-{here['hosts_made']}", "State": {"Name": state}, "LaunchTime": CREATED,
+                               "BlockDeviceMappings": [{"Ebs": {"AttachTime": CREATED}}]}
         return here["hosts"][name]["InstanceId"]
 
     def terraform(self, arguments, _data, options):
@@ -174,6 +176,11 @@ class World:
             here["state"][key] = json.loads(Path(rest[-1]).read_bytes())
             return b"", 0
         persistent = key.startswith("clean-persistent/")
+        locks = here["buckets"][f"huellamap-tfstate-{self.active}-us-east-1"]
+        if operation == "force-unlock":
+            assert json.loads(locks.pop(f"{key}.tflock")[0])["ID"] == rest[-1]
+            return b"", 0
+        assert f"{key}.tflock" not in locks, "Terraform would wait for this lock"
         if operation == "plan":
             wanted = json.loads(Path(option["-var-file"]).read_text(encoding="utf-8"))
             assert wanted["expected_account_id"] == self.active
@@ -198,6 +205,7 @@ class World:
             if saved["kind"] == "destroy":
                 rows = [change("aws_ecs_service.one", "delete"), change(DATABASE, "delete"), *self.extra_deletions]
             elif saved["kind"] == "target":
+                assert here["database"] == "available", "a stopped instance cannot be changed"
                 rows = [change(DATABASE, "update", before=current["postgres_rds"], after=saved["values"]["postgres_rds"])]
             elif persistent:
                 rows = self.persistent_changes
@@ -257,6 +265,8 @@ class World:
     changes = [{"address": "aws_ecs_service.one", "type": "aws_ecs_service", "change": {"actions": ["update"]}}]
 
     def aws(self, arguments, data, _options):
+        if self.calls >= self.expires_at:
+            self.valid = False
         if not self.valid:
             return b"", 255
         while arguments[0].startswith("--"):
@@ -266,7 +276,12 @@ class World:
         option = {rest[i]: rest[i + 1] for i in range(len(rest) - 1) if rest[i].startswith("--")}
         answer, code = {}, 0
         bucket = option.get("--bucket")
-        if operation == "get-caller-identity":
+        if operation in self.ignored:
+            # AWS accepts the request, or refuses it, and nothing changes.
+            self.ignored[operation] -= 1
+            if not self.ignored[operation]:
+                self.ignored.pop(operation)
+        elif operation == "get-caller-identity":
             answer = {"Account": self.active}
         elif operation == "export-credentials":
             answer = {"AccessKeyId": "AKIAEXAMPLE", "SecretAccessKey": "secret", "SessionToken": "token"}
@@ -298,13 +313,20 @@ class World:
             assert not here["running"], "the last lines of the services would be lost"
             answer = {"events": [{"message": "last line"}]}
         elif operation == "describe-load-balancers":
-            answer = {"LoadBalancers": [{"LoadBalancerName": name} for name in self.balancers]}
+            answer = {"LoadBalancers": [{"LoadBalancerName": name, "LoadBalancerArn": name} for name in self.balancers]}
+        elif operation == "delete-load-balancer":
+            self.balancers = tuple(name for name in self.balancers if name != option["--load-balancer-arn"])
         elif operation == "describe-instances":
             name = json.loads(option["--filters"])[0]["Values"][0].split("-", 2)[2]
             answer = {"Reservations": [{"Instances": [here["hosts"][name]]}] if name in here["hosts"] else []}
         elif operation in ("stop-instances", "start-instances"):
             host = next(host for host in here["hosts"].values() if host["InstanceId"] == option["--instance-ids"])
             host["State"]["Name"] = "stopped" if operation.startswith("stop") else "running"
+            if operation.startswith("start"):
+                host["LaunchTime"] = clean_account.now().isoformat()
+        elif operation == "describe-clusters":
+            answer = {"clusters": [{"clusterName": name, "status": "ACTIVE"} for name in rest[rest.index("--clusters") + 1:]]
+                      if here["reports"] is not None else []}
         elif operation == "list-services":
             answer = {"serviceArns": ["huellamap-qa-identity"] if here["reports"] is not None else []}
         elif operation == "update-service":
@@ -312,7 +334,8 @@ class World:
             here["running"], here["reports"] = [], 0
         elif operation == "describe-services":
             names = rest[rest.index("--services") + 1:]
-            answer = {"services": [{"serviceName": name, "taskDefinition": name} for name in names]}
+            answer = {"services": [{"serviceName": name, "taskDefinition": name, "desiredCount": here["reports"],
+                                    "runningCount": len(here["running"]), "pendingCount": 0} for name in names]}
         elif operation == "describe-task-definition":
             name = {"reports": "reports"}.get(option["--task-definition"], option["--task-definition"].rsplit("-", 1)[-1])
             images = here["state"][f"clean-platform/{self.environment}.tfstate"]["release_images"]
@@ -444,6 +467,7 @@ class World:
         response.status = 200
         return response
 
+    error, expires_at = b"An error occurred (ExpiredToken) when calling an operation", float("inf")
     environment, wrong_image, snapshot_status, balancers = "qa", None, "available", ("another-project",)
 
     def resolve(self, name):
@@ -488,11 +512,20 @@ class CleanAccountTest(unittest.TestCase):
         def account(this, *args, **kwargs):
             original(this, *args, **kwargs)
             this.work = self.root / "work" / this.work.name
+            if self.new_session:
+                this.work.mkdir(parents=True, exist_ok=True)
+                (this.work / "session.json").write_text(json.dumps({"reserve": 10, "recorded": now().isoformat(), "ends": (
+                    now() + datetime.timedelta(minutes=239)).isoformat()}))
 
-        # Every reading of the clock is one minute later, so two backups never have the same name.
-        clock = (datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc) + datetime.timedelta(minutes=n) for n in itertools.count())
+        # Every reading of the clock is one second later, so two backups never have the same name.
+        self.clock, self.new_session = datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc), True
+
+        def now():
+            self.clock += datetime.timedelta(seconds=1)
+            return self.clock
+
         for target, name, value in (
-                (clean_account, "now", lambda: next(clock)),
+                (clean_account, "now", now),
                 (subprocess, "run", self.world.run), (clean_account.shutil, "which", which), (clean_account.time, "sleep", lambda _s: None),
                 (clean_account.urllib.request, "urlopen", self.world.urlopen), (clean_account, "resolve", self.world.resolve),
                 (clean_account, "script", script), (clean_account.Account, "__init__", account)):
@@ -1065,6 +1098,7 @@ class DisposableTest(CleanAccountTest):
             with patch.object(World, target, rows), self.assertRaisesRegex(SystemExit, "real resources|must stay"):
                 self.run_main("split", FIRST, "--apply")
             self.assertEqual(self.here["state"], {"clean-platform/qa.tfstate": original})
+        start()
         self.world.calls = 0
         self.run_main("split", FIRST, "--apply")
         total = self.world.calls
@@ -1086,6 +1120,301 @@ class DisposableTest(CleanAccountTest):
                 self.assertFalse([key for key in self.here["state"] if "rehearsal" in key])
         with self.assertRaisesRegex(SystemExit, "not running"):
             self.run_main("ready", FIRST)
+
+    # --- Session ---
+    def session(self, remaining, *args):
+        """From here the time is real: nothing records a new session by itself."""
+        self.new_session = False
+        return self.run_main("session", FIRST, "--remaining", remaining, *args)
+
+    def guards(self):
+        return [json.loads(line) for line in (self.root / "work" / f"qa-{FIRST}" / "guards.log").read_text(encoding="utf-8").splitlines()]
+
+    def contained(self):
+        here = self.here
+        self.assertEqual((here["database"], here["running"], here["reports"]), ("stopped", [], 0))
+        self.assertEqual({host["State"]["Name"] for host in here["hosts"].values()}, {"stopped"})
+        self.assertEqual(self.world.destroyed, 0)
+
+    def test_nothing_long_starts_without_time_to_destroy_it(self):
+        self.install()
+        applied = len(self.world.applied)
+        self.session("0:55")
+        for command in (("up",), ("events", "--set", "outbox=off"), ("ready", "--minutes", "30")):
+            with self.subTest(command=command), self.assertRaisesRegex(SystemExit, "not enough session time"):
+                self.run_main(command[0], FIRST, *command[1:])
+        self.run_main("ready", FIRST)
+        self.assertEqual(len(self.world.applied), applied)
+        self.assertEqual((self.progress()["lifecycle"], self.here["database"]), ("up", "available"))
+        blocked = [row for row in self.guards() if not row["allowed"]]
+        self.assertEqual([row["operation"] for row in blocked], ["up", "events", "deployment"])
+        self.assertTrue(all(row["time"].startswith("2026-01-02T") and "minutes left" in row["reason"] for row in blocked))
+
+    def test_an_unknown_or_finished_session_allows_nothing(self):
+        self.install()
+        self.session("4:00")
+        self.clock += datetime.timedelta(hours=5)
+        for command in (("ready",), ("up",), ("down", "--output", self.root / "x")):
+            with self.assertRaisesRegex(SystemExit, "recorded session ended"):
+                self.run_main(command[0], FIRST, *command[1:])
+        self.here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"].pop("bootstrap/qa-session.json")
+        (self.root / "work" / f"qa-{FIRST}" / "session.json").unlink()
+        with self.assertRaisesRegex(SystemExit, "is not recorded"):
+            self.run_main("ready", FIRST)
+        self.assertEqual(self.world.destroyed, 0)
+        for wrong in ("4:30", "0:00", "soon"):
+            with self.assertRaises(SystemExit):
+                self.session(wrong)
+        with self.assertRaisesRegex(SystemExit, "time zone"):
+            self.run_main("session", FIRST, "--ends", "2026-01-02T08:00:00")
+
+    def test_a_short_teardown_makes_the_backup_first_and_does_not_destroy(self):
+        self.install()
+        # Enough for the backup. It then takes longer than expected.
+        self.session("0:40")
+        backup = clean_account.Account.backup
+
+        def slow(*args, **kwargs):
+            result = backup(*args, **kwargs)
+            self.clock += datetime.timedelta(minutes=15)
+            return result
+        with patch.object(clean_account.Account, "backup", slow), self.assertRaisesRegex(SystemExit, "backup is verified, but there is no time"):
+            self.down()
+        self.contained()
+        self.assertEqual(len(self.rehearsed), 1)
+        self.assertEqual([(row["operation"], row["allowed"]) for row in self.guards()][-4:],
+                         [("verified backup", True), ("complete teardown", False), ("destruction", False), ("contain", True)])
+        # The next session starts the hosts, so something could write: the backup is made again.
+        self.world.aws(["ec2", "start-instances", "--instance-ids", self.here["hosts"]["data"]["InstanceId"]], None, {})
+        self.session("3:55")
+        self.assertEqual(self.down(), 0)
+        self.assertEqual((len(self.rehearsed), self.world.destroyed, self.progress()["contained"]), (2, 1, None))
+        self.assertEqual(self.run_main("up", FIRST), 0)
+
+    def test_a_destruction_that_runs_out_of_time_continues_in_the_next_session(self):
+        self.install()
+        self.session("1:00")
+
+        def fails(_account, *_args, **_options):
+            self.clock += datetime.timedelta(minutes=45)
+            return subprocess.CompletedProcess([], 1)
+        release = clean_account.Account.release_database
+
+        def released(account):
+            release(account)
+            patcher.start()
+        patcher = patch.object(clean_account.Account, "apply_plan", fails)
+        with patch.object(clean_account.Account, "release_database", released), self.assertRaisesRegex(SystemExit, "destruction is not finished"):
+            self.down()
+        patcher.stop()
+        self.contained()
+        self.assertTrue(self.progress()["destroying"])
+        self.session("3:55")
+        with self.assertRaisesRegex(SystemExit, "teardown is not finished"):
+            self.run_main("up", FIRST)
+        # RDS is stopped, so it must start before Terraform can delete it.
+        self.assertEqual(self.down(), 0)
+        self.assertEqual((len(self.rehearsed), self.world.destroyed), (1, 1), "nothing could write, so the same backup is used")
+
+    def test_without_time_for_a_backup_it_only_contains(self):
+        self.install()
+        self.session("0:20")
+        self.refused("no time for a verified backup")
+        self.contained()
+        self.assertEqual((self.rehearsed, self.here["snapshots"]), ([], []))
+        with self.assertRaisesRegex(SystemExit, "not running"):
+            self.run_main("ready", FIRST)
+        self.session("3:55")
+        self.assertEqual(self.run_main("up", FIRST), 0, "it can also be started again")
+        self.assertEqual({host["State"]["Name"] for host in self.here["hosts"].values()}, {"running"})
+
+    def test_containment_deletes_load_balancers_only_when_asked(self):
+        self.install()
+        self.world.balancers = ("huellamap-qa-alb", "huellamap-prod-alb", "another-project")
+        self.run_main("contain", FIRST)
+        self.contained()
+        self.assertEqual(len(self.world.balancers), 3)
+        with patch.object(World, "gh", lambda *_: (b"", 1)):
+            self.run_main("contain", FIRST, "--delete-load-balancers")
+        self.assertIn("running deployments are unknown", self.output)
+        self.assertEqual(self.world.balancers, ("huellamap-prod-alb", "another-project"))
+        self.assertEqual(self.down(), 0)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.run_main("contain", FIRST, environment="prod")
+
+    def test_containment_waits_for_the_real_states(self):
+        self.install()
+        # The first requests do nothing, so they must be repeated.
+        self.world.ignored = {"stop-instances": 2, "stop-db-instance": 3, "update-service": 1}
+        self.assertEqual(self.run_main("contain", FIRST), 0)
+        self.contained()
+        self.assertIn("AWS confirms", self.output)
+        self.assertTrue(self.progress()["contained"]["confirmed"])
+
+    def test_containment_never_claims_what_aws_does_not_confirm(self):
+        self.install()
+        self.world.ignored = {"stop-db-instance": 10 ** 6}
+        with patch.object(clean_account.time, "sleep", lambda seconds: setattr(self, "clock", self.clock + datetime.timedelta(seconds=seconds))):
+            self.assertEqual(self.run_main("contain", FIRST), 1)
+            self.assertIn("AWS still reports RDS (available)", self.output)
+            self.assertNotIn("AWS confirms", self.output)
+            self.assertIsNone(self.progress()["contained"]["confirmed"])
+            self.session("0:20")
+            self.refused("NOT confirmed as stopped")
+        # The session ends while it waits.
+        self.session("0:20")
+        with patch.object(clean_account.time, "sleep", lambda _s: setattr(self.world, "valid", False)), self.assertRaisesRegex(SystemExit, "expired"):
+            self.run_main("contain", FIRST)
+        self.assertRegex(self.guards()[-1]["reason"], "NOT confirmed: RDS")
+        self.assertFalse(self.guards()[-1]["allowed"])
+
+    def test_hosts_that_a_new_session_restarts_are_not_waited_for_again(self):
+        self.install()
+        self.down()
+        with patch.object(clean_account.Account, "migrate_reports", side_effect=SystemExit("interrupted")), self.assertRaises(SystemExit):
+            self.run_main("up", FIRST)
+        state = self.progress()
+        self.assertEqual(state["stage"], "services")
+        for host in self.here["hosts"].values():
+            self.world.aws(["ec2", "start-instances", "--instance-ids", host["InstanceId"]], None, {})
+        waited = []
+        original = clean_account.Account.parameters
+        with patch.object(clean_account.Account, "parameters", lambda this, names, since=None: waited.append(since) or original(this, names, since)):
+            self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertIn(clean_account.moment(CREATED), waited)
+
+    def test_a_failed_verification_blocks_and_alerts(self):
+        self.install()
+        sent = []
+        self.world.damage = {"reports.dump": b"PGDMP changed"}
+        original = self.world.urlopen
+
+        def urlopen(request, **options):
+            if getattr(request, "full_url", "") == "https://alerts.example/hook":
+                sent.append(json.loads(request.data)["text"])
+                raise OSError("the alert service is down")
+            return original(request, **options)
+        with patch.dict(os.environ, {"HUELLAMAP_ALERT_WEBHOOK": "https://alerts.example/hook"}), \
+                patch.object(clean_account.urllib.request, "urlopen", urlopen):
+            self.refused("does not match its hashes")
+        self.assertEqual((self.guards()[-1]["operation"], self.guards()[-1]["allowed"]), ("destruction", False))
+        self.assertRegex(sent[-1], "destruction was blocked, the backup was not verified")
+
+    def test_expired_credentials_and_a_finished_session_are_different(self):
+        self.install()
+        self.session("3:00")
+        self.world.valid = False
+        for error, hours, message in (
+                (b"An error occurred (ExpiredToken) when calling the ListObjectsV2 operation", 0, "credentials .* expired, but the session has"),
+                (b"explicit deny in an identity-based policy: arn:aws:iam::1:policy/voc-cancel-cred", 0, "lab was probably stopped"),
+                (b"An error occurred (ExpiredToken) when calling the ListObjectsV2 operation", 4, "Academy session ended at")):
+            self.world.error, self.clock = error, self.clock + datetime.timedelta(hours=hours)
+            with self.subTest(message=message), self.assertRaisesRegex(SystemExit, message):
+                self.down()
+        self.run_main("session", FIRST)
+        self.assertIn("The session has ended", self.output, "the time is known without AWS")
+        # A resource that does not exist is not a problem of the credentials.
+        self.assertIsNone(clean_account.Account("qa", FIRST).explain("An error occurred (404): Not Found"))
+
+    def test_credentials_that_expire_at_any_moment_lose_nothing(self):
+        """Every later call fails too, also the ones that clean up. This is the real end of a session."""
+        self.install()
+        start, balancers = copy.deepcopy(self.world.accounts), self.world.balancers
+        self.world.calls = 0
+        self.down()
+        total = self.world.calls
+        for step in range(2, total + 1, 3):
+            self.world.accounts = copy.deepcopy(start)
+            self.here, self.world.destroyed, self.world.balancers = self.world.accounts[FIRST], 0, balancers
+            self.world.calls, self.world.expires_at, self.world.valid = 0, step, True
+            with self.subTest(step=step):
+                try:
+                    self.down()
+                except SystemExit as error:
+                    # The second one is a temporary bucket, which the next run deletes.
+                    self.assertRegex(str(error), "credentials .* expired|CLEANUP NOT CONFIRMED")
+                self.world.expires_at, self.world.valid = float("inf"), True
+                if self.world.destroyed:
+                    self.assertTrue(self.here["snapshots"])
+                self.unlock()
+                self.assertEqual(self.down(), 0)
+                self.assertEqual((self.world.destroyed, self.progress()["lifecycle"]), (1, "down"))
+                self.assertNotIn(f"huellamap-restore-qa-{FIRST}", self.here["buckets"])
+
+    def test_an_abandoned_teardown_never_reuses_its_old_backup(self):
+        self.install()
+        self.session("0:40")
+        with patch.object(clean_account.Account, "preserve_evidence", side_effect=SystemExit("stop here")), self.assertRaises(SystemExit):
+            self.down()
+        self.session("3:55")
+        # The services run again and can write, but "up" does not finish.
+        with patch.object(clean_account.Account, "verify", side_effect=SystemExit("interrupted")), self.assertRaises(SystemExit):
+            self.run_main("up", FIRST)
+        self.assertEqual(self.down(), 0)
+        self.assertEqual(len(self.rehearsed), 2)
+
+    def test_a_reconstruction_without_time_can_be_destroyed_and_repeated(self):
+        self.install()
+        self.down()
+        self.session("1:05")
+        databases = clean_account.Account.databases
+
+        def slow(*args):
+            databases(*args)
+            self.clock += datetime.timedelta(minutes=40)
+        with patch.object(clean_account.Account, "databases", slow), self.assertRaisesRegex(SystemExit, "no time to destroy it"):
+            self.run_main("up", FIRST)
+        self.assertNotIn("data", self.here["hosts"])
+        self.assertEqual(self.down(), 0)
+        self.assertEqual((len(self.rehearsed), self.world.destroyed), (1, 2), "nothing wrote, so the same backup is used")
+        self.session("3:55")
+        self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertIn("Restored data verified", self.output)
+
+    def test_the_remains_of_an_interrupted_terraform_are_repaired(self):
+        self.install()
+        bucket = self.here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"]
+        stacks = [self.root / name for name in ("platform", "persistent")]
+        for folder in stacks:
+            folder.mkdir()
+        state = self.here["state"]["clean-platform/qa.tfstate"]
+        state.update(lineage="one", serial=4)
+        with patch.object(clean_account, "STACK", stacks[0]), patch.object(clean_account, "PERSISTENT_STACK", stacks[1]):
+            file = stacks[0] / "errored.tfstate"
+            for lineage, serial, message in (("other", 9, "belongs to another environment"), ("one", 5, None), ("one", 3, None)):
+                bucket["clean-platform/qa.tfstate.tflock"] = (json.dumps({"ID": "lock-1", "Who": "me"}).encode(), None)
+                file.write_text(json.dumps({**state, "serial": serial, "lineage": lineage, "saved": serial}), encoding="utf-8")
+                before = copy.deepcopy(self.here["state"]["clean-platform/qa.tfstate"])
+                with self.subTest(lineage=lineage, serial=serial), patch.object(clean_account.Account, "events", lambda *_: None):
+                    if message:
+                        with self.assertRaisesRegex(SystemExit, message):
+                            self.run_main("events", FIRST, "--set", "outbox=on")
+                        self.assertTrue(file.is_file())
+                    else:
+                        self.run_main("events", FIRST, "--set", "outbox=on")
+                        self.assertFalse(file.is_file())
+                    found = self.here["state"]["clean-platform/qa.tfstate"]
+                    self.assertEqual(found.get("saved"), 5 if serial == 5 else before.get("saved"))
+                    self.assertNotIn("clean-platform/qa.tfstate.tflock", bucket)
+
+    def test_the_watch_warns_without_aws(self):
+        self.install()
+        self.session("1:30")
+        self.world.valid = False
+        with patch.object(clean_account.time, "sleep", lambda _s: setattr(self, "clock", self.clock + datetime.timedelta(minutes=5))):
+            calls = self.world.calls
+            self.run_main("session", FIRST, "--watch")
+        self.assertEqual(self.world.calls, calls)
+        order = [self.output.index(text) for text in ("prepare \"down\"", "Start \"down\" within", "start \"down\" NOW", "session has ended")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(self.output.count("\a"), 4)
+
+    def test_estimates_learn_from_real_runs(self):
+        rules = clean_account.script("academy_session")
+        self.assertEqual(rules.estimate([], "stop", "backup", "destroy"), 40)
+        rows = [{"steps": {"backup": value}} for value in (90, 24, 20, 22)]
+        self.assertEqual(rules.estimate(rows, "backup"), 30)
+        self.assertEqual(rules.estimate([{"steps": {"backup": 0.1}}], "backup"), 10)
 
     def test_every_resource_type_is_classified(self):
         self.assertFalse(disposable.DISPOSABLE & disposable.PERSISTENT)

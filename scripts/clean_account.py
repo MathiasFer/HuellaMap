@@ -14,6 +14,8 @@ Only for QA, which is destroyed between the sessions of AWS Academy (docs/epheme
   ready    --environment qa --account ID             fails if QA is not running, for the workflows
   inputs   --environment qa --account ID             Terraform input for the workflows, without images or secrets
   unlock   --environment qa --account ID             remove the lock of a computer that stopped
+  session  --environment qa --account ID [--remaining HH:MM] [--watch]   record the end of the lab session, or show the time left
+  contain  --environment qa --account ID [--delete-load-balancers]   stop what costs money when a teardown cannot finish
 
 "up" can be repeated at any time. It continues where it stopped, and with a new --release it updates the services.
 Everything that depends on the account is calculated from --account or read from AWS; nothing is written in Git.
@@ -71,6 +73,7 @@ BROKER_PARAMETERS = tuple(
 N8N_KEY = "automation/N8N_ENCRYPTION_KEY"
 GROQ_KEY = "reports-service/ecs/GROQ_API_KEY"
 DNS_TOKEN = "dns/DYNV6_TOKEN"
+HOSTS = ("data", "storage-broker-primary", "storage-broker-secondary")
 HOST_READY = "data/host-ready"
 RELEASES = "app/releases"
 DATABASE_ADDRESS = "module.postgres_rds[0].aws_db_instance.this"
@@ -99,6 +102,11 @@ def moment(value):
         else datetime.datetime.fromisoformat(value)
 
 
+def failure(command, result):
+    lines = (result.stderr or b"").decode(errors="replace").strip().splitlines()
+    return SystemExit(f"{' '.join(command[:3])} failed" + (f": {lines[-1][:300]}" if lines else ""))
+
+
 def execute(command, data=None, show=False, env=None, check=True):
     """Run a program. Its output is captured unless show is set, and errors never repeat the arguments."""
     program = shutil.which(command[0])
@@ -108,8 +116,7 @@ def execute(command, data=None, show=False, env=None, check=True):
     result = subprocess.run([program, *command[1:]], input=data, stdout=pipe, stderr=pipe,
                             env={**os.environ, **(env or {})}, check=False)
     if check and result.returncode:
-        lines = [] if show else (result.stderr or b"").decode(errors="replace").strip().splitlines()
-        raise SystemExit(f"{' '.join(command[:3])} failed" + (f": {lines[-1][:300]}" if lines else ""))
+        raise failure(command, result)
     return result
 
 
@@ -367,15 +374,148 @@ class Account:
         # PROD is permanent: it keeps one state and has no teardown.
         self.disposable = environment == "qa"
         self.names = f"{self.project}-{environment}"
+        self.building = self.locked = False
         # One folder per account, so Terraform never mixes the settings of two accounts.
         self.work = ROOT / ".bootstrap" / f"{environment}-{account}"
 
     # --- AWS ---------------------------------------------------------------------------------------------------------
     def aws(self, *args, data=None, raw=False, check=True):
-        result = execute(["aws", "--region", self.region, "--output", "json", *args], data=data, check=check)
+        command = ["aws", "--region", self.region, "--output", "json", *args]
+        result = execute(command, data=data, check=False)
         if result.returncode:
+            # Never confuse a missing resource with credentials that stopped working.
+            self.explain((result.stderr or b"").decode(errors="replace"))
+            if check:
+                raise failure(command, result)
             return None
         return result.stdout if raw else json.loads(result.stdout or b"{}")
+
+    # --- Academy session ---------------------------------------------------------------------------------------------
+    @property
+    def rules(self):
+        return script("academy_session")
+
+    def explain(self, error):
+        """Stop with the real cause if the error comes from the credentials or from the end of the session. Needs no AWS."""
+        kind = self.rules.problem(error)
+        if not kind:
+            return
+        record = self.local_session()
+        left = self.rules.minutes_between(now(), moment(record["ends"])) if record else None
+        again = "Nothing was lost: repeat the same command. If it says that another operation is running, use unlock first."
+        if left is not None and left <= 0:
+            cause = (f"The Academy session ended at {record['ends']}. Start the lab again, copy its new credentials and record the new "
+                     "session.")
+        elif kind == "denied":
+            cause = ("AWS denies these credentials. The lab was probably stopped before its time" + (
+                f" ({left} minutes were left)" if left else "") + ". Check it in the lab page.")
+        else:
+            cause = f"The AWS credentials of account {self.account} are missing or expired" + (
+                f", but the session has {left} minutes left. Copy them again from the lab page." if left else
+                ". Copy them again from the lab page, and check there that the session continues.")
+        raise SystemExit(f"{cause} {again}")
+
+    def probe(self):
+        """After a failed Terraform command, whose output is not captured."""
+        self.aws("s3api", "head-bucket", "--bucket", self.state_bucket, raw=True, check=False)
+
+    def local_session(self):
+        file = self.work / "session.json"
+        return json.loads(file.read_bytes()) if file.is_file() else None
+
+    def session(self):
+        """The newest record, of this computer or of another one. The workflows read the copy in S3."""
+        key, local = f"bootstrap/{self.environment}-session.json", self.local_session()
+        stored = self.stored(key)
+        shared = json.loads(stored) if stored else None
+        if local and (not shared or moment(local["recorded"]) > moment(shared["recorded"])):
+            self.aws("s3", "cp", "-", f"s3://{self.state_bucket}/{key}", "--sse", "AES256", "--only-show-errors",
+                     data=json.dumps(local).encode(), raw=True)
+            return local
+        if shared and shared["recorded"] != (local or {}).get("recorded"):
+            self.keep_session(shared)
+        return shared
+
+    def keep_session(self, record):
+        self.work.mkdir(parents=True, exist_ok=True)
+        (self.work / "session.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def remaining(self):
+        """Minutes until the end of the session, without the reserve. An unknown or finished session allows nothing."""
+        record = self.session()
+        left = self.rules.minutes_between(now(), moment(record["ends"])) if record else 0
+        if left <= 0:
+            reason = f"the recorded session ended at {record['ends']}" if record else "the end of the Academy session is not recorded"
+            self.decide("session", False, reason)
+            raise SystemExit(f"This cannot continue, because {reason}. Copy the remaining time of the lab page:\n  python "
+                             f"scripts/clean_account.py session --environment {self.environment} --account {self.account} --remaining HH:MM")
+        return left - record["reserve"]
+
+    def estimate(self, *steps):
+        return self.rules.estimate(self.state.get("timings", []), *steps)
+
+    def teardown_minutes(self):
+        return self.estimate("stop", "backup", "destroy")
+
+    def enough(self, operation, needed):
+        left = self.remaining()
+        return self.decide(operation, left >= needed, f"{left} usable minutes left and about {needed} needed")
+
+    def decide(self, operation, allowed, reason):
+        """Every decision of a guard is printed and kept with its time. A refusal also reaches the operator."""
+        row = {"time": now().isoformat(timespec="seconds"), "operation": operation, "allowed": allowed, "reason": reason}
+        print(f"{row['time']} guard {operation}: {'allowed' if allowed else 'BLOCKED'}, {reason}", flush=True)
+        self.work.mkdir(parents=True, exist_ok=True)
+        with (self.work / "guards.log").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(row) + "\n")
+        if not allowed:
+            self.alert(f"{self.environment.upper()}: {operation} was blocked, {reason}")
+        return allowed
+
+    def alert(self, text):
+        """Bell, and optionally an https webhook of the operator (for example n8n or a chat). It never stops an operation."""
+        print(f"\a{text}", flush=True)
+        address = os.environ.get("HUELLAMAP_ALERT_WEBHOOK", "")
+        if address.startswith("https://"):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(address, json.dumps({"text": text}).encode(), {
+                        "Content-Type": "application/json"}), timeout=10):
+                    pass
+            except (OSError, ValueError):
+                print("The alert could not be sent to the webhook")
+
+    def record_session(self, remaining, ends, reserve):
+        end = self.rules.end_of_session(now(), remaining, ends)
+        record = {"ends": end.isoformat(timespec="seconds"), "recorded": now().isoformat(timespec="microseconds"), "reserve": reserve}
+        # First on this computer, so an expired credential does not lose it.
+        self.keep_session(record)
+        self.preflight()
+        if self.aws("s3api", "head-bucket", "--bucket", self.state_bucket, check=False, raw=True) is not None:
+            self.load()
+            self.session()
+        self.keep_session({**record, "teardown": self.teardown_minutes()})
+
+    def show_session(self):
+        """Without AWS: it must also work when the credentials do not."""
+        record = self.local_session()
+        if not record:
+            raise SystemExit("This computer has no recorded session. Use --remaining HH:MM")
+        left, needed = self.rules.minutes_between(now(), moment(record["ends"])), record.get("teardown", self.teardown_minutes()) + record["reserve"]
+        limit = moment(record["ends"]) - datetime.timedelta(minutes=needed)
+        print(f"Session until {record['ends']}: {max(left, 0)} minutes left. Start \"down\" before {limit.isoformat(timespec='minutes')} "
+              f"(about {needed} minutes with the reserve)", flush=True)
+        return self.rules.warnings(left, needed)
+
+    def watch_session(self):
+        last = None
+        while True:
+            warning = self.show_session()
+            if warning and warning[0] != last:
+                last = warning[0]
+                self.alert(warning[1])
+            if last == 0:
+                return
+            time.sleep(60)
 
     def preflight(self, *programs):
         for program in ("aws", *programs):
@@ -383,8 +523,7 @@ class Account:
                 raise SystemExit(f"{program} is not installed")
         identity = self.aws("sts", "get-caller-identity", check=False)
         if identity is None:
-            raise SystemExit(f"The AWS credentials are missing or expired. Refresh the ones of account {self.account} and "
-                             "repeat the same command. Nothing was lost.")
+            raise SystemExit("AWS does not answer. Check the connection and repeat the same command. Nothing was lost.")
         if identity["Account"] != self.account:
             raise SystemExit(f"These credentials belong to account {identity['Account']}, not to {self.account}.\n"
                              f"If the account was replaced, repeat the command with --account {identity['Account']}. "
@@ -403,12 +542,15 @@ class Account:
         if versions:
             self.aws("s3api", "put-bucket-versioning", "--bucket", name, "--versioning-configuration", "Status=Enabled")
 
-    def load(self):
-        """No progress file means a new installation. Any other error must not look like one."""
-        key = f"bootstrap/{self.environment}.json"
+    def stored(self, key):
+        """Content of an object of the state bucket, or None. Any other error must not look like a missing object."""
         rows = self.aws("s3api", "list-objects-v2", "--bucket", self.state_bucket, "--prefix", key).get("Contents", [])
-        self.state = json.loads(self.aws("s3", "cp", f"s3://{self.state_bucket}/{key}", "-", "--only-show-errors", raw=True)) \
-            if any(row["Key"] == key for row in rows) else {}
+        return self.aws("s3", "cp", f"s3://{self.state_bucket}/{key}", "-", "--only-show-errors", raw=True) \
+            if any(row["Key"] == key for row in rows) else None
+
+    def load(self):
+        """No progress file means a new installation."""
+        self.state = json.loads(self.stored(f"bootstrap/{self.environment}.json") or b"{}")
         return self.state
 
     def save(self, **changes):
@@ -418,6 +560,9 @@ class Account:
 
     @contextlib.contextmanager
     def step(self, name):
+        if self.building and not self.enough(f"up, step {name}", self.teardown_minutes()):
+            raise SystemExit("The reconstruction stopped here, because continuing would leave no time to destroy it. Use \"down\" now, or "
+                             "\"contain\" if it refuses. With a new session, \"up\" continues.")
         began = time.monotonic()
         yield
         self.steps[name] = round((time.monotonic() - began) / 60, 1)
@@ -435,9 +580,7 @@ class Account:
         return f"bootstrap/{self.environment}.lock"
 
     def lock_holder(self):
-        rows = self.aws("s3api", "list-objects-v2", "--bucket", self.state_bucket, "--prefix", self.lock).get("Contents", [])
-        return json.loads(self.aws("s3", "cp", f"s3://{self.state_bucket}/{self.lock}", "-", "--only-show-errors", raw=True)) \
-            if any(row["Key"] == self.lock for row in rows) else None
+        return json.loads(self.stored(self.lock) or b"null")
 
     @contextlib.contextmanager
     def exclusive(self, operation):
@@ -460,27 +603,43 @@ class Account:
                              f"\"{holder['operation']}\" is running since {holder['started']}. If that computer stopped, use the "
                              "unlock command and then repeat the interrupted operation.")
         try:
-            self.no_deployments()
+            self.no_deployments(operation)
+            self.locked = True
             yield
         finally:
-            self.aws("s3api", "delete-object", "--bucket", self.state_bucket, "--key", self.lock, raw=True)
+            self.locked = False
+            try:
+                self.aws("s3api", "delete-object", "--bucket", self.state_bucket, "--key", self.lock, raw=True)
+            except SystemExit:
+                # The first error is the one that matters.
+                print("WARNING: the lock could not be removed. With new credentials, use the unlock command before repeating this one.")
 
-    def no_deployments(self):
+    def no_deployments(self, operation):
         origin = execute(["git", "-C", str(ROOT), "remote", "get-url", "origin"]).stdout.decode()
         repository = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?\s*$", origin)
         if not repository:
             raise SystemExit("The origin of this repository is not in GitHub, so the running deployments are unknown")
-        runs = script("disposable").running_deployments(lambda *args: execute(["gh", *args]).stdout.decode(), repository[1])
+        try:
+            runs = script("disposable").running_deployments(lambda *args: execute(["gh", *args]).stdout.decode(), repository[1])
+        except SystemExit as error:
+            if operation != "contain":
+                raise
+            # It only stops things, so a deployment could fail but nothing is lost. Waiting would cost money.
+            print(f"WARNING: the running deployments are unknown ({error})")
+            return
         if runs:
             raise SystemExit("A deployment is running or waits for an approval. Finish or cancel it first:\n  " + "\n  ".join(runs))
 
-    def ready(self):
-        """For the workflows: they must not deploy to an environment that is down or that somebody is changing."""
+    def ready(self, minutes=0):
+        """For the workflows: they must not deploy to an environment that is down or that somebody is changing, nor use the time
+        that a teardown needs."""
         holder, lifecycle = self.lock_holder(), self.state.get("lifecycle", "not separated yet")
         if holder:
             raise SystemExit(f"\"{holder['operation']}\" is running since {holder['started']}. Do not deploy now.")
         if lifecycle != "up":
             raise SystemExit(f"{self.environment.upper()} is not running ({lifecycle}). Rebuild it with \"up\" before deploying.")
+        if not self.enough("deployment", minutes + self.teardown_minutes()):
+            raise SystemExit("There is not enough session time for this deployment and a verified teardown. Deploy in the next session.")
         print(f"{self.environment.upper()} is running and nobody is changing it")
 
     def parameters(self, names, since=None):
@@ -516,6 +675,28 @@ class Account:
             "bucket": self.state_bucket, "key": self.state_key(layer, suffix), "region": self.region,
             "encrypt": True, "use_lockfile": True, "allowed_account_ids": [self.account]}.items()), encoding="utf-8")
         self.terraform("init", "-input=false", "-reconfigure", f"-backend-config={backend}", layer=layer)
+        if self.locked and not suffix:
+            self.repair_state(layer)
+
+    def repair_state(self, layer):
+        """What a Terraform command leaves when its credentials expire: its lock, and the state that it could not upload.
+        This process has the lock of the environment and no deployment is running, so nobody else is using them."""
+        lock = self.stored(self.state_key(layer) + ".tflock")
+        if lock:
+            holder = json.loads(lock)
+            self.confirm(f"An interrupted Terraform command left the lock of the {layer} state ({holder.get('Who')}, {holder.get('Created')}). "
+                         "Remove it?")
+            self.terraform("force-unlock", "-force", holder["ID"], layer=layer)
+        file = (STACK if layer == "platform" else PERSISTENT_STACK) / "errored.tfstate"
+        if file.is_file():
+            # Without it, Terraform would create again the resources that it had already created.
+            saved, remote = json.loads(file.read_bytes()), json.loads(self.terraform("state", "pull", layer=layer).stdout or b"{}")
+            if saved.get("lineage") != remote.get("lineage"):
+                raise SystemExit(f"{file} belongs to another environment or to a first installation. Review it by hand before continuing")
+            if saved["serial"] > remote["serial"]:
+                self.terraform("state", "push", str(file), layer=layer)
+                print(f"Recovered the {layer} state of the interrupted command")
+            file.replace(self.work / f"errored-{layer}-{saved['serial']}.tfstate")
 
     def state_key(self, layer, suffix=""):
         return f"clean-{layer}/{self.environment}{suffix}.tfstate"
@@ -527,6 +708,7 @@ class Account:
         result = self.terraform("plan", "-input=false", "-no-color", "-lock-timeout=120s", "-detailed-exitcode",
                                 f"-var-file={file}", f"-out={self.work / 'plan'}", *options, check=False, layer=layer)
         if result.returncode not in (0, 2):
+            self.explain(result.stderr.decode(errors="replace"))
             raise SystemExit("Terraform plan failed:\n" + result.stderr.decode(errors="replace")[-3000:])
         if result.returncode == 0:
             return None
@@ -548,8 +730,13 @@ class Account:
             raise SystemExit("Nothing was applied. Repeat the command to continue.")
 
     def apply_plan(self, layer="platform", check=True):
-        return self.terraform("apply", "-input=false", "-no-color", "-lock-timeout=120s", str(self.work / "plan"),
-                              show=True, layer=layer, check=check)
+        result = self.terraform("apply", "-input=false", "-no-color", "-lock-timeout=120s", str(self.work / "plan"),
+                                show=True, layer=layer, check=False)
+        if result.returncode:
+            self.probe()
+            if check:
+                raise SystemExit("terraform apply failed. Read its message above and repeat the command: it continues from here")
+        return result
 
     def apply(self, stage):
         """Apply a stage, or the furthest one reached: going back would delete services."""
@@ -957,7 +1144,7 @@ class Account:
         vault.write("ssm/parameters.json", json.dumps(
             [{name: row[name] for name in ("Name", "Type", "Value")} for row in rows]).encode())
         states = [row["Key"] for row in self.aws("s3api", "list-objects-v2", "--bucket", self.state_bucket).get("Contents", [])
-                  if not row["Key"].endswith((".tflock", ".lock"))]
+                  if not row["Key"].endswith((".tflock", ".lock", "-session.json"))]
         for key in states:
             vault.write("tfstate/" + key.replace("/", "__"),
                         self.aws("s3", "cp", f"s3://{self.state_bucket}/{key}", "-", "--only-show-errors", raw=True))
@@ -1016,18 +1203,93 @@ class Account:
             self.aws("ec2", "wait", "instance-stopped", "--instance-ids", host["InstanceId"], raw=True)
         print("Services and data host stopped", flush=True)
 
-    def wake(self):
-        """Academy starts the hosts of a new session, but not a stopped database or a host stopped by an unfinished "down"."""
+    def start_database(self):
         if self.database_exists() and self.status_of_database() in ("stopping", "stopped"):
             self.wait_for_database("stopped")
             self.aws("rds", "start-db-instance", "--db-instance-identifier", self.database)
             print("Starting RDS", flush=True)
             self.wait_for_database("available")
         self.save(database_started=False)
-        host = self.instance("data")
-        if host and host["State"]["Name"] in ("stopping", "stopped"):
-            self.aws("ec2", "wait", "instance-stopped", "--instance-ids", host["InstanceId"], raw=True)
-            self.aws("ec2", "start-instances", "--instance-ids", host["InstanceId"])
+
+    def wake(self):
+        """Academy starts the hosts of a new session, but not a stopped database or a host stopped by "down" or "contain"."""
+        self.start_database()
+        for name in HOSTS:
+            host = self.instance(name)
+            if host and host["State"]["Name"] in ("stopping", "stopped"):
+                self.aws("ec2", "wait", "instance-stopped", "--instance-ids", host["InstanceId"], raw=True)
+                self.aws("ec2", "start-instances", "--instance-ids", host["InstanceId"])
+
+    def balancers(self):
+        return [row for row in self.aws("elbv2", "describe-load-balancers")["LoadBalancers"]
+                if row["LoadBalancerName"].startswith(f"{self.names}-")]
+
+    def still_active(self, balancers):
+        """{name: (state that AWS reports, request that stops it or None if it is already stopping)}. Empty when all is stopped."""
+        found = {}
+        # A cluster that does not exist is an answer. Any error stops here, so it never looks like "no services".
+        clusters = self.aws("ecs", "describe-clusters", "--clusters", f"{self.names}-identity-fargate", f"{self.names}-reports")["clusters"]
+        for cluster in (row["clusterName"] for row in clusters if row["status"] == "ACTIVE"):
+            names = self.aws("ecs", "list-services", "--cluster", cluster)["serviceArns"]
+            for row in self.aws("ecs", "describe-services", "--cluster", cluster, "--services", *names)["services"] if names else ():
+                running = row["runningCount"] + row["pendingCount"]
+                if row["desiredCount"] or running:
+                    found[f"service {row['serviceName']}"] = f"{row['desiredCount']} wanted, {running} running", (
+                        "ecs", "update-service", "--cluster", cluster, "--service", row["serviceName"], "--desired-count", "0"
+                    ) if row["desiredCount"] else None
+        for name in HOSTS:
+            host = self.instance(name)
+            if host and (state := host["State"]["Name"]) != "stopped":
+                found[f"host {name}"] = state, None if state == "stopping" else (
+                    "ec2", "stop-instances", "--instance-ids", host["InstanceId"])
+        if self.database_exists() and (state := self.status_of_database()) != "stopped":
+            # In any other state AWS refuses the request, so it waits until the database is available.
+            found["RDS"] = state, ("rds", "stop-db-instance", "--db-instance-identifier", self.database) if state == "available" else None
+        for row in self.balancers() if balancers else ():
+            found[f"load balancer {row['LoadBalancerName']}"] = "exists", (
+                "elbv2", "delete-load-balancer", "--load-balancer-arn", row["LoadBalancerArn"])
+        return found
+
+    def contain(self, balancers=False, minutes=20):
+        """Stop what costs money without deleting data. The requests take seconds; then it asks AWS until everything is really stopped,
+        and repeats the requests that did not work. True only if AWS confirms all of it. Deleting the load balancers is explicit."""
+        self.save(contained={"requested": now().isoformat(timespec="seconds"), "confirmed": None},
+                  **({"lifecycle": "stopping"} if self.state.get("lifecycle") == "up" else {}))
+        rows = self.balancers()
+        if rows and balancers:
+            self.confirm(f"Delete the load balancers {', '.join(row['LoadBalancerName'] for row in rows)}?")
+        record, deadline, seen = self.local_session(), now() + datetime.timedelta(minutes=minutes), {}
+        if record and moment(record["ends"]) > now():
+            deadline = min(deadline, moment(record["ends"]))
+        try:
+            while active := self.still_active(balancers):
+                for name, (state, request) in active.items():
+                    if seen.get(name) != state:
+                        print(f"  {name}: {state}", flush=True)
+                    if request:
+                        self.aws(*request, check=False, raw=True)
+                for name in set(seen) - set(active):
+                    print(f"  {name}: stopped", flush=True)
+                seen = {name: state for name, (state, _) in active.items()}
+                if now() >= deadline:
+                    break
+                time.sleep(15)
+        except SystemExit as error:
+            pending = ", ".join(f"{name} ({state})" for name, state in seen.items()) or "nothing was checked"
+            self.decide("contain", False, f"AWS stopped answering, so these are NOT confirmed: {pending}")
+            raise error
+        if active:
+            self.decide("contain", False, "AWS still reports " + ", ".join(f"{name} ({state})" for name, (state, _) in active.items()))
+            print("Repeat \"contain\" while the session continues, or check them in the AWS console.")
+        else:
+            self.save(contained={**self.state["contained"], "confirmed": now().isoformat(timespec="seconds")})
+            self.decide("contain", True, "AWS confirms that services, hosts and RDS are stopped"
+                        + (" and the load balancers are deleted" if balancers else ""))
+        if rows and not balancers:
+            print(f"  {len(rows)} load balancers still cost money. \"contain --delete-load-balancers\" deletes them")
+        print("Contained is not destroyed. Disks, snapshots and addresses still cost money, AWS starts RDS again after 7 days, and the "
+              "next lab session starts the hosts. Use \"down\" at the beginning of that session.")
+        return not active
 
     def verify_recovery(self):
         """The backup that will rebuild the environment, checked in AWS right before it is needed."""
@@ -1070,11 +1332,14 @@ class Account:
     def reusable_backup(self):
         """An interrupted teardown or reconstruction can keep its backup only if nothing could write after it."""
         recovery, lifecycle = self.state.get("recovery"), self.state.get("lifecycle")
-        if not recovery or recovery.get("verified"):
+        if not recovery:
             return False
-        # The services had not started, or the destruction already began.
-        if lifecycle == "starting" or self.state.get("destroying"):
+        # The destruction already began, or a reconstruction stopped before anything that writes existed. The stage matters: "up" after
+        # an abandoned teardown is also "starting", but its services can already have written.
+        if self.state.get("destroying") or (lifecycle == "starting" and self.state.get("stage") == STAGES[0]):
             return True
+        if recovery.get("verified"):
+            return False
         host = self.instance("data")
         return bool(lifecycle == "stopping" and not self.running_tasks() and host and host["State"]["Name"] == "stopped"
                     and moment(host["LaunchTime"]) < moment(recovery["created"]))
@@ -1090,6 +1355,8 @@ class Account:
         """Switch off the deletion protection. Terraform must change only that, and only here."""
         if not self.database_exists():
             return
+        # "contain" stops it, and a stopped instance cannot be changed.
+        self.start_database()
         values = self.variables(self.state["stage"])
         values["postgres_rds"]["deletion_protection"] = False
         self.wait_for_database("available")
@@ -1109,6 +1376,8 @@ class Account:
         folder = outside_repository(Path(output) / f"evidence-{stamp}")
         vault = Vault(folder)
         vault.write("destroy-plan.json", json.dumps(addresses, indent=2).encode())
+        if (self.work / "guards.log").is_file():
+            vault.write("guards.log", (self.work / "guards.log").read_bytes())
         for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
             # A cluster that an earlier attempt already destroyed has no services. Its evidence was saved by that attempt.
             names = (self.aws("ecs", "list-services", "--cluster", cluster, check=False) or {}).get("serviceArns", [])
@@ -1136,9 +1405,8 @@ class Account:
 
     def leftovers(self):
         """Resources of this environment that cost money and should not exist after a teardown."""
-        balancers = self.aws("elbv2", "describe-load-balancers")["LoadBalancers"]
-        rows = [row["LoadBalancerName"] for row in balancers if row["LoadBalancerName"].startswith(f"{self.names}-")]
-        rows += [name for name in ("data", "storage-broker-primary", "storage-broker-secondary") if self.instance(name)]
+        rows = [row["LoadBalancerName"] for row in self.balancers()]
+        rows += [name for name in HOSTS if self.instance(name)]
         return rows + ([self.database] if self.database_exists() else [])
 
     def persistent_present(self):
@@ -1168,25 +1436,35 @@ class Account:
             return
         if self.reusable_backup():
             print(f"Continuing with the backup {self.state['recovery']['stamp']}")
+            # The next reconstruction must compare it again.
+            self.save(recovery={**self.state["recovery"], "verified": False}, source="snapshot")
             # A new Academy session starts the hosts again.
             if self.instance("data"):
                 self.quiesce()
         else:
+            if not self.enough("verified backup", self.estimate("stop", "backup")):
+                self.give_up("There is no time for a verified backup, so nothing was destroyed.")
+            if not self.enough("complete teardown", self.teardown_minutes()):
+                print("The backup starts now. The destruction only starts if there is still time after it.", flush=True)
             # A refused plan must not cost a backup or stop any service.
             self.destroy_plan()
             self.save(lifecycle="stopping")
             with self.step("stop"):
                 self.quiesce()
-            with self.step("backup"):
-                folder = Path(output) / now().strftime("%Y%m%dT%H%M%SZ")
-                recovery = self.backup(folder, start=True, park=False)
-                if not recovery.pop("quiesced"):
-                    raise SystemExit("A service started during the backup, so nothing was destroyed. Repeat the command")
-                rehearse(Vault(folder))
-                # Recorded only when it is usable, so a damaged copy is never taken again by the next attempt.
-                self.state["recovery"] = {**recovery, "verified": False}
-                self.verify_recovery()
-                self.save(source="snapshot")
+            try:
+                with self.step("backup"):
+                    folder = Path(output) / now().strftime("%Y%m%dT%H%M%SZ")
+                    recovery = self.backup(folder, start=True, park=False)
+                    if not recovery.pop("quiesced"):
+                        raise SystemExit("A service started during the backup, so nothing was destroyed. Repeat the command")
+                    rehearse(Vault(folder))
+                    # Recorded only when it is usable, so a damaged copy is never taken again by the next attempt.
+                    self.state["recovery"] = {**recovery, "verified": False}
+                    self.verify_recovery()
+                    self.save(source="snapshot")
+            except SystemExit as error:
+                self.decide("destruction", False, f"the backup was not verified: {str(error).splitlines()[0]}")
+                raise
         with self.step("destroy"):
             self.verify_recovery()
             addresses = self.destroy_plan()
@@ -1194,20 +1472,33 @@ class Account:
                 self.preserve_evidence(output, addresses)
             print(f"{len(addresses)} resources of the {self.environment} account {self.account} will be destroyed; none is persistent", flush=True)
             self.confirm("Destroy them?")
+            # After the confirmation, which can take long.
+            if not self.enough("destruction", self.estimate("destroy")):
+                self.give_up("The backup is verified, but there is no time to destroy everything.")
             self.save(lifecycle="stopping", destroying=True)
             self.release_database()
             for attempt in range(1, 5):
                 # Some network interfaces take minutes to disappear. Every attempt is planned and checked again.
                 if not self.destroy_plan():
                     break
+                if attempt > 1 and not self.enough("another attempt", 5):
+                    self.give_up("The destruction is not finished.")
                 if attempt == 4 or (self.apply_plan(check=False).returncode and attempt == 3):
                     raise SystemExit("Some resources could not be destroyed. Repeat the command: it continues from here")
         if rows := self.leftovers():
             raise SystemExit("Terraform finished, but these resources still exist and cost money: " + ", ".join(rows))
         self.persistent_present()
-        self.save(lifecycle="down", stage=STAGES[0], destroying=False, database_started=False)
+        self.save(lifecycle="down", stage=STAGES[0], destroying=False, database_started=False, contained=None)
         self.timing("down")
         print("The environment is down. \"up\" rebuilds it from this backup.")
+
+    def give_up(self, reason):
+        """Not enough time: what can be stopped in seconds is stopped, and the next session continues."""
+        print("Stopping what costs money instead", flush=True)
+        if not self.contain():
+            reason += " Some resources are NOT confirmed as stopped: see the list above."
+        raise SystemExit(f"{reason} Repeat \"down\" at the beginning of the next session. If minutes remain, "
+                         "\"contain --delete-load-balancers\" also deletes the load balancers.")
 
     # --- Separation of the states ------------------------------------------------------------------------------------
     def split(self, apply):
@@ -1384,6 +1675,10 @@ class Account:
         if state.get("destroying"):
             raise SystemExit("A teardown is not finished. Repeat the down command first")
         installed = state.get("stage") == "running"
+        if self.disposable:
+            if not self.enough("up", self.estimate("update" if installed else "rebuild") + self.teardown_minutes()):
+                raise SystemExit("There is not enough session time to finish \"up\" and to destroy it again. Nothing was started.")
+            self.building = True
         rebuild = bool(state.get("recovery")) and not installed
         vault = None
         if args.restore and state.get("lifecycle") == "down":
@@ -1422,7 +1717,7 @@ class Account:
         if state.get("transfer_storage") and not vault:
             # A previous restore or backup was interrupted.
             self.transfer_storage(False)
-        if self.disposable and installed:
+        if self.disposable:
             self.wake()
         candidate = script("candidate-evidence").verify_archives(Path(args.release).resolve()) if args.release else None
         if rebuild:
@@ -1459,8 +1754,9 @@ class Account:
             with self.step("services"):
                 self.apply("services")
                 # The parameters of the previous hosts survive a teardown, so only the ones of these hosts count.
-                host = self.instance("storage-broker-primary")
-                self.wait_for_parameters(BROKER_PARAMETERS, "The storage broker", since=moment(host["LaunchTime"]))
+                # A new lab session changes LaunchTime. The root disk keeps the moment when the host was created.
+                created = min(disk["Ebs"]["AttachTime"] for disk in self.instance("storage-broker-primary")["BlockDeviceMappings"])
+                self.wait_for_parameters(BROKER_PARAMETERS, "The storage broker", since=moment(created))
         with self.step("start"):
             self.migrate_reports()
             self.apply("running")
@@ -1469,7 +1765,8 @@ class Account:
             self.realm()
             self.verify()
         if self.disposable:
-            self.save(lifecycle="up")
+            self.save(lifecycle="up", contained=None)
+            self.steps["update" if installed else "rebuild"] = round((time.monotonic() - self.began) / 60, 1)
         self.timing("up")
         name = self.environment.upper()
         print(f"For the GitHub workflows:\n  gh variable set {name}_AWS_ACCOUNT_ID --body {self.account}\n"
@@ -1578,7 +1875,7 @@ def build_release(output):
     print(f"Release {head} ready in {output}. It was built on this computer, so it has no QA evidence.")
 
 
-DISPOSABLE_COMMANDS = ("split", "down", "ready", "inputs", "unlock")
+DISPOSABLE_COMMANDS = ("split", "down", "ready", "inputs", "unlock", "session", "contain")
 
 
 def main(argv=None):
@@ -1604,6 +1901,17 @@ def main(argv=None):
             command.add_argument("--apply", action="store_true", help="Without it, only a rehearsal on copies of the states.")
         elif name == "down":
             command.add_argument("--output", required=True, help="Folder outside the repository. Each backup gets its own subfolder.")
+        elif name == "ready":
+            command.add_argument("--minutes", type=int, default=0, help="Time that the deployment needs, besides a teardown.")
+        elif name == "contain":
+            command.add_argument("--delete-load-balancers", action="store_true", help="They cost money even when nothing runs.")
+        elif name == "session":
+            when = command.add_mutually_exclusive_group()
+            when.add_argument("--remaining", metavar="HH:MM", help="Remaining time that the lab page shows.")
+            when.add_argument("--ends", metavar="TIME", help="End of the session, with its time zone.")
+            command.add_argument("--reserve", type=int, choices=range(5, 61), default=10, metavar="N",
+                                 help="Minutes at the end that no operation may use.")
+            command.add_argument("--watch", action="store_true", help="Stay open and warn before the last moment to start down.")
         elif name == "backup":
             command.add_argument("--output", required=True)
             command.add_argument("--start-database", action="store_true", help="Start a stopped RDS and stop it at the end.")
@@ -1629,7 +1937,15 @@ def main(argv=None):
             print(step)
             return 3
         return 0
-    account.preflight(*(() if args.command in ("status", "ready", "inputs", "unlock") else ("terraform", "docker")))
+    if args.command == "session":
+        if args.remaining or args.ends:
+            account.record_session(args.remaining, args.ends, args.reserve)
+        if args.watch:
+            account.watch_session()
+        elif warning := account.show_session():
+            account.alert(warning[1])
+        return 0
+    account.preflight(*(() if args.command in ("status", "ready", "inputs", "unlock", "contain") else ("terraform", "docker")))
     if args.command == "unlock":
         holder = account.lock_holder()
         if holder:
@@ -1642,7 +1958,7 @@ def main(argv=None):
     if args.command == "status":
         print(json.dumps(account.state, indent=2, sort_keys=True))
     elif args.command == "ready":
-        account.ready()
+        account.ready(args.minutes)
     elif args.command == "inputs":
         account.separated()
         print(json.dumps(workflow_inputs(account.variables("running")), indent=2, sort_keys=True))
@@ -1650,6 +1966,13 @@ def main(argv=None):
         with account.exclusive(args.command):
             # Another computer could have changed it while this one waited.
             account.load()
+            if args.command == "contain":
+                return 0 if account.contain(args.delete_load_balancers) else 1
+            if account.disposable and args.command != "down":
+                # Of these, only the backup makes the next teardown safer, so it does not keep time for another one.
+                needed = account.estimate(args.command) + (0 if args.command == "backup" else account.teardown_minutes())
+                if not account.enough(args.command, needed):
+                    raise SystemExit("There is not enough session time for this operation. Nothing was started.")
             if args.command == "split":
                 account.split(args.apply)
                 return 0
