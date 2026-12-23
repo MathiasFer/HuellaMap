@@ -4,7 +4,8 @@ AWS Academy accounts are temporary. QA or PROD can be rebuilt in a new one with 
 command, `scripts/clean_account.py`. Nothing in Git changes: the account number, the public name and the backup are
 arguments, and everything else is calculated from them or read from AWS.
 
-Tested offline with simulated accounts and an empty state. **Not yet tested in a real new account.**
+Tested offline with simulated accounts and an empty state, and `backup` in the real QA account. **`up --restore` has not been
+tested in a real new account with this version.**
 
 ## Which situation is it?
 
@@ -95,6 +96,10 @@ encrypted with gpg (AES-256) before it leaves this computer. The passphrase is r
 
 Retention: keep the newest three, `--keep N` to change it. Older copies are listed, and a person deletes them with their snapshots.
 For an RPO of 24 hours, make one backup in every session.
+
+Measured in QA on 2026-12-23 with a parked RDS: 22 minutes in total. About 8 were the start of RDS, 3 the dumps and snapshots,
+9 the stop of RDS and 2 the photos, parameters and copies. The rehearsal compared 180 tables and 4951 rows with 0 mismatches in 14
+seconds. A restore into a new RDS has not been measured yet.
 
 `backup.json` says `"quiesced": false` when service tasks were running. That backup is valid for each database, but stop the
 services first when the environment will be destroyed.
