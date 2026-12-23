@@ -16,7 +16,8 @@ and at most 30 for `down`, both **pending until HM-57 measures them**. HM-55 add
 | RDS and data volume snapshots | Created by `backup`, never deleted automatically |
 
 Everything else is in `clean-platform/qa.tfstate` and is destroyed: load balancers, ECS, RDS, hosts, API Gateway, security groups and
-log groups. **The CloudWatch logs are lost.** Export the ones you need before `down`.
+log groups. `down` first saves the CloudWatch logs and the deployment evidence. The container logs of the hosts (Kafka, Elasticsearch,
+n8n and the storage broker) stay on their disks and are lost.
 
 While QA is down, the volume, snapshots, S3 and registry still cost money. The amount is measured in HM-57.
 
@@ -48,9 +49,12 @@ The storage broker hosts keep the address of their load balancer, so a new load 
 2. Plans the destruction first. A plan that is refused stops nothing and costs no backup.
 3. Stops the services and the data host, so the databases, Kafka and the photos agree with each other.
 4. Makes a backup, restores its dumps in a local container, compares every row, and checks the S3 copy and both snapshots.
-5. Switches off the deletion protection of RDS, in a plan that may change nothing else.
-6. Plans the destruction again, checks it, asks, and applies exactly that plan. Slow network interfaces are retried.
-7. Checks that nothing billable is left and that every persistent resource still exists.
+5. Saves the evidence that nothing can rebuild: every CloudWatch log group of the state, the ECS services with their events and task
+   definitions, the state and the list of resources to destroy. It is encrypted in `evidence-<time>` and copied to `evidence/<time>` in
+   the backup bucket. If this fails, nothing is destroyed.
+6. Switches off the deletion protection of RDS, in a plan that may change nothing else.
+7. Plans the destruction again, checks it, asks, and applies exactly that plan. Slow network interfaces are retried.
+8. Checks that nothing billable is left and that every persistent resource still exists.
 
 The plan is refused if it contains a persistent resource, a type that is not in the list of `scripts/disposable.py`, another
 account or environment, or anything that is not a deletion. A new resource type must be classified there; a test requires it.
@@ -92,7 +96,13 @@ This moves entries between Terraform states. No AWS resource changes.
 
 4. Run `down` and then `up`. The workflows stay blocked until `up` finishes.
 
-The hash of the inputs changes, so the workflow rollback refuses the releases sealed before the separation. `up` still installs the active one.
+The hash of the inputs changes, so the workflow rollback refuses the releases sealed before the separation. That is intended: their
+evidence belongs to another Terraform configuration, and a sealed manifest is never edited. Meanwhile:
+
+- `up` installs the active release from its sealed digests, also if it was sealed before.
+- To make an older version available for rollback again, stage its approved candidate and pass the normal flow and its gates. It then
+  has a new seal for the current configuration. Its images are not built again.
+- The rollback works as before between releases sealed after the separation. Do it once after the migration, before relying on it.
 
 To go back before the first `down`, push the copy of the original state, remove `persistent`, `lifecycle` and `certificate_arn`
 from the progress file, and use the previous version of the code. After a `down`, go forward with `up`.

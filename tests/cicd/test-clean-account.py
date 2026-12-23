@@ -166,6 +166,9 @@ class World:
         current = here["state"].get(key, {})
         if operation == "state":
             if rest[0] == "pull":
+                if current and "resources" not in current and key.startswith("clean-platform/"):
+                    current = {**current, "resources": [{"mode": "managed", "type": "aws_cloudwatch_log_group", "name": "one", "instances": [
+                        {"attributes": {"id": name, "name": name}} for name in ("/ecs/huellamap-qa-identity", "/ecs/already-gone")]}]}
                 return json.dumps(current).encode() if current else b"", 0
             assert rest[0] == "push"
             here["state"][key] = json.loads(Path(rest[-1]).read_bytes())
@@ -288,6 +291,12 @@ class World:
             buckets[bucket][option["--key"]] = (Path(option["--body"]).read_bytes(), None)
         elif operation == "delete-object":
             buckets[bucket].pop(option["--key"], None)
+        elif operation == "describe-log-groups":
+            answer = {"logGroups": [{"logGroupName": "/ecs/huellamap-qa-identity"}, {"logGroupName": "/ecs/huellamap-qa-identity-2"}]
+                      if option["--log-group-name-prefix"] == "/ecs/huellamap-qa-identity" else []}
+        elif operation == "filter-log-events":
+            assert not here["running"], "the last lines of the services would be lost"
+            answer = {"events": [{"message": "last line"}]}
         elif operation == "describe-load-balancers":
             answer = {"LoadBalancers": [{"LoadBalancerName": name} for name in self.balancers]}
         elif operation == "describe-instances":
@@ -297,7 +306,7 @@ class World:
             host = next(host for host in here["hosts"].values() if host["InstanceId"] == option["--instance-ids"])
             host["State"]["Name"] = "stopped" if operation.startswith("stop") else "running"
         elif operation == "list-services":
-            answer = {"serviceArns": ["one"] if here["reports"] is not None else []}
+            answer = {"serviceArns": ["huellamap-qa-identity"] if here["reports"] is not None else []}
         elif operation == "update-service":
             assert option["--desired-count"] == "0"
             here["running"], here["reports"] = [], 0
@@ -805,6 +814,16 @@ class DisposableTest(CleanAccountTest):
         self.assertEqual(self.down(), 0)
         self.assertEqual(self.world.destroyed, 1, "a second teardown does nothing")
 
+        # What the teardown erased is still readable, on this computer and in S3.
+        folder = next((self.root / "backups").glob("evidence-*"))
+        evidence = clean_account.Vault(folder)
+        self.assertEqual(json.loads(evidence.read("logs/ecs__huellamap-qa-identity.json")), [{"message": "last line"}])
+        self.assertEqual(json.loads(evidence.read("ecs/huellamap-qa-reports.json"))["services"][0]["serviceName"], "huellamap-qa-identity")
+        self.assertIn(DATABASE, json.loads(evidence.read("destroy-plan.json")))
+        self.assertEqual(json.loads((folder / "evidence.json").read_text())["log_events"], {"/ecs/huellamap-qa-identity": 1})
+        self.assertEqual({key.split("/", 2)[2] for key in here["buckets"][f"huellamap-backups-qa-{FIRST}"] if key.startswith("evidence/")},
+                         {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()})
+
         tasks, pushed = len(here["tasks"]), dict(here["images"])
         self.assertEqual(self.run_main("up", FIRST), 0)
         self.assertEqual(here["restored_from"], self.progress()["recovery"]["database"])
@@ -823,7 +842,20 @@ class DisposableTest(CleanAccountTest):
         self.down()
         self.assertEqual((len(self.rehearsed), self.world.destroyed), (2, 2))
 
-    def test_every_interruption_of_a_cycle_can_be_resumed(self):
+    # Four parts, so they can run at the same time. Together they stop at every call.
+    def test_every_interruption_of_a_cycle_can_be_resumed_1(self):
+        self.interrupt_every_call(1)
+
+    def test_every_interruption_of_a_cycle_can_be_resumed_2(self):
+        self.interrupt_every_call(2)
+
+    def test_every_interruption_of_a_cycle_can_be_resumed_3(self):
+        self.interrupt_every_call(3)
+
+    def test_every_interruption_of_a_cycle_can_be_resumed_4(self):
+        self.interrupt_every_call(4)
+
+    def interrupt_every_call(self, first):
         self.install()
         start = copy.deepcopy(self.world.accounts)
         self.world.calls = 0
@@ -831,7 +863,7 @@ class DisposableTest(CleanAccountTest):
         middle = self.world.calls
         self.run_main("up", FIRST)
         expected, total = clean_account.workflow_inputs(self.final(FIRST)), self.world.calls
-        for step in range(1, total + 1):
+        for step in range(first, total + 1, 4):
             self.world.accounts = copy.deepcopy(start)
             self.here, self.world.destroyed = self.world.accounts[FIRST], 0
             self.world.calls, self.world.stop_at = 0, step
@@ -881,6 +913,11 @@ class DisposableTest(CleanAccountTest):
         # A writer that starts during the backup.
         with patch.object(clean_account.Account, "quiesce", lambda account: self.here["running"].append("task")):
             self.refused("service started during the backup")
+        # The logs could not be saved.
+        self.here["running"] = []
+        with patch.object(clean_account.Account, "preserve_evidence", side_effect=SystemExit("no logs")):
+            self.refused("no logs")
+        self.assertFalse(self.progress().get("destroying"))
         # The interrupted teardown can also be abandoned.
         self.here["running"], self.here["database"] = [], "stopped"
         self.assertEqual(self.run_main("up", FIRST), 0)
@@ -900,6 +937,17 @@ class DisposableTest(CleanAccountTest):
                 self.world.extra_deletions = [row]
                 self.refused(reason)
         self.assertEqual((self.rehearsed, self.here["snapshots"], self.here["hosts"]["data"]["State"]["Name"]), ([], [], "running"))
+
+    def test_an_update_never_deletes_a_persistent_resource(self):
+        """For example, with the separated input and a state that still holds the network."""
+        self.install()
+        applied = len(self.world.applied)
+        self.run_main("events", FIRST, "--set", "outbox=off")
+        for kind in sorted(disposable.PERSISTENT):
+            with patch.object(World, "changes", [change(f"module.old.{kind}.one", "delete")]), self.subTest(kind=kind), \
+                    self.assertRaisesRegex(SystemExit, "protected resources"):
+                self.run_main("events", FIRST, "--set", "outbox=on")
+        self.assertEqual(len(self.world.applied), applied + 1)
 
     def test_only_the_reviewed_qa_account_can_be_destroyed(self):
         self.world.active = SECOND

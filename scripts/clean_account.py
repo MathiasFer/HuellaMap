@@ -303,10 +303,10 @@ class Vault:
             return self.read("ssm/n8n-encryption-key").decode()
         return self.parameter(N8N_KEY)
 
-    def seal(self, details):
+    def seal(self, details, manifest="backup.json"):
         files = {path.relative_to(self.folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                  for path in sorted(self.folder.rglob("*.gpg"))}
-        (self.folder / "backup.json").write_text(json.dumps({**details, "files": files}, indent=2) + "\n", encoding="utf-8")
+        (self.folder / manifest).write_text(json.dumps({**details, "files": files}, indent=2) + "\n", encoding="utf-8")
 
     def check(self):
         for name in DATABASES:
@@ -561,7 +561,9 @@ class Account:
             print(f"{stage}: no changes")
             return
         removed = [change for change in changes if "delete" in change["change"]["actions"]]
-        refused = [change["address"] for change in removed if change["type"] in PROTECTED]
+        # In a separated environment none of the persistent types may even appear here.
+        kept = PROTECTED | (script("disposable").PERSISTENT if self.state.get("persistent") else set())
+        refused = [change["address"] for change in removed if change["type"] in kept]
         if refused:
             raise SystemExit("The plan would delete or replace protected resources, so it was not applied: " + ", ".join(refused))
         print(f"{stage}: {len(changes)} changes in the {self.environment} account {self.account}; {len(removed)} removed or replaced"
@@ -895,20 +897,20 @@ class Account:
             rows += tasks["taskArns"] if tasks else []
         return len(rows)
 
-    def upload_backup(self, folder, stamp):
-        """Durable copy that survives the teardown. backup.json goes last, so a copy without it is not complete."""
+    def upload_backup(self, folder, stamp, manifest="backup.json"):
+        """Durable copy that survives the teardown. The manifest goes last, so a copy without it is not complete."""
         self.bucket(self.backups)
         self.protect(self.backups, "AES256")
         target = f"s3://{self.backups}/{stamp}"
         # S3 checks the SHA-256 of every file before it accepts it.
         options = ("--sse", "AES256", "--checksum-algorithm", "SHA256", "--only-show-errors")
-        self.aws("s3", "cp", str(folder), target, "--recursive", "--exclude", "backup.json", *options, raw=True)
+        self.aws("s3", "cp", str(folder), target, "--recursive", "--exclude", manifest, *options, raw=True)
         found = {row["Key"].removeprefix(f"{stamp}/"): row["Size"] for row in self.aws(
             "s3api", "list-objects-v2", "--bucket", self.backups, "--prefix", f"{stamp}/").get("Contents", [])}
         local = {path.relative_to(folder).as_posix(): path.stat().st_size for path in folder.rglob("*.gpg")}
         if found != local:
             raise SystemExit("The copy in S3 is not complete")
-        self.aws("s3", "cp", str(folder / "backup.json"), f"{target}/backup.json", *options, raw=True)
+        self.aws("s3", "cp", str(folder / manifest), f"{target}/{manifest}", *options, raw=True)
         print(f"Copy in {target}")
 
     def expired_backups(self, keep):
@@ -1101,6 +1103,37 @@ class Account:
         if document:
             self.apply_plan()
 
+    def preserve_evidence(self, output, addresses):
+        """Encrypted copy of what a teardown erases and "up" cannot rebuild: logs, deployment events and running revisions."""
+        stamp = now().strftime("%Y%m%dT%H%M%SZ")
+        folder = outside_repository(Path(output) / f"evidence-{stamp}")
+        vault = Vault(folder)
+        vault.write("destroy-plan.json", json.dumps(addresses, indent=2).encode())
+        for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
+            # A cluster that an earlier attempt already destroyed has no services. Its evidence was saved by that attempt.
+            names = (self.aws("ecs", "list-services", "--cluster", cluster, check=False) or {}).get("serviceArns", [])
+            if names:
+                services = self.aws("ecs", "describe-services", "--cluster", cluster, "--services", *names)["services"]
+                tasks = [self.aws("ecs", "describe-task-definition", "--task-definition", row["taskDefinition"])["taskDefinition"]
+                         for row in services]
+                vault.write(f"ecs/{cluster}.json", json.dumps({"services": services, "taskDefinitions": tasks}).encode())
+        # The state names every log group that this teardown erases, so a new one cannot be forgotten.
+        state = self.terraform("state", "pull").stdout
+        vault.write("platform.tfstate", state)
+        groups = [item["attributes"]["name"] for row in json.loads(state or b"{}").get("resources", [])
+                  if row["type"] == "aws_cloudwatch_log_group" and row["mode"] == "managed" for item in row["instances"]]
+        saved = {}
+        for group in groups:
+            found = self.aws("logs", "describe-log-groups", "--log-group-name-prefix", group)["logGroups"]
+            if any(row["logGroupName"] == group for row in found):
+                events = self.aws("logs", "filter-log-events", "--log-group-name", group)["events"]
+                vault.write(f"logs/{group.strip('/').replace('/', '__')}.json", json.dumps(events).encode())
+                saved[group] = len(events)
+        vault.seal({"environment": self.environment, "created": stamp, "backup": self.state["recovery"]["stamp"],
+                    "release": self.state.get("release"), "log_events": saved}, "evidence.json")
+        self.upload_backup(folder, f"evidence/{stamp}", "evidence.json")
+        print(f"Evidence saved in {folder}: {sum(saved.values())} log events of {len(saved)} groups", flush=True)
+
     def leftovers(self):
         """Resources of this environment that cost money and should not exist after a teardown."""
         balancers = self.aws("elbv2", "describe-load-balancers")["LoadBalancers"]
@@ -1157,6 +1190,8 @@ class Account:
         with self.step("destroy"):
             self.verify_recovery()
             addresses = self.destroy_plan()
+            if addresses:
+                self.preserve_evidence(output, addresses)
             print(f"{len(addresses)} resources of the {self.environment} account {self.account} will be destroyed; none is persistent", flush=True)
             self.confirm("Destroy them?")
             self.save(lifecycle="stopping", destroying=True)
