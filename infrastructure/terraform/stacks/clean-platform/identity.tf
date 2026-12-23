@@ -31,7 +31,7 @@ locals {
 resource "aws_security_group" "qa_identity" {
   for_each = local.qa_identity
   name     = "${local.identity_name}-ecs"
-  vpc_id   = module.networking.vpc_id
+  vpc_id   = local.network.vpc_id
   lifecycle {
     precondition {
       condition = var.postgres_rds != null && try(
@@ -134,7 +134,7 @@ resource "aws_ecs_task_definition" "qa_identity" {
     },
     {
       name       = "identity"
-      image      = "${module.ecr.repository_urls["identity-service"]}@${each.value.digest}"
+      image      = "${local.repository_urls["identity-service"]}@${each.value.digest}"
       essential  = true
       entryPoint = ["/opt/keycloak/bin/kc.sh"]
       # The realm is imported only if it does not exist. realm.tf applies later changes.
@@ -174,7 +174,7 @@ resource "aws_ecs_task_definition" "qa_identity" {
 resource "aws_lb_target_group" "qa_identity" {
   for_each    = local.qa_identity
   name        = "${local.identity_name}-ecs"
-  vpc_id      = module.networking.vpc_id
+  vpc_id      = local.network.vpc_id
   target_type = "ip"
   port        = 8080
   protocol    = "HTTP"
@@ -220,7 +220,7 @@ resource "aws_ecs_service" "qa_identity" {
   }
 
   network_configuration {
-    subnets          = module.networking.public_subnet_ids
+    subnets          = local.network.public_subnet_ids
     security_groups  = [aws_security_group.qa_identity[each.key].id]
     assign_public_ip = true
   }

@@ -18,8 +18,8 @@ module "reports_http_api" {
   legacy_origin         = false
   environment           = var.environment
   config                = var.reports_http_api
-  vpc_id                = module.networking.vpc_id
-  private_subnet_ids    = module.networking.private_subnet_ids
+  vpc_id                = local.network.vpc_id
+  private_subnet_ids    = local.network.private_subnet_ids
   certificate_arn       = var.lb_certificate_arn
   app_security_group_id = module.security.app_security_group_id
   tags                  = var.extra_tags

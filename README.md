@@ -33,7 +33,7 @@ A Reports adapter forwards events to an n8n webhook. Recovery `ReportSnapshot` e
 
 ## AWS infrastructure
 
-Terraform defines the target platform in `infrastructure/terraform/stacks/clean-platform`, with reusable modules in `infrastructure/terraform/modules`:
+Terraform defines the target platform in `infrastructure/terraform/stacks/clean-platform`, with the persistent resources of QA in `clean-persistent` and reusable modules in `infrastructure/terraform/modules`:
 
 - VPC with public and private subnets, a public Application Load Balancer with ACM certificates, and an HTTP API with a JWT authorizer in front of an internal load balancer.
 - ECS Fargate services for web, Identity, Reports, Search and Analytics, with images in Amazon ECR.
@@ -41,7 +41,7 @@ Terraform defines the target platform in `infrastructure/terraform/stacks/clean-
 - A highly available storage broker (two EC2 instances behind a Network Load Balancer) for private S3 photo access.
 - Secrets in SSM Parameter Store as SecureString. They are referenced by ARN and never stored in Git or Terraform inputs.
 
-`scripts/clean_account.py` bootstraps an empty account in reviewed stages, restores preserved data and switches event features on or off. See [account replacement](docs/account-replacement.md), [clean QA rebuild](docs/qa-clean-rebuild.md), the [Terraform guide](infrastructure/terraform/README.md) and the [architecture decision records](docs/adr/).
+`scripts/clean_account.py` bootstraps an empty account in reviewed stages, restores preserved data and switches event features on or off. See [ephemeral QA](docs/ephemeral-qa.md), [account replacement](docs/account-replacement.md), [clean QA rebuild](docs/qa-clean-rebuild.md), the [Terraform guide](infrastructure/terraform/README.md) and the [architecture decision records](docs/adr/).
 
 ## CI/CD and branch strategy
 

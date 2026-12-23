@@ -1,0 +1,142 @@
+"""Rules of the disposable QA environment, used by scripts/clean_account.py.
+
+They decide what a teardown may delete, which resources move to the persistent state, and which workflows block it.
+A resource type that nobody classified is refused, so a new one cannot be destroyed by accident.
+"""
+import json
+from pathlib import Path
+import re
+
+# Rebuilt by "up" from Terraform, the sealed release and the verified backup.
+DISPOSABLE = {
+    "aws_apigatewayv2_api", "aws_apigatewayv2_authorizer", "aws_apigatewayv2_integration", "aws_apigatewayv2_route",
+    "aws_apigatewayv2_stage", "aws_apigatewayv2_vpc_link", "aws_appautoscaling_policy", "aws_appautoscaling_target",
+    "aws_cloudwatch_log_group", "aws_db_instance", "aws_db_parameter_group", "aws_db_subnet_group", "aws_ecs_cluster",
+    "aws_ecs_service", "aws_ecs_task_definition", "aws_instance", "aws_lb", "aws_lb_listener", "aws_lb_listener_rule",
+    "aws_lb_target_group", "aws_lb_target_group_attachment", "aws_security_group", "aws_security_group_rule",
+    "aws_volume_attachment", "aws_vpc_security_group_egress_rule", "aws_vpc_security_group_ingress_rule", "terraform_data",
+}
+# Losing one of these means losing data, the approved images, the certificate or the network.
+PERSISTENT = {
+    "aws_acm_certificate", "aws_ebs_volume", "aws_ecr_lifecycle_policy", "aws_ecr_registry_scanning_configuration",
+    "aws_ecr_repository", "aws_internet_gateway", "aws_route", "aws_route_table", "aws_route_table_association",
+    "aws_s3_bucket_lifecycle_configuration", "aws_s3_bucket_ownership_controls", "aws_s3_bucket_policy",
+    "aws_s3_bucket_public_access_block", "aws_s3_bucket_server_side_encryption_configuration", "aws_subnet", "aws_vpc",
+    "aws_vpc_endpoint",
+}
+# (address in clean-platform, address in clean-persistent)
+MOVES = (
+    ("module.networking", "module.networking"),
+    ("module.ecr", "module.ecr"),
+    ("aws_acm_certificate.public", "aws_acm_certificate.public"),
+    ("aws_s3_bucket_public_access_block.report_photos", "aws_s3_bucket_public_access_block.report_photos"),
+    ("aws_s3_bucket_ownership_controls.report_photos", "aws_s3_bucket_ownership_controls.report_photos"),
+    ("aws_s3_bucket_server_side_encryption_configuration.report_photos",
+     "aws_s3_bucket_server_side_encryption_configuration.report_photos"),
+    ("aws_s3_bucket_policy.report_photos", "aws_s3_bucket_policy.report_photos"),
+    ("module.data_host[0].aws_ebs_volume.this", "aws_ebs_volume.data"),
+)
+# Workflows that read or change a deployed environment. Pull request checks never touch AWS.
+DEPLOYMENTS = {"deploy-qa.yml", "deploy-prod.yml", "qa-ecs-terraform-release.yml", "rollback.yml", "terraform.yml",
+               "validate-qa-reports-v3.yml"}
+ACTIVE_STATUSES = ("in_progress", "queued", "waiting", "pending", "requested")
+
+
+def changes(document):
+    return [row for row in document.get("resource_changes", [])
+            if row.get("mode", "managed") == "managed" and row["change"]["actions"] not in (["no-op"], ["read"])]
+
+
+def identifiers(value):
+    """Every text inside the persistent outputs."""
+    if isinstance(value, dict):
+        return set().union(*map(identifiers, value.values()), set())
+    if isinstance(value, (list, tuple, set)):
+        return set().union(*map(identifiers, value), set())
+    return {value} if isinstance(value, str) else set()
+
+
+def check_destroy(document, account, environment, persistent):
+    """Addresses that a destroy plan deletes. It stops if the plan does anything else."""
+    if document.get("errored") or document.get("complete") is False:
+        raise SystemExit("The destroy plan is not complete, so nothing was destroyed")
+    kept, refused, accepted = identifiers(persistent), [], []
+    for row in changes(document):
+        before = row["change"].get("before") or {}
+        reasons = []
+        if row["change"]["actions"] != ["delete"]:
+            reasons.append("it is not a deletion")
+        if row["type"] in PERSISTENT:
+            reasons.append("it is persistent")
+        elif row["type"] not in DISPOSABLE:
+            reasons.append("its type is not classified")
+        if {before.get("id"), before.get("arn")} & kept:
+            reasons.append("the persistent state owns it")
+        if set(re.findall(r"^arn:[^:]+:[^:]+:[^:]*:([0-9]{12}):", str(before.get("arn") or ""))) - {account}:
+            reasons.append("it belongs to another account")
+        if (before.get("tags_all") or {}).get("Environment", environment) != environment:
+            reasons.append("it belongs to another environment")
+        accepted.append(row["address"])
+        if reasons:
+            refused.append(f"{row['address']} ({', '.join(reasons)})")
+    if refused:
+        raise SystemExit("The destroy plan contains resources that must not be destroyed, so nothing was destroyed:\n  - "
+                         + "\n  - ".join(refused))
+    return accepted
+
+
+def resources(state):
+    """{(type, id): address} of the managed resources of a state file."""
+    found = {}
+    for row in state.get("resources", []):
+        if row["mode"] == "managed":
+            for item in row["instances"]:
+                address = ".".join(filter(None, (row.get("module"), row["type"], row["name"])))
+                index = f"[{json.dumps(item['index_key'])}]" if "index_key" in item else ""
+                found[row["type"], item["attributes"].get("id"), address + index] = address + index
+    return found
+
+
+def content(*states):
+    """What the states hold, without the addresses, which change when a resource moves."""
+    return sorted((kind, str(identifier)) for state in states for kind, identifier, _ in resources(state) if kind != "terraform_data")
+
+
+def split_state(original, folder, run):
+    """Move the persistent resources to a second state file. It only works on local copies."""
+    folder = Path(folder)
+    platform, persistent = folder / "platform.tfstate", folder / "persistent.tfstate"
+    platform.write_bytes(original)
+    before = json.loads(original)
+    moved = []
+    for source, target in MOVES:
+        # An index is only present if the new version of the stack was applied before the separation.
+        present = [name for name in (source, f"{source}[0]") if name.startswith("module.") and name.count(".") == 1
+                   and any(address.startswith(f"{name}.") for address in resources(before).values())]
+        if not present and any(re.sub(r"\[0\]$", "", address) == source for address in resources(before).values()):
+            present = [source]
+        for name in present:
+            run("state", "mv", f"-state={platform}", f"-state-out={persistent}", name, target)
+            moved.append(name)
+    after = json.loads(platform.read_bytes())
+    kept = json.loads(persistent.read_bytes()) if persistent.is_file() else {"resources": []}
+    if content(after, kept) != content(before):
+        raise SystemExit("The separated states do not hold the same resources as the original")
+    if left := [address for (kind, *_), address in resources(after).items() if kind in PERSISTENT]:
+        raise SystemExit("These persistent resources would stay in the disposable state: " + ", ".join(left))
+    if wrong := [address for (kind, *_), address in resources(kept).items() if kind not in PERSISTENT]:
+        raise SystemExit("These resources are not persistent: " + ", ".join(wrong))
+    return platform.read_bytes(), persistent.read_bytes() if persistent.is_file() else None, moved
+
+
+def running_deployments(gh, repository):
+    """Deployment runs that did not finish, also the ones that wait for an approval."""
+    found = []
+    for status in ACTIVE_STATUSES:
+        output = gh("api", "--paginate", f"repos/{repository}/actions/runs?status={status}&per_page=100", "--jq",
+                    ".workflow_runs[] | [.path, .event, .html_url] | @tsv")
+        for line in output.splitlines():
+            path, event, address = line.split("\t")
+            if path.split("@")[0].rsplit("/", 1)[-1] in DEPLOYMENTS and event != "pull_request":
+                found.append(address)
+    return found

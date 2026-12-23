@@ -7,6 +7,8 @@ arguments, and everything else is calculated from them or read from AWS.
 Tested offline with simulated accounts and an empty state, and `backup` in the real QA account. **`up --restore` has not been
 tested in a real new account with this version.**
 
+QA is also destroyed and rebuilt inside the same account in every session: see [ephemeral-qa.md](ephemeral-qa.md).
+
 ## Which situation is it?
 
 | Situation | Sign | What to do |

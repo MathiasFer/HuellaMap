@@ -34,7 +34,7 @@ resource "aws_security_group" "database_bootstrap" {
   for_each    = local.database_bootstrap
   name        = local.database_bootstrap_name
   description = "Database bootstrap task. No inbound access."
-  vpc_id      = module.networking.vpc_id
+  vpc_id      = local.network.vpc_id
   tags        = var.extra_tags
 
   lifecycle {
@@ -149,7 +149,7 @@ output "database_bootstrap" {
     cluster         = aws_ecs_cluster.bootstrap["task"].arn
     task_definition = aws_ecs_task_definition.database_bootstrap["task"].arn
     backup_task     = aws_ecs_task_definition.database_backup["task"].arn
-    subnets         = module.networking.public_subnet_ids
+    subnets         = local.network.public_subnet_ids
     security_group  = aws_security_group.database_bootstrap["task"].id
     transfer_bucket = one(aws_s3_bucket_policy.database_restore[*].bucket)
   }

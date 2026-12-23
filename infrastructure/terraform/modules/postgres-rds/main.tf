@@ -64,13 +64,25 @@ resource "aws_db_instance" "this" {
   multi_az                    = var.config.multi_az
   backup_retention_period     = var.config.backup_retention_days
   copy_tags_to_snapshot       = true
-  deletion_protection         = true
-  skip_final_snapshot         = false
+  deletion_protection         = var.config.deletion_protection
+  snapshot_identifier         = var.config.snapshot_identifier
+  skip_final_snapshot         = var.config.disposable
   final_snapshot_identifier   = "${var.name}-${var.config.final_snapshot_suffix}"
   allow_major_version_upgrade = false
   auto_minor_version_upgrade  = true
   apply_immediately           = false
   tags                        = var.tags
+
+  lifecycle {
+    ignore_changes = [snapshot_identifier]
+  }
+}
+
+# prevent_destroy cannot depend on a variable, so this resource carries it: any plan that deletes or replaces the
+# instance of a permanent environment also deletes or replaces this one, and fails.
+resource "terraform_data" "protected" {
+  count            = var.config.disposable ? 0 : 1
+  triggers_replace = aws_db_instance.this.resource_id
 
   lifecycle {
     prevent_destroy = true

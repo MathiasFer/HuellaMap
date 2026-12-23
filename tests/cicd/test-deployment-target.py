@@ -236,7 +236,8 @@ class CleanStackTest(unittest.TestCase):
 class CleanDeliveryTest(unittest.TestCase):
     def inputs(self):
         return {"environment": "qa", "aws_region": "us-east-1", "project_name": "huellamap",
-                "expected_account_id": CLEAN["account_id"], "identity_ecs": {"hostname": CLEAN["public_host"]}}
+                "expected_account_id": CLEAN["account_id"], "identity_ecs": {"hostname": CLEAN["public_host"]},
+                "persistent": {"vpc_id": "vpc-1"}}
 
     def test_backend_and_configuration_are_bound_to_the_manifest(self):
         values = self.inputs()
@@ -252,8 +253,21 @@ class CleanDeliveryTest(unittest.TestCase):
             with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": json.dumps(values)}), self.assertRaisesRegex(
                     ValueError, "different deployment target or Terraform configuration"):
                 delivery.prepare(work)
+        with self.assertRaisesRegex(ValueError, "persistent resources"):
+            delivery.tf_inputs(CLEAN, json.dumps({**self.inputs(), "persistent": None}))
         with self.assertRaisesRegex(ValueError, "exclusively"):
             delivery.tf_inputs(CLEAN, json.dumps({**self.inputs(), "release_images": {"web": OLD}}))
+
+    def test_a_release_sealed_before_the_separation_needs_new_evidence(self):
+        """Rollback refuses its old input, also if the manifest is edited to look like a new one."""
+        current, old = self.inputs(), {**self.inputs(), "persistent": None}
+        with tempfile.TemporaryDirectory() as work, patch.object(deployment_target, "load", return_value=CLEAN):
+            path = Path(work) / "release.json"
+            path.write_text(json.dumps({"deployment_target": CLEAN, "terraform_inputs_sha256": delivery.inputs_hash(old)}), encoding="utf-8")
+            for values, message in ((current, "different deployment target or Terraform configuration"), (old, "persistent resources")):
+                with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": json.dumps(values)}), self.assertRaisesRegex(ValueError, message):
+                    delivery.prepare(work)
+            self.assertEqual([item.name for item in Path(work).iterdir()], ["release.json"])
 
     def test_clean_candidate_binds_every_image_and_the_web(self):
         candidate = {"images": {name: OLD for name in delivery.clean_account.SERVICES}, "frontend_sha256": "d" * 64}
