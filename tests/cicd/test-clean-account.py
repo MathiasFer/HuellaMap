@@ -67,6 +67,7 @@ class World:
     """AWS accounts, Docker, Terraform and gpg as seen from their command lines."""
 
     def __init__(self):
+        self.ignored = {}
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
         self.damage, self.dns_records, self.dns_calls = None, {}, []
@@ -275,7 +276,12 @@ class World:
         option = {rest[i]: rest[i + 1] for i in range(len(rest) - 1) if rest[i].startswith("--")}
         answer, code = {}, 0
         bucket = option.get("--bucket")
-        if operation == "get-caller-identity":
+        if operation in self.ignored:
+            # AWS accepts the request, or refuses it, and nothing changes.
+            self.ignored[operation] -= 1
+            if not self.ignored[operation]:
+                self.ignored.pop(operation)
+        elif operation == "get-caller-identity":
             answer = {"Account": self.active}
         elif operation == "export-credentials":
             answer = {"AccessKeyId": "AKIAEXAMPLE", "SecretAccessKey": "secret", "SessionToken": "token"}
@@ -318,6 +324,9 @@ class World:
             host["State"]["Name"] = "stopped" if operation.startswith("stop") else "running"
             if operation.startswith("start"):
                 host["LaunchTime"] = clean_account.now().isoformat()
+        elif operation == "describe-clusters":
+            answer = {"clusters": [{"clusterName": name, "status": "ACTIVE"} for name in rest[rest.index("--clusters") + 1:]]
+                      if here["reports"] is not None else []}
         elif operation == "list-services":
             answer = {"serviceArns": ["huellamap-qa-identity"] if here["reports"] is not None else []}
         elif operation == "update-service":
@@ -325,7 +334,8 @@ class World:
             here["running"], here["reports"] = [], 0
         elif operation == "describe-services":
             names = rest[rest.index("--services") + 1:]
-            answer = {"services": [{"serviceName": name, "taskDefinition": name} for name in names]}
+            answer = {"services": [{"serviceName": name, "taskDefinition": name, "desiredCount": here["reports"],
+                                    "runningCount": len(here["running"]), "pendingCount": 0} for name in names]}
         elif operation == "describe-task-definition":
             name = {"reports": "reports"}.get(option["--task-definition"], option["--task-definition"].rsplit("-", 1)[-1])
             images = here["state"][f"clean-platform/{self.environment}.tfstate"]["release_images"]
@@ -1231,6 +1241,47 @@ class DisposableTest(CleanAccountTest):
         self.assertEqual(self.down(), 0)
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             self.run_main("contain", FIRST, environment="prod")
+
+    def test_containment_waits_for_the_real_states(self):
+        self.install()
+        # The first requests do nothing, so they must be repeated.
+        self.world.ignored = {"stop-instances": 2, "stop-db-instance": 3, "update-service": 1}
+        self.assertEqual(self.run_main("contain", FIRST), 0)
+        self.contained()
+        self.assertIn("AWS confirms", self.output)
+        self.assertTrue(self.progress()["contained"]["confirmed"])
+
+    def test_containment_never_claims_what_aws_does_not_confirm(self):
+        self.install()
+        self.world.ignored = {"stop-db-instance": 10 ** 6}
+        with patch.object(clean_account.time, "sleep", lambda seconds: setattr(self, "clock", self.clock + datetime.timedelta(seconds=seconds))):
+            self.assertEqual(self.run_main("contain", FIRST), 1)
+            self.assertIn("AWS still reports RDS (available)", self.output)
+            self.assertNotIn("AWS confirms", self.output)
+            self.assertIsNone(self.progress()["contained"]["confirmed"])
+            self.session("0:20")
+            self.refused("NOT confirmed as stopped")
+        # The session ends while it waits.
+        self.session("0:20")
+        with patch.object(clean_account.time, "sleep", lambda _s: setattr(self.world, "valid", False)), self.assertRaisesRegex(SystemExit, "expired"):
+            self.run_main("contain", FIRST)
+        self.assertRegex(self.guards()[-1]["reason"], "NOT confirmed: RDS")
+        self.assertFalse(self.guards()[-1]["allowed"])
+
+    def test_hosts_that_a_new_session_restarts_are_not_waited_for_again(self):
+        self.install()
+        self.down()
+        with patch.object(clean_account.Account, "migrate_reports", side_effect=SystemExit("interrupted")), self.assertRaises(SystemExit):
+            self.run_main("up", FIRST)
+        state = self.progress()
+        self.assertEqual(state["stage"], "services")
+        for host in self.here["hosts"].values():
+            self.world.aws(["ec2", "start-instances", "--instance-ids", host["InstanceId"]], None, {})
+        waited = []
+        original = clean_account.Account.parameters
+        with patch.object(clean_account.Account, "parameters", lambda this, names, since=None: waited.append(since) or original(this, names, since)):
+            self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertIn(clean_account.moment(CREATED), waited)
 
     def test_a_failed_verification_blocks_and_alerts(self):
         self.install()

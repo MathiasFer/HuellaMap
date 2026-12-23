@@ -112,14 +112,16 @@ of them no command can stop or delete anything, so nothing here depends on a las
 ## Emergency
 
 When a teardown does not fit, `down` stops the services, the hosts and RDS by itself, and destroys nothing. The same is available at any
-moment, takes seconds and deletes no data:
+moment and deletes no data. The requests take seconds. Then it asks AWS for the real states, repeats what did not work, and waits up to
+20 minutes or until the session ends (RDS took about 9 minutes to stop on 2026-12-23):
 
 ```
 python scripts/clean_account.py contain --environment qa --account <number>
 ```
 
 1. If a deployment is running, cancel it in GitHub. If a lock of a stopped computer remains, use `unlock`.
-2. Run `contain`. Check that no line says `FAILED`.
+2. Run `contain`. Only "AWS confirms ..." and exit code 0 mean that everything is stopped. Otherwise it lists what AWS still reports, or
+   what could not be confirmed because the session ended. Those may continue to cost money.
 3. The load balancers still cost money. Add `--delete-load-balancers` to delete only the ones of QA. `up` creates them again.
 4. If the session ends first, close the lab. Services, RDS and load balancers may continue to cost money until the next session.
 5. In the next session, run `down` first. It reuses the backup only if nothing could write after it; otherwise it makes another one.

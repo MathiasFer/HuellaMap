@@ -1220,41 +1220,76 @@ class Account:
                 self.aws("ec2", "wait", "instance-stopped", "--instance-ids", host["InstanceId"], raw=True)
                 self.aws("ec2", "start-instances", "--instance-ids", host["InstanceId"])
 
-    def contain(self, balancers=False):
-        """Stop what costs money without deleting data. It takes seconds and does not wait, so it is the last thing to try when a
-        teardown cannot finish. Deleting the load balancers is explicit: "up" and "down" work without them."""
-        self.save(contained=now().isoformat(timespec="seconds"),
-                  **({"lifecycle": "stopping"} if self.state.get("lifecycle") == "up" else {}))
-        failed = []
+    def balancers(self):
+        return [row for row in self.aws("elbv2", "describe-load-balancers")["LoadBalancers"]
+                if row["LoadBalancerName"].startswith(f"{self.names}-")]
 
-        def attempt(name, *args):
-            result = self.aws(*args, check=False, raw=True)
-            print(f"  {'done' if result is not None else 'FAILED'}: {name}", flush=True)
-            if result is None:
-                failed.append(name)
-
-        for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
-            for service in (self.aws("ecs", "list-services", "--cluster", cluster, check=False) or {}).get("serviceArns", []):
-                attempt(f"stop service {service.rsplit('/', 1)[-1]}", "ecs", "update-service", "--cluster", cluster, "--service", service,
-                        "--desired-count", "0")
+    def still_active(self, balancers):
+        """{name: (state that AWS reports, request that stops it or None if it is already stopping)}. Empty when all is stopped."""
+        found = {}
+        # A cluster that does not exist is an answer. Any error stops here, so it never looks like "no services".
+        clusters = self.aws("ecs", "describe-clusters", "--clusters", f"{self.names}-identity-fargate", f"{self.names}-reports")["clusters"]
+        for cluster in (row["clusterName"] for row in clusters if row["status"] == "ACTIVE"):
+            names = self.aws("ecs", "list-services", "--cluster", cluster)["serviceArns"]
+            for row in self.aws("ecs", "describe-services", "--cluster", cluster, "--services", *names)["services"] if names else ():
+                running = row["runningCount"] + row["pendingCount"]
+                if row["desiredCount"] or running:
+                    found[f"service {row['serviceName']}"] = f"{row['desiredCount']} wanted, {running} running", (
+                        "ecs", "update-service", "--cluster", cluster, "--service", row["serviceName"], "--desired-count", "0"
+                    ) if row["desiredCount"] else None
         for name in HOSTS:
             host = self.instance(name)
-            if host and host["State"]["Name"] in ("pending", "running"):
-                attempt(f"stop host {name}", "ec2", "stop-instances", "--instance-ids", host["InstanceId"])
-        if self.database_exists() and self.status_of_database() not in ("stopping", "stopped"):
-            attempt("stop RDS", "rds", "stop-db-instance", "--db-instance-identifier", self.database)
-        rows = [row for row in self.aws("elbv2", "describe-load-balancers")["LoadBalancers"]
-                if row["LoadBalancerName"].startswith(f"{self.names}-")]
+            if host and (state := host["State"]["Name"]) != "stopped":
+                found[f"host {name}"] = state, None if state == "stopping" else (
+                    "ec2", "stop-instances", "--instance-ids", host["InstanceId"])
+        if self.database_exists() and (state := self.status_of_database()) != "stopped":
+            # In any other state AWS refuses the request, so it waits until the database is available.
+            found["RDS"] = state, ("rds", "stop-db-instance", "--db-instance-identifier", self.database) if state == "available" else None
+        for row in self.balancers() if balancers else ():
+            found[f"load balancer {row['LoadBalancerName']}"] = "exists", (
+                "elbv2", "delete-load-balancer", "--load-balancer-arn", row["LoadBalancerArn"])
+        return found
+
+    def contain(self, balancers=False, minutes=20):
+        """Stop what costs money without deleting data. The requests take seconds; then it asks AWS until everything is really stopped,
+        and repeats the requests that did not work. True only if AWS confirms all of it. Deleting the load balancers is explicit."""
+        self.save(contained={"requested": now().isoformat(timespec="seconds"), "confirmed": None},
+                  **({"lifecycle": "stopping"} if self.state.get("lifecycle") == "up" else {}))
+        rows = self.balancers()
         if rows and balancers:
             self.confirm(f"Delete the load balancers {', '.join(row['LoadBalancerName'] for row in rows)}?")
-            for row in rows:
-                attempt(f"delete load balancer {row['LoadBalancerName']}", "elbv2", "delete-load-balancer",
-                        "--load-balancer-arn", row["LoadBalancerArn"])
-        elif rows:
+        record, deadline, seen = self.local_session(), now() + datetime.timedelta(minutes=minutes), {}
+        if record and moment(record["ends"]) > now():
+            deadline = min(deadline, moment(record["ends"]))
+        try:
+            while active := self.still_active(balancers):
+                for name, (state, request) in active.items():
+                    if seen.get(name) != state:
+                        print(f"  {name}: {state}", flush=True)
+                    if request:
+                        self.aws(*request, check=False, raw=True)
+                for name in set(seen) - set(active):
+                    print(f"  {name}: stopped", flush=True)
+                seen = {name: state for name, (state, _) in active.items()}
+                if now() >= deadline:
+                    break
+                time.sleep(15)
+        except SystemExit as error:
+            pending = ", ".join(f"{name} ({state})" for name, state in seen.items()) or "nothing was checked"
+            self.decide("contain", False, f"AWS stopped answering, so these are NOT confirmed: {pending}")
+            raise error
+        if active:
+            self.decide("contain", False, "AWS still reports " + ", ".join(f"{name} ({state})" for name, (state, _) in active.items()))
+            print("Repeat \"contain\" while the session continues, or check them in the AWS console.")
+        else:
+            self.save(contained={**self.state["contained"], "confirmed": now().isoformat(timespec="seconds")})
+            self.decide("contain", True, "AWS confirms that services, hosts and RDS are stopped"
+                        + (" and the load balancers are deleted" if balancers else ""))
+        if rows and not balancers:
             print(f"  {len(rows)} load balancers still cost money. \"contain --delete-load-balancers\" deletes them")
-        print("Contained, not destroyed. Disks, snapshots and addresses still cost money, AWS starts RDS again after 7 days, and the "
+        print("Contained is not destroyed. Disks, snapshots and addresses still cost money, AWS starts RDS again after 7 days, and the "
               "next lab session starts the hosts. Use \"down\" at the beginning of that session.")
-        self.decide("contain", not failed, f"could not {', '.join(failed)}" if failed else "everything that could be stopped was stopped")
+        return not active
 
     def verify_recovery(self):
         """The backup that will rebuild the environment, checked in AWS right before it is needed."""
@@ -1370,8 +1405,7 @@ class Account:
 
     def leftovers(self):
         """Resources of this environment that cost money and should not exist after a teardown."""
-        balancers = self.aws("elbv2", "describe-load-balancers")["LoadBalancers"]
-        rows = [row["LoadBalancerName"] for row in balancers if row["LoadBalancerName"].startswith(f"{self.names}-")]
+        rows = [row["LoadBalancerName"] for row in self.balancers()]
         rows += [name for name in HOSTS if self.instance(name)]
         return rows + ([self.database] if self.database_exists() else [])
 
@@ -1461,7 +1495,8 @@ class Account:
     def give_up(self, reason):
         """Not enough time: what can be stopped in seconds is stopped, and the next session continues."""
         print("Stopping what costs money instead", flush=True)
-        self.contain()
+        if not self.contain():
+            reason += " Some resources are NOT confirmed as stopped: see the list above."
         raise SystemExit(f"{reason} Repeat \"down\" at the beginning of the next session. If minutes remain, "
                          "\"contain --delete-load-balancers\" also deletes the load balancers.")
 
@@ -1932,8 +1967,7 @@ def main(argv=None):
             # Another computer could have changed it while this one waited.
             account.load()
             if args.command == "contain":
-                account.contain(args.delete_load_balancers)
-                return 0
+                return 0 if account.contain(args.delete_load_balancers) else 1
             if account.disposable and args.command != "down":
                 # Of these, only the backup makes the next teardown safer, so it does not keep time for another one.
                 needed = account.estimate(args.command) + (0 if args.command == "backup" else account.teardown_minutes())
