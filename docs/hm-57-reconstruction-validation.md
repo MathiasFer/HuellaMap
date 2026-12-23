@@ -1,0 +1,169 @@
+# HM-57: two reconstruction cycles in AWS
+
+Execution checklist. **Nothing here has run in AWS yet.** Every phase needs its own authorization of the owner. PROD, the workflows, the
+gates and the approvals do not change. [ephemeral-qa.md](ephemeral-qa.md) explains the commands.
+
+Two cycles of teardown and reconstruction with the sealed release `qa-b6d3662564fd-49600693576-1`, in two Academy sessions. QA ends
+destroyed after each session.
+
+```
+A: separation -> down 1 -> up 1 -> verification -> down 2
+B: up 2 -> verification -> locks and rollback refusal -> down 3
+```
+
+## Budget
+
+`validate_reconstruction.py budget` calculates it with list prices and 25% of margin. They are estimates; the balance of the lab page
+is the only real figure, and it can be hours late.
+
+| Part | USD |
+|---|---|
+| Everything running, per hour | 0.45 |
+| Session A (3 h 10 min) | 1.79 |
+| Session B (2 h 25 min) | 1.37 |
+| QA down, per day | 0.30 (to be measured) |
+| QA as it is now, per day | 0.45 |
+| Emergency reserve, never planned | 1.50 |
+
+Both sessions, one day apart, need a balance of **4.96**. Add 0.45 for each day until session A. Session B alone needs **2.87**, plus
+0.30 for each day down.
+
+## Before starting the lab
+
+- [ ] HM-57 merged, or its branch checked out. The code of `dev` before HM-57 leaves the old state path open.
+- [ ] Offline rehearsal passed with the real state: `validate_reconstruction.py rehearse --backup <backup folder>`.
+- [ ] No Deploy QA, Rollback or Terraform run is active or waits for an approval, and nobody will start one.
+- [ ] Docker started. `gh auth status` works. The backup passphrase is at hand.
+- [ ] In this terminal only: `QA_E2E_USER_A_*`, `QA_E2E_USER_B_*` and `QA_E2E_ORG_*` (`USERNAME` and `PASSWORD`). GitHub does not show them again.
+- [ ] A folder outside the repository for captures and backups, with 5 GB free.
+
+`T` is `python scripts/validate_reconstruction.py` and `Q` is `python scripts/clean_account.py`. Each `Q` command also needs
+`--environment qa --account 612504579039`, and each `T capture` needs `--account 612504579039 --output <captures>`.
+
+## Session A
+
+| Minute | Step | Command |
+|---|---|---|
+| 0 | Record the time of the lab page | `Q session --remaining HH:MM` |
+| 1 | Balance | `T budget --session A --balance <USD>` |
+| 2 | Inventory | `T capture --label start --balance <USD>`, `Q status` |
+| **G1** | **Go** if the budget says GO, the account is right, at least 3 h 20 min remain and no workflow is active | |
+| 10 | Rehearsal on copies of the state | `Q split` |
+| **G2** | **Go** if no persistent resource changes, and only the three load balancers and what depends on them are created again | |
+| 18 | Separation | `Q split --apply` |
+| 23 | Check it | `T capture --label separated`, `T compare <start> <separated>` |
+| 25 | Input of the workflows, in `qa` and `qa-terraform-apply` | `Q inputs`, then `gh variable set QA_CLEAN_TFVARS_JSON --env <name>` |
+| 30 | Teardown 1 | `Q down --output <backups>` |
+| 70 | Check it | `T capture --label down-1`, `T compare <separated> <down-1>` |
+| **G3** | **Go** if the input was set in both environments, the comparison says GO, "destroyed, not stopped" passed and at least 2 h remain | |
+| 73 | Reconstruction 1 | `Q up` |
+| 113 | Verification | [Below](#verification), with `T report create` |
+| **G4** | At minute 145, or with 1 h 20 min left, start the teardown even if the verification is not finished | |
+| 145 | Teardown 2 | `Q down --output <backups>` |
+| 185 | Check it | `T capture --label down-2 --balance <USD>`, `T compare <up-1> <down-2>` |
+
+## Session B
+
+| Minute | Step | Command |
+|---|---|---|
+| 0 | Time and balance | `Q session --remaining HH:MM`, `T budget --session B --balance <USD>` |
+| 2 | Nothing changed while it was down | `T capture --label start-b --balance <USD>`, `T compare <down-2> <start-b>` |
+| **G5** | **Go** if both say GO and at least 2 h 40 min remain | |
+| 10 | Reconstruction 2 | `Q up` |
+| 50 | Verification | [Below](#verification), with `T report check` on the file of session A |
+| 80 | Deployments are accepted only when they fit | `Q ready` accepts; `Q ready --minutes 230` refuses |
+| 85 | Two operations at the same time | With `down` running, `Q ready` and `Q up` in another terminal must refuse |
+| **G6** | With 1 h 20 min left, start the teardown | |
+| 85 | Teardown 3 | `Q down --output <backups>` |
+| 125 | Final state | `T capture --label down-3 --balance <USD>`, `T compare <up-2> <down-3>` |
+| 130 | Report | `T summary <captures>` |
+| Next day | Residual cost | Read the balance again, without starting anything |
+
+## Verification
+
+About 30 minutes. Both cycles run the same checks.
+
+1. `T capture --label up-1` (or `up-2`) and `T compare` with the capture before the teardown. It checks:
+   - the five services with the exact digests of the release, and every target of the three load balancers, including the storage broker;
+   - Kafka, Elasticsearch, n8n and its proxy, with the checks of the data host itself;
+   - DNS, HTTPS and the expiry of the certificate;
+   - every persistent resource, photo and secret.
+2. The photograph and the report:
+   - Cycle 1: `T report create --file <captures>/report.json`. It never replaces an existing file.
+   - Cycle 2: `T report check --file <captures>/report.json`. Every field of the report and every byte of the photograph must be the same.
+     They crossed two backups, two teardowns and two databases.
+   - Add `--search` if `Q status` shows `outbox` and `search_consumer` active.
+3. `python tests/e2e/test_reports_api_e2e.py`, `python tests/e2e/test_qa_browser_smoke.py https://qa.huellamap.dynv6.net` and, with the
+   events active, `python tests/e2e/test_qa_integration_e2e.py`. They need `E2E_API_BASE_URL` and `IDENTITY_ISSUER`, as in `deploy-qa.yml`.
+4. The load baseline of `deploy-qa.yml`: `tests/load/reports-api.js` with `grafana/k6:0.54.0`.
+
+These are a subset of the gates and do not replace them. No release is approved or sealed here.
+
+`up` already compares every table of the five databases with the backup before any service can write. After that moment the databases
+change legitimately (sessions, events), so the capture requires the result of that comparison instead of repeating it.
+
+### Secrets that change legitimately
+
+| Parameter | Why | What is required |
+|---|---|---|
+| `data/host-ready` | Each data host writes its id | It is the current host |
+| `reports-service/ecs/BROKER_CLIENT_P12`, `BROKER_STORE_PASSWORD` | Each storage broker issues a new client identity | It opens with its password, the same CA issued it, and it is valid |
+| `kafka/<service>/certificate-pem`, `key-pem` | Only renewed close to their expiry | The same CA issued it, the key belongs to it, and it is valid |
+
+Any other secret must be identical, including both CAs, the n8n key, the database passwords and the active release. A missing or unknown
+secret is a failure. The administrator password of RDS is not in this list: AWS generates it for each instance, and only the bootstrap
+uses it. The captures store keyed hashes, never values.
+
+## Older workflows
+
+The branch `qa` still has the workflows from before the separation. They know no lock. Two barriers stop them, and neither depends on
+credentials. Both were tried offline with the real code of `qa` and a local AWS simulator.
+
+| Older workflow | What it could do | What stops it |
+|---|---|---|
+| QA ECS Terraform release, and Rollback, which calls it | Plan and apply on `clean-platform/qa.tfstate`: a second network | The closed state path and the new input |
+| Deploy QA | It runs no Terraform. It pushes approved images, checks the running services, and seals and activates a release | The new input, in its first job with AWS |
+
+1. **Closed state path.** `split --apply` moves the disposable state to `clean-disposable/qa.tfstate` and leaves in the old path a file that
+   Terraform refuses in `init`, `plan`, `apply`, `destroy` and `state`. `up` and `down` refuse to work if that path is open or if a real
+   state appears in it.
+2. **New input.** `inputs` prints `QA_CLEAN_TFVARS_JSON` in a format that the older code refuses, and the new code refuses the old one.
+   It only works **after setting the variable in both environments**, so do it right after the separation. Until then Deploy QA is only
+   stopped by its own check of the running services, which fails while QA is stopped.
+
+Limit: Deploy QA can push approved images to the registry before it reads the input. That changes no service, state or release.
+
+Optional third barrier: disable "Deploy QA" and "QA ECS Terraform release" in GitHub until `dev` is promoted. The four gates of the pull
+requests do not use them. Do not renew the AWS credentials of GitHub until then either.
+
+After the promotion the workflows use the new path, the lock and `ready`.
+
+## When to stop
+
+| Situation | What to do |
+|---|---|
+| Wrong account, active workflow or a budget NO-GO | Start nothing |
+| `split` shows a change in a persistent resource | Do not use `--apply`. Nothing changed. Continue offline |
+| `split --apply` is interrupted | `unlock`, and repeat it. The copy `clean-platform/qa.before-split.tfstate` has the complete original |
+| The backup, its copy in S3 or its local restore fails | Nothing is destroyed. Repeat `down` once; then `contain` |
+| `down` is interrupted after it began to destroy | Repeat `down`. It uses the same verified backup |
+| `T compare` says NO-GO after a teardown | Do not start `up`. Look at the resource first; the backup and both snapshots exist |
+| The restored rows differ | No service starts. `down`, and then `up --restore <backup folder>` |
+| `up` fails twice for the same reason | `down`, and fix it offline. Never investigate with QA running |
+| 1 h 20 min left | `down`, whatever is pending |
+| No time for `down` | `contain --delete-load-balancers`. It is not a teardown: the next session starts with `down` |
+| The balance reaches 1.50 | Only `down` or `contain` |
+| Credentials expire | Copy them again and repeat the same command |
+
+The separation can only be undone before the first teardown: copy `clean-platform/qa.before-split.tfstate` over
+`clean-platform/qa.tfstate` and follow [ephemeral-qa.md](ephemeral-qa.md#separate-the-states-of-the-current-qa-once). Afterwards, go forward.
+
+## What this does not validate
+
+These criteria of issue #195 stay **pending**. No other check counts as passing them.
+
+- **Bastion access.** The clean stack has no bastion. The hosts use Session Manager, which is a different mechanism.
+- **University name.** It depends on the DNS administrator of the university. Only `qa.huellamap.dynv6.net` is checked.
+- **Real rollback.** It needs `dev` promoted to `qa` through its gates, two releases sealed after the separation, and another session. The
+  refusal of an older release is tested offline in `tests/cicd/test-deployment-target.py`.
+- **Interrupted teardown in AWS** (optional third cycle). It is only tested with the simulator.

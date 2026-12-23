@@ -16,6 +16,10 @@ import web_image
 
 def tf_inputs(target, raw, environment="qa"):
     values = json.loads(raw)
+    if environment == "qa":
+        if not isinstance(values.get(clean_account.SEPARATED), dict):
+            raise ValueError("Clean QA tfvars are from before the separation: use the output of clean_account.py inputs")
+        values = values[clean_account.SEPARATED]
     if (values.get("expected_account_id"), values.get("environment"), values.get("aws_region"),
             values.get("project_name")) != (target["account_id"], environment, "us-east-1", "huellamap"):
         raise ValueError("Clean tfvars must match the reviewed QA account, project and region")
@@ -44,7 +48,7 @@ def prepare(directory, environment="qa"):
     if manifest.get("deployment_target") != target or manifest.get("terraform_inputs_sha256") != inputs_hash(values):
         raise ValueError("Manifest was staged for a different deployment target or Terraform configuration")
     clean_account.private_file(directory / "clean.tfvars.json", json.dumps(values).encode())
-    backend = {"bucket": account.state_bucket, "key": f"clean-platform/{environment}.tfstate", "region": account.region,
+    backend = {"bucket": account.state_bucket, "key": clean_account.platform_key(environment, environment == "qa"), "region": account.region,
                "encrypt": True, "use_lockfile": True, "allowed_account_ids": [account.account]}
     clean_account.private_file(directory / "clean.backend.hcl", "".join(f"{key} = {json.dumps(value)}\n" for key, value in backend.items()).encode())
 

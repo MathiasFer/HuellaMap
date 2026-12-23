@@ -78,6 +78,11 @@ HOST_READY = "data/host-ready"
 RELEASES = "app/releases"
 DATABASE_ADDRESS = "module.postgres_rds[0].aws_db_instance.this"
 JOBS = ROOT / "infrastructure/database-bootstrap"
+# What stays in the state path that QA used before its separation. The workflows of a branch without the separation still use that
+# path and know no lock. Terraform refuses this format in every command that reads a state, so they fail before planning anything.
+SEPARATED = "separated_environment"
+FENCE = {"version": 99, "terraform_version": "99.0.0", "huellamap_fence":
+         "QA was separated into clean-persistent and clean-disposable. This code is older than that. Promote dev to qa first."}
 AMI = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 
 
@@ -349,6 +354,17 @@ def unpack(archive):
     return {name.removesuffix(".dump"): data for name, data in files.items() if name.endswith(".dump")}, inventory
 
 
+def platform_key(environment, separated):
+    """State of the clean-platform stack. A separated environment never uses the old path again."""
+    return f"clean-{'disposable' if separated else 'platform'}/{environment}.tfstate"
+
+
+def wrapped_inputs(values):
+    """The workflows without the separation look for the account at the first level, so they refuse this value before sealing or
+    activating a release. Deploy QA runs no Terraform, so the closed state path alone would not stop it."""
+    return {SEPARATED: workflow_inputs(values)}
+
+
 def same_release(candidate, manifest):
     """The candidate must hold the content of the sealed release, not of an older or newer one."""
     sealed = {row["name"]: row["image_config_digest"] for row in manifest["services"] + manifest["projections"]}
@@ -374,7 +390,7 @@ class Account:
         # PROD is permanent: it keeps one state and has no teardown.
         self.disposable = environment == "qa"
         self.names = f"{self.project}-{environment}"
-        self.building = self.locked = False
+        self.building = self.locked = self.splitting = False
         # One folder per account, so Terraform never mixes the settings of two accounts.
         self.work = ROOT / ".bootstrap" / f"{environment}-{account}"
 
@@ -699,7 +715,26 @@ class Account:
             file.replace(self.work / f"errored-{layer}-{saved['serial']}.tfstate")
 
     def state_key(self, layer, suffix=""):
-        return f"clean-{layer}/{self.environment}{suffix}.tfstate"
+        name = f"{self.environment}{suffix}"
+        # An installation from before the separation can still make a backup or be contained.
+        separated = self.disposable and bool(self.splitting or self.state.get("persistent") or not self.state.get("stage"))
+        return platform_key(name, separated) if layer == "platform" else f"clean-{layer}/{name}.tfstate"
+
+    def fenced(self):
+        """True if the old path has the fence, and False if it is empty. A real state there means that old code can still work."""
+        content = self.stored(platform_key(self.environment, False))
+        if content and json.loads(content) != FENCE:
+            raise SystemExit("The old state path of QA holds a real Terraform state. Use the split command first. If it was already "
+                             "used, an older workflow wrote it: do not continue, and review that state by hand")
+        return bool(content)
+
+    def fence(self):
+        """Close the old state path to the workflows that do not know the separation."""
+        self.aws("s3", "cp", "-", f"s3://{self.state_bucket}/{platform_key(self.environment, False)}", "--sse", "AES256",
+                 "--only-show-errors", data=json.dumps(FENCE, indent=2).encode(), raw=True)
+        if not self.fenced():
+            raise SystemExit("The old state path could not be closed")
+        print("The old state path is closed: the workflows without the separation cannot plan or apply")
 
     def plan_document(self, values, *options, layer="platform"):
         """The saved plan as JSON, or None without changes."""
@@ -1424,6 +1459,8 @@ class Account:
     def separated(self):
         if not self.state.get("persistent"):
             raise SystemExit("The persistent resources still share their Terraform state with the rest. Use the split command first")
+        if not self.fenced():
+            raise SystemExit("The old state path is open, so an older workflow could create a second environment. \"up\" closes it")
 
     def down(self, output):
         """Verified backup, and then the destruction of everything that can be rebuilt. It can be repeated."""
@@ -1506,35 +1543,50 @@ class Account:
         if self.state.get("persistent"):
             print("The states are already separated")
             return
-        rules = script("disposable")
-        self.init("platform")
-        original = self.terraform("state", "pull").stdout
-        self.init("persistent")
-        stored = self.terraform("state", "pull", layer="persistent").stdout
-        stored = stored if rules.content(json.loads(stored or b"{}")) else None
+        self.splitting = True
+        rules, old = script("disposable"), platform_key(self.environment, False)
+        copy = f"clean-platform/{self.environment}.before-split.tfstate"
+        if self.stored(old + ".tflock"):
+            raise SystemExit("Another Terraform command holds the lock of the old state. Wait for it, or review it by hand")
+        current = self.stored(old)
+        # After an interruption the old path can already be closed. Its content is in the copy.
+        closed = bool(current) and json.loads(current) == FENCE
+        original = self.stored(copy) if closed else current
+        if not original:
+            raise SystemExit("There is no state to separate")
+
+        def pulled(layer):
+            self.init(layer)
+            content = self.terraform("state", "pull", layer=layer).stdout
+            return content if rules.content(json.loads(content or b"{}")) else None
+
+        stored = {layer: pulled(layer) for layer in ("persistent", "platform")}
 
         def local(*args):
             execute(["terraform", f"-chdir={folder}", *args], env={"TF_DATA_DIR": str(Path(folder) / "data")})
 
         with tempfile.TemporaryDirectory() as folder:
             platform, persistent, moved = rules.split_state(original, folder, local)
-        if moved and stored and rules.content(json.loads(stored)) != rules.content(json.loads(persistent)):
-            raise SystemExit("The persistent state already holds other resources. Review it by hand")
-        persistent = stored or persistent
-        if not persistent:
+        if not moved:
             raise SystemExit("The state has no persistent resources to move")
+        wanted = {"persistent": persistent, "platform": platform}
+        for layer, content in stored.items():
+            if content and rules.content(json.loads(content)) != rules.content(json.loads(wanted[layer])):
+                raise SystemExit(f"The {layer} state already holds other resources. Review it by hand")
         print(f"{len(rules.content(json.loads(persistent)))} persistent resources, {len(rules.content(json.loads(platform)))} disposable")
-        self.rehearse_split(platform, persistent)
+        self.rehearse_split(platform, stored["persistent"] or persistent)
         if not apply:
             print("Nothing was changed. Repeat the command with --apply to separate the states")
             return
         self.confirm("Separate the states? No AWS resource changes.")
-        if moved:
-            self.aws("s3", "cp", "-", f"s3://{self.state_bucket}/{self.state_key('platform', '.before-split')}", "--sse", "AES256",
-                     "--only-show-errors", data=original, raw=True)
-        # First the copy and then the removal: after an interruption a resource is in both states, never in none.
-        for layer, content, needed in (("persistent", persistent, not stored), ("platform", platform, bool(moved))):
-            if needed:
+        # First the copy, then the old path is closed, and then the new states. After any interruption the copy has every resource.
+        if not closed:
+            self.aws("s3", "cp", "-", f"s3://{self.state_bucket}/{copy}", "--sse", "AES256", "--only-show-errors", data=original, raw=True)
+            if self.stored(copy) != original:
+                raise SystemExit("The copy of the original state could not be verified, so nothing was changed")
+            self.fence()
+        for layer, content in wanted.items():
+            if not stored[layer]:
                 self.push_state(layer, content)
         self.apply_persistent()
         self.save(certificate_arn=self.outputs("persistent")["certificate_arn"], lifecycle="starting")
@@ -1670,7 +1722,7 @@ class Account:
 
     def build(self, args):
         state = self.load()
-        if self.disposable and state.get("stage"):
+        if self.disposable and state.get("stage") and not state.get("persistent"):
             self.separated()
         if state.get("destroying"):
             raise SystemExit("A teardown is not finished. Repeat the down command first")
@@ -1711,6 +1763,8 @@ class Account:
         self.save(groq=bool(self.parameters([GROQ_KEY])))
         self.bucket(self.photos)
         if self.disposable:
+            if not self.fenced():
+                self.fence()
             with self.step("persistent"):
                 self.apply_persistent()
         self.init("platform")
@@ -1961,7 +2015,7 @@ def main(argv=None):
         account.ready(args.minutes)
     elif args.command == "inputs":
         account.separated()
-        print(json.dumps(workflow_inputs(account.variables("running")), indent=2, sort_keys=True))
+        print(json.dumps(wrapped_inputs(account.variables("running")), indent=2, sort_keys=True))
     else:
         with account.exclusive(args.command):
             # Another computer could have changed it while this one waited.

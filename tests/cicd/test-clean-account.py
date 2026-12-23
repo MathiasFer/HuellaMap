@@ -168,7 +168,7 @@ class World:
         current = here["state"].get(key, {})
         if operation == "state":
             if rest[0] == "pull":
-                if current and "resources" not in current and key.startswith("clean-platform/"):
+                if current and "resources" not in current and not key.startswith("clean-persistent/"):
                     current = {**current, "resources": [{"mode": "managed", "type": "aws_cloudwatch_log_group", "name": "one", "instances": [
                         {"attributes": {"id": name, "name": name}} for name in ("/ecs/huellamap-qa-identity", "/ecs/already-gone")]}]}
                 return json.dumps(current).encode() if current else b"", 0
@@ -338,7 +338,7 @@ class World:
                                     "runningCount": len(here["running"]), "pendingCount": 0} for name in names]}
         elif operation == "describe-task-definition":
             name = {"reports": "reports"}.get(option["--task-definition"], option["--task-definition"].rsplit("-", 1)[-1])
-            images = here["state"][f"clean-platform/{self.environment}.tfstate"]["release_images"]
+            images = here["state"][clean_account.platform_key(self.environment, self.environment == "qa")]["release_images"]
             image = self.wrong_image or images["web" if name == "web" else f"{name}-service"]
             answer = {"taskDefinition": {"containerDefinitions": [{"name": "sidecar", "image": "x"}, {"name": name, "image": f"registry/{name}@{image}"}]}}
         elif operation in ("start-db-instance", "stop-db-instance"):
@@ -548,7 +548,7 @@ class CleanAccountTest(unittest.TestCase):
         return self.run_main("up", account, "--host", "map.example.org", "--release", self.release, "--academy-lab-role", *args, **kwargs)
 
     def final(self, account, environment="qa"):
-        return self.world.accounts[account]["state"][f"clean-platform/{environment}.tfstate"]
+        return self.world.accounts[account]["state"][clean_account.platform_key(environment, environment == "qa")]
 
     def test_a_new_account_stops_at_dns_and_then_finishes(self):
         self.assertEqual(self.up(FIRST), 3)
@@ -693,7 +693,8 @@ class CleanAccountTest(unittest.TestCase):
         self.assertEqual((manifest["release"], manifest["quiesced"]), ("qa-sealed", False))
         stored = {key.split("/", 1)[1]: data for key, (data, _) in here["buckets"][f"huellamap-backups-qa-{FIRST}"].items()}
         self.assertEqual(stored, {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()})
-        self.assertEqual({name for name in stored if name.startswith("tfstate/")}, {"tfstate/bootstrap__qa.json.gpg"})
+        self.assertEqual({name for name in stored if name.startswith("tfstate/")}, {
+            "tfstate/bootstrap__qa.json.gpg", "tfstate/clean-platform__qa.tfstate.gpg"}, "the second one is the closed path")
         vault = clean_account.Vault(folder)
         self.assertEqual(vault.release()["release_id"], "qa-sealed")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1076,50 +1077,93 @@ class DisposableTest(CleanAccountTest):
             row("aws_ebs_volume", "this", "vol-1", "module.data_host[0]"), row("aws_instance", "this", "i-1", "module.data_host[0]"),
             row("aws_lb", "this", "alb", "module.load_balancer"), row("terraform_data", "account_guard", "guard")]}
 
-    def test_the_states_are_separated_without_losing_a_resource(self):
-        original = self.shared_state()
+    OLD, COPY = "clean-platform/qa.tfstate", "clean-platform/qa.before-split.tfstate"
+
+    def before_the_separation(self):
+        original = json.dumps(self.shared_state()).encode()
         state = {"stage": "running", "host": "map.example.org", "ami_id": "ami-1", "academy_lab_role": True, "images": CONTENT,
                  "certificate_arn": "one"}
+        self.world.accounts.clear()
+        self.here = self.world.here
+        self.bucket = self.here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"] = {
+            "bootstrap/qa.json": (json.dumps(state).encode(), None), self.OLD: (original, None)}
+        return original
 
-        def start():
-            self.world.accounts.clear()
-            self.here = self.world.here
-            self.here["state"]["clean-platform/qa.tfstate"] = copy.deepcopy(original)
-            self.here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"] = {"bootstrap/qa.json": (json.dumps(state).encode(), None)}
-        start()
+    def test_the_states_are_separated_without_losing_a_resource(self):
+        original = self.before_the_separation()
+        resources = disposable.content(json.loads(original))
         with self.assertRaisesRegex(SystemExit, "Use the split command"):
             self.up(FIRST)
         with self.assertRaisesRegex(SystemExit, "Use the split command"):
             self.down()
+        def content():
+            return {key: value for key, value in self.bucket.items() if key != "bootstrap/qa-session.json"}
+        untouched = content()
         self.run_main("split", FIRST)
-        self.assertEqual(self.here["state"], {"clean-platform/qa.tfstate": original}, "a rehearsal changes nothing")
+        self.assertEqual((self.here["state"], content()), ({}, untouched), "a rehearsal changes nothing")
         for rows, target in (([change("aws_subnet.one", "delete", "create")], "persistent_changes"),
                              ([change("module.postgres_rds[0].aws_db_instance.this", "delete", "create")], "changes")):
             with patch.object(World, target, rows), self.assertRaisesRegex(SystemExit, "real resources|must stay"):
                 self.run_main("split", FIRST, "--apply")
-            self.assertEqual(self.here["state"], {"clean-platform/qa.tfstate": original})
-        start()
+            self.assertEqual((self.here["state"], content()), ({}, untouched))
+        self.bucket[self.OLD + ".tflock"] = (b"{}", None)
+        with self.assertRaisesRegex(SystemExit, "holds the lock of the old state"):
+            self.run_main("split", FIRST, "--apply")
+        self.before_the_separation()
         self.world.calls = 0
         self.run_main("split", FIRST, "--apply")
         total = self.world.calls
         for step in range(1, total + 1):
-            start()
+            self.before_the_separation()
             self.world.calls, self.world.stop_at = 0, step
             with self.subTest(step=step):
                 with self.assertRaises(Interrupted):
                     self.run_main("split", FIRST, "--apply")
-                found = self.here["state"].get("clean-platform/qa.tfstate", {}), self.here["state"].get("clean-persistent/qa.tfstate", {})
-                self.assertLessEqual(set(disposable.content(original)), {item for state in found for item in disposable.content(state)})
+                if self.bucket[self.OLD][0] != original:
+                    self.assertEqual(self.bucket[self.COPY][0], original, "the old path is only closed after the copy")
+                self.assertTrue(self.bucket[self.OLD][0] == original or not self.old_code_can_work())
                 self.world.stop_at = None
                 self.unlock()
                 self.run_main("split", FIRST, "--apply")
-                platform, persistent = (self.here["state"][f"clean-{name}/qa.tfstate"] for name in ("platform", "persistent"))
+                platform, persistent = (self.here["state"][f"clean-{name}/qa.tfstate"] for name in ("disposable", "persistent"))
                 self.assertEqual({kind for kind, _ in disposable.content(platform)}, {"aws_instance", "aws_lb"})
-                self.assertEqual(disposable.content(platform, persistent), disposable.content(original))
+                self.assertEqual(disposable.content(platform, persistent), resources)
                 self.assertEqual(self.progress()["persistent"], PERSISTENT)
+                self.assertEqual(self.bucket[self.COPY][0], original)
+                self.assertFalse(self.old_code_can_work())
                 self.assertFalse([key for key in self.here["state"] if "rehearsal" in key])
         with self.assertRaisesRegex(SystemExit, "not running"):
             self.run_main("ready", FIRST)
+
+    def old_code_can_work(self):
+        return json.loads(self.bucket[self.OLD][0])["version"] <= 4
+
+    def test_nothing_continues_while_an_older_workflow_could_work(self):
+        self.install()
+        bucket = self.here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"]
+        self.assertEqual(json.loads(bucket[self.OLD][0]), clean_account.FENCE, "a new installation is closed from the beginning")
+        self.assertNotIn(self.OLD, self.here["state"])
+        # Somebody removes it: only "up" closes it again.
+        bucket.pop(self.OLD)
+        self.refused("old state path is open")
+        self.run_main("up", FIRST)
+        self.assertEqual(json.loads(bucket[self.OLD][0]), clean_account.FENCE)
+        # An older workflow already created something there. It is never overwritten.
+        bucket[self.OLD] = (json.dumps(self.shared_state()).encode(), None)
+        self.refused("holds a real Terraform state")
+        with self.assertRaisesRegex(SystemExit, "holds a real Terraform state"):
+            self.run_main("up", FIRST)
+        self.assertEqual(json.loads(bucket[self.OLD][0]), self.shared_state())
+
+    def test_an_environment_without_the_separation_can_still_be_saved(self):
+        account = clean_account.Account("qa", FIRST)
+        account.state = {"stage": "running"}
+        self.assertEqual(account.state_key("platform"), self.OLD)
+        account.state = {"stage": "running", "persistent": PERSISTENT}
+        self.assertEqual(account.state_key("platform"), "clean-disposable/qa.tfstate")
+        account = clean_account.Account("prod", FIRST)
+        account.state = {"stage": "running"}
+        self.assertEqual(account.state_key("platform"), "clean-platform/prod.tfstate")
 
     # --- Session ---
     def session(self, remaining, *args):
@@ -1377,14 +1421,14 @@ class DisposableTest(CleanAccountTest):
         stacks = [self.root / name for name in ("platform", "persistent")]
         for folder in stacks:
             folder.mkdir()
-        state = self.here["state"]["clean-platform/qa.tfstate"]
+        state = self.here["state"]["clean-disposable/qa.tfstate"]
         state.update(lineage="one", serial=4)
         with patch.object(clean_account, "STACK", stacks[0]), patch.object(clean_account, "PERSISTENT_STACK", stacks[1]):
             file = stacks[0] / "errored.tfstate"
             for lineage, serial, message in (("other", 9, "belongs to another environment"), ("one", 5, None), ("one", 3, None)):
-                bucket["clean-platform/qa.tfstate.tflock"] = (json.dumps({"ID": "lock-1", "Who": "me"}).encode(), None)
+                bucket["clean-disposable/qa.tfstate.tflock"] = (json.dumps({"ID": "lock-1", "Who": "me"}).encode(), None)
                 file.write_text(json.dumps({**state, "serial": serial, "lineage": lineage, "saved": serial}), encoding="utf-8")
-                before = copy.deepcopy(self.here["state"]["clean-platform/qa.tfstate"])
+                before = copy.deepcopy(self.here["state"]["clean-disposable/qa.tfstate"])
                 with self.subTest(lineage=lineage, serial=serial), patch.object(clean_account.Account, "events", lambda *_: None):
                     if message:
                         with self.assertRaisesRegex(SystemExit, message):
@@ -1393,9 +1437,9 @@ class DisposableTest(CleanAccountTest):
                     else:
                         self.run_main("events", FIRST, "--set", "outbox=on")
                         self.assertFalse(file.is_file())
-                    found = self.here["state"]["clean-platform/qa.tfstate"]
+                    found = self.here["state"]["clean-disposable/qa.tfstate"]
                     self.assertEqual(found.get("saved"), 5 if serial == 5 else before.get("saved"))
-                    self.assertNotIn("clean-platform/qa.tfstate.tflock", bucket)
+                    self.assertNotIn("clean-disposable/qa.tfstate.tflock", bucket)
 
     def test_the_watch_warns_without_aws(self):
         self.install()
@@ -1444,6 +1488,30 @@ class TerraformStateTest(unittest.TestCase):
             "module.networking.aws_vpc.this", 'module.ecr.aws_ecr_repository.this["web"]', "aws_acm_certificate.public[0]",
             "aws_s3_bucket_policy.report_photos[0]", "aws_ebs_volume.data"})
         self.assertEqual(len(moved), 5)
+
+    def test_the_real_terraform_refuses_the_closed_path(self):
+        """The workflows without the separation run these commands. None of them may plan, apply or replace the state."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "main.tf").write_text('terraform {\n  backend "local" {\n    path = "old.tfstate"\n  }\n}\n'
+                                               'resource "terraform_data" "one" {}\n', encoding="utf-8")
+            state, saved = Path(folder, "old.tfstate"), Path(folder, "saved.tfstate")
+
+            def run(*args):
+                return subprocess.run(["terraform", f"-chdir={folder}", *args], capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(run("init", "-input=false").returncode, 0)
+            self.assertEqual(run("plan", "-input=false", "-out=early.tfplan").returncode, 0)
+            saved.write_text(json.dumps({"version": 4, "terraform_version": "1.10.0", "serial": 9, "lineage": "one", "outputs": {},
+                                         "resources": []}), encoding="utf-8")
+            state.write_text(json.dumps(clean_account.FENCE), encoding="utf-8")
+            before = state.read_bytes()
+            for command in (("init", "-input=false", "-reconfigure"), ("plan", "-input=false"), ("plan", "-refresh=false", "-lock=false"),
+                            ("apply", "-auto-approve"), ("apply", "early.tfplan"), ("destroy", "-auto-approve"), ("state", "pull"),
+                            ("state", "push", "-force", str(saved))):
+                with self.subTest(command=command):
+                    result = run(*command)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("version 99", re.sub(r"\s+", " ", result.stderr))
+                    self.assertEqual(state.read_bytes(), before)
 
 
 # The inherited tests already run in their own class.
