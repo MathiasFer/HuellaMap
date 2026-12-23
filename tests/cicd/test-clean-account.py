@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -28,6 +29,22 @@ CONTENT = {name: "sha256:" + hashlib.sha256(name.encode()).hexdigest() for name 
 LEVELS = ("data_host", "identity_ecs", "web_ecs", "events")
 
 
+def archive(names, dump, damage=None):
+    """What the backup task uploads."""
+    files = {f"{name}.tsv": f"public.{name}_table\t2\t{hashlib.md5(name.encode()).hexdigest()}\n".encode() for name in names}
+    if dump:
+        files |= {f"{name}.dump": b"PGDMP " + name.encode() for name in names}
+    files["SHA256SUMS"] = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items()).encode()
+    files |= damage or {}
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w") as tar:
+        for name, data in files.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            tar.addfile(item, io.BytesIO(data))
+    return output.getvalue()
+
+
 class Interrupted(BaseException):
     """The computer stops: nothing after this call runs."""
 
@@ -38,6 +55,7 @@ class World:
     def __init__(self):
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
+        self.damage, self.dns_records, self.dns_calls = None, {}, []
         self.reset()
 
     def reset(self):
@@ -46,7 +64,8 @@ class World:
     @property
     def here(self):
         return self.accounts.setdefault(self.active, {
-            "buckets": {}, "parameters": {}, "images": {}, "state": {}, "tasks": [], "login": False, "reports": None})
+            "buckets": {}, "parameters": {}, "images": {}, "state": {}, "tasks": [], "login": False, "reports": None,
+            "database": "available", "snapshots": [], "power": [], "running": []})
 
     def run(self, command, input=None, **options):
         self.calls += 1
@@ -106,8 +125,7 @@ class World:
             assert wanted["expected_account_id"] == self.active
             for level in LEVELS[:3]:
                 assert level in wanted or level not in current, f"{level} would be deleted"
-            if wanted["database_restore_storage"]:
-                assert f"huellamap-restore-{wanted['environment']}-{self.active}" in self.here["buckets"]
+            assert wanted["database_restore_storage"] is False
             Path(option["-out"]).write_text(json.dumps(wanted), encoding="utf-8")
             return b"", 2 if wanted != current else 0
         if operation == "show":
@@ -130,8 +148,7 @@ class World:
         arn = f"arn:aws:ecs:us-east-1:{self.active}:task-definition/"
         return json.dumps({name: {"value": value} for name, value in {
             "database_bootstrap": {**task, "task_definition": arn + "database:1", "backup_task": arn + "database-backup:1",
-                                   "transfer_bucket": f"huellamap-restore-{current['environment']}-{self.active}"
-                                   if current["database_restore_storage"] else None},
+                                   "transfer_bucket": None},
             "realm_task": {**task, "task_definition": arn + "realm:1"},
             "certificate_arn": f"arn:aws:acm:us-east-1:{self.active}:certificate/one",
             "certificate_dns_records": [{"type": "CNAME", "name": "_check.example.org", "value": "_x.acm-validations.aws"}],
@@ -166,6 +183,26 @@ class World:
                                    if key.startswith(option.get("--prefix", ""))]}
         elif operation == "list-object-versions":
             answer = {"Versions": list(buckets[bucket])}
+        elif operation == "describe-db-instances":
+            answer = {"DBInstances": [{"DBInstanceStatus": here["database"]}]}
+        elif operation in ("start-db-instance", "stop-db-instance"):
+            here["power"].append(operation)
+            here["database"] = "available" if operation.startswith("start") else "stopped"
+        elif operation == "describe-volumes":
+            answer = {"Volumes": [{"VolumeId": "vol-1"}]}
+        elif operation == "create-db-snapshot":
+            assert here["database"] == "available"
+            here["snapshots"].append(option["--db-snapshot-identifier"])
+        elif operation == "create-snapshot":
+            here["snapshots"].append("snap-1")
+            answer = {"SnapshotId": "snap-1"}
+        elif operation == "describe-db-snapshots":
+            answer = {"DBSnapshots": [{"Status": "available", "Encrypted": True}]}
+        elif operation == "describe-snapshots":
+            answer = {"Snapshots": [{"State": "completed", "Encrypted": True}]}
+        elif operation == "get-parameters-by-path":
+            answer = {"Parameters": [{"Name": name, "Type": "SecureString", "Value": value, "Version": 1}
+                                     for name, value in here["parameters"].items() if name.startswith(option["--path"])]}
         elif operation == "head-object":
             answer = {"ContentType": buckets[bucket][option["--key"]][1]}
         elif operation == "get-public-access-block":
@@ -174,6 +211,12 @@ class World:
             answer = {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}}
         elif arguments[0] == "s3" and operation == "cp":
             source, target = rest[0], rest[1]
+            if "--recursive" in rest:
+                name, key = target[5:].split("/", 1)
+                for path in Path(source).rglob("*"):
+                    if path.is_file() and path.name != option["--exclude"]:
+                        buckets[name][f"{key}/{path.relative_to(source).as_posix()}"] = (path.read_bytes(), None)
+                return b"", 0
             if target == "-":
                 name, key = source[5:].split("/", 1)
                 return buckets[name][key][0], 0
@@ -198,23 +241,26 @@ class World:
         elif operation == "get-authorization-token":
             answer = {"authorizationData": [{"authorizationToken": "QVdTOnJlZ2lzdHJ5LXBhc3N3b3Jk"}]}
         elif operation == "batch-get-image":
-            image = here["images"].get((option["--repository-name"], option["--image-ids"].removeprefix("imageTag=")))
+            kind, wanted = option["--image-ids"].split("=")
+            repository = option["--repository-name"]
+            image = here["images"].get((repository, wanted)) if kind == "imageTag" else next(
+                (digest for (name, _), digest in here["images"].items() if (name, digest) == (repository, wanted)), None)
             answer = {"images": [{"imageId": {"imageDigest": image}, "imageManifest": json.dumps({"config": {"digest": image}})}] if image else []}
         elif operation == "describe-certificate":
             answer = {"Certificate": {"Status": "ISSUED" if self.dns else "PENDING_VALIDATION"}}
         elif operation == "list-tasks":
-            answer = {"taskArns": []}
+            answer = {"taskArns": here["running"] if "--desired-status" in option else []}
         elif operation == "run-task":
             request = json.loads(option["--cli-input-json"])
             name = request["taskDefinition"].rsplit("/", 1)[1].split(":")[0]
             overrides = request["overrides"]["containerOverrides"]
             values = {item["name"]: item["value"] for entry in overrides for item in entry["environment"]}
             here["tasks"].append((name, json.loads(values.get("RESTORE_DUMPS", "[]"))))
-            for target, address in json.loads(values.get("UPLOADS", "{}")).items():
-                parts = urllib.parse.urlsplit(address)
-                dump = b"PGDMP " + target.removesuffix(".sha256").encode()
+            if "UPLOAD" in values:
+                assert len(option["--cli-input-json"]) < 8192 and here["database"] == "available"
+                parts = urllib.parse.urlsplit(values["UPLOAD"])
                 buckets[parts.netloc.split(".")[0]][parts.path[1:]] = (
-                    hashlib.sha256(dump).hexdigest().encode() if target.endswith(".sha256") else dump, None)
+                    archive(values["DATABASES"].split(), values["DUMP"] == "1", self.damage), None)
             answer = {"tasks": [{"taskArn": name}], "failures": []}
         elif operation == "describe-tasks":
             names = ("fetch", "bootstrap", "dump", "upload", "rds-ca", "reconcile")
@@ -230,10 +276,35 @@ class World:
         if parts.netloc == "s3.example":
             bucket, key = parts.path[1:].split("/", 1)
             body = self.here["buckets"][bucket][key][0]
+        elif parts.netloc == "dynv6.com":
+            return self.dynv6(address, parts.path.removeprefix("/api/v2"))
         elif parts.path == "/api/analytics/reports/summary":
             raise clean_account.urllib.error.HTTPError(address, 401, "", {}, io.BytesIO())
         response = io.BytesIO(body)
         response.status = status
+        return response
+
+    def dynv6(self, request, path):
+        assert request.headers["Authorization"] == "Bearer dns-token"
+        method = request.get_method()
+        body = json.loads(request.data) if request.data else None
+        if path.startswith("/zones/by-name/"):
+            if path != "/zones/by-name/example.org":
+                raise clean_account.urllib.error.HTTPError(path, 404, "", {}, io.BytesIO())
+            answer = {"id": 7, "name": "example.org"}
+        elif method == "GET":
+            answer = [{"id": key, **row} for key, row in self.dns_records.items()]
+        elif method == "POST":
+            self.dns_calls.append(body)
+            self.dns_records[len(self.dns_records) + 1] = answer = body
+        else:
+            assert method == "PATCH"
+            self.dns_calls.append(body)
+            answer = self.dns_records[int(path.rsplit("/", 1)[1])]
+            answer.update(body)
+        self.dns = any(row["name"] == "map" and row["data"] == "balancer.example." for row in self.dns_records.values())
+        response = io.BytesIO(json.dumps(answer).encode())
+        response.status = 200
         return response
 
     def resolve(self, name):
@@ -357,6 +428,7 @@ class CleanAccountTest(unittest.TestCase):
     def test_replacing_the_account_moves_the_data_and_nothing_else(self):
         self.world.dns = True
         backup = self.backup()
+        self.assertEqual(json.loads((backup / "backup.json").read_text(encoding="utf-8"))["databases"]["search"], {"tables": 1, "rows": 2})
         for path in backup.rglob("*.gpg"):
             self.assertNotIn(self.key.encode(), path.read_bytes())
         self.assertNotIn(SECOND, (backup / "backup.json").read_text(encoding="utf-8"))
@@ -365,6 +437,7 @@ class CleanAccountTest(unittest.TestCase):
         here = self.world.accounts[FIRST]
         self.assertEqual(here["buckets"][f"huellamap-photos-qa-{FIRST}"], {"reports/1/photo.jpg": (b"photo", "image/jpeg")})
         self.assertEqual([item["name"] for item in here["tasks"][0][1]], list(clean_account.DATABASES))
+        self.assertEqual(here["tasks"][1][0], "database-backup", "the restored rows must be compared")
         self.assertEqual(json.dumps(self.world.accounts[SECOND]["state"], sort_keys=True), before)
         self.assertNotIn(SECOND, json.dumps(here["state"]))
         # The data is never restored twice.
@@ -381,6 +454,136 @@ class CleanAccountTest(unittest.TestCase):
             self.run_main("backup", FIRST, "--output", ROOT / "backup") if self.up(FIRST) == 0 else None
         with self.assertRaisesRegex(SystemExit, "only restored in a new installation"):
             self.up(FIRST, "--restore", backup)
+
+    def seal(self, account, **changes):
+        """The workflows deployed and sealed newer images, and the progress file does not know it."""
+        here = self.world.accounts[account]
+        digests = {name: "sha256:" + hashlib.sha256(f"sealed {name}".encode()).hexdigest() for name in (*clean_account.SERVICES, "web")}
+        rows = [{"name": name, "repository": f"huellamap/{name}", "digest": digest, "image_config_digest": CONTENT[name]}
+                for name, digest in digests.items()]
+        manifest = {"release_id": "qa-sealed", "environment": "qa", "validated": True, "source_commit": "c" * 40,
+                    "deployment_target": {"account_id": account}, "services": rows[:2], "projections": rows[2:4],
+                    "web": {**rows[4], "bundle_sha256": "b" * 64}, **changes}
+        here["images"].update({(f"huellamap/{name}", "sealed"): digest for name, digest in digests.items()})
+        here["parameters"]["/huellamap/qa/app/releases/active"] = "qa-sealed"
+        here["parameters"]["/huellamap/qa/app/releases/qa-sealed"] = json.dumps(manifest)
+        return digests
+
+    def test_the_sealed_release_is_never_replaced_by_an_older_one(self):
+        self.world.dns = True
+        self.up(FIRST)
+        digests = self.seal(FIRST)
+        self.run_main("events", FIRST, "--set", "outbox=on")
+        self.assertEqual(self.final(FIRST)["release_images"], digests)
+        self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertEqual(self.final(FIRST)["release_images"], digests)
+        # The same content is accepted, but the sealed digests stay.
+        self.up(FIRST)
+        self.assertEqual(self.final(FIRST)["release_images"], digests)
+        applied = len(self.world.applied)
+        self.seal(FIRST, web={"name": "web", "repository": "huellamap/web", "digest": digests["web"], "bundle_sha256": "d" * 64})
+        with self.assertRaisesRegex(SystemExit, "does not contain the sealed release"):
+            self.up(FIRST)
+        for changes in ({"validated": False}, {"deployment_target": {"account_id": SECOND}}, {"environment": "prod"}):
+            self.seal(FIRST, **changes)
+            with self.assertRaisesRegex(SystemExit, "not a validated release"):
+                self.run_main("up", FIRST)
+        self.seal(FIRST)
+        self.world.accounts[FIRST]["images"].pop(("huellamap/web", "sealed"))
+        with self.assertRaisesRegex(SystemExit, "web: the registry does not hold"):
+            self.run_main("events", FIRST, "--set", "outbox=off")
+        self.assertEqual(len(self.world.applied), applied)
+
+    def test_a_backup_changes_no_service_and_has_a_durable_copy(self):
+        self.world.dns = True
+        self.up(FIRST)
+        self.seal(FIRST)
+        here = self.world.accounts[FIRST]
+        applied, here["running"] = len(self.world.applied), ["task"]
+        folder = self.root / "one"
+        self.run_main("backup", FIRST, "--output", folder)
+        self.assertEqual(len(self.world.applied), applied)
+        self.assertEqual(here["power"], [], "a running database is not stopped")
+        self.assertIn("WARNING: 2 service tasks", self.output)
+        manifest = json.loads((folder / "backup.json").read_text(encoding="utf-8"))
+        self.assertEqual((manifest["release"], manifest["quiesced"]), ("qa-sealed", False))
+        copy = {key.split("/", 1)[1]: data for key, (data, _) in here["buckets"][f"huellamap-backups-qa-{FIRST}"].items()}
+        self.assertEqual(copy, {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()})
+        self.assertEqual({name for name in copy if name.startswith("tfstate/")}, {"tfstate/bootstrap__qa.json.gpg"})
+        vault = clean_account.Vault(folder)
+        self.assertEqual(vault.release()["release_id"], "qa-sealed")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(clean_account.main(["verify", "--input", str(folder)]), 0)
+        (folder / "extra.gpg").write_bytes(b"x")
+        with self.assertRaisesRegex(SystemExit, "does not list"):
+            vault.verify()
+
+    def test_a_parked_database_is_always_stopped_again(self):
+        self.world.dns = True
+        self.up(FIRST)
+        here = self.world.accounts[FIRST]
+        here["database"] = "stopped"
+        with self.assertRaisesRegex(SystemExit, "--start-database"):
+            self.run_main("backup", FIRST, "--output", self.root / "no")
+        self.run_main("backup", FIRST, "--output", self.root / "one", "--start-database")
+        self.assertEqual((here["power"], here["database"]), (["start-db-instance", "stop-db-instance"], "stopped"))
+        for number, damage in enumerate(({"reports.dump": b"PGDMP changed"}, {"SHA256SUMS": b""})):
+            self.world.damage = damage
+            with self.assertRaisesRegex(SystemExit, "does not match its hashes"):
+                self.run_main("backup", FIRST, "--output", self.root / f"bad{number}", "--start-database")
+            self.assertEqual(here["database"], "stopped")
+            self.assertFalse((self.root / f"bad{number}/backup.json").exists())
+            self.assertNotIn(f"huellamap-restore-qa-{FIRST}", here["buckets"])
+
+    def test_an_interrupted_backup_stops_the_database_in_the_next_run(self):
+        self.world.dns = True
+        self.up(FIRST)
+        here = self.world.accounts[FIRST]
+        here["database"] = "available"
+        progress = here["buckets"][f"huellamap-tfstate-{FIRST}-us-east-1"]
+        state = json.loads(progress["bootstrap/qa.json"][0])
+        progress["bootstrap/qa.json"] = (json.dumps({**state, "database_started": True}).encode(), None)
+        self.run_main("backup", FIRST, "--output", self.root / "one")
+        self.assertEqual(here["database"], "stopped")
+
+    def test_a_restore_with_different_rows_is_refused(self):
+        self.world.dns = True
+        backup = self.backup()
+        vault = clean_account.Vault(backup)
+        inventory = vault.inventory()
+        inventory["reports"]["public.reports_table"][0] = 3
+        vault.write("inventory.json", json.dumps(inventory).encode())
+        details = json.loads((backup / "backup.json").read_text(encoding="utf-8"))
+        vault.seal({key: value for key, value in details.items() if key != "files"})
+        with self.assertRaisesRegex(SystemExit, "reports: public.reports_table"):
+            self.up(FIRST, "--restore", backup)
+        self.assertNotIn("data_host", self.final(FIRST))
+
+    def test_the_backup_requires_its_sealed_release(self):
+        self.world.dns, self.world.active = True, SECOND
+        self.up(SECOND)
+        self.seal(SECOND, web={"name": "web", "repository": "huellamap/web", "digest": CONTENT["web"], "bundle_sha256": "d" * 64})
+        self.world.accounts[SECOND]["images"]["huellamap/web", "sealed"] = CONTENT["web"]
+        self.run_main("backup", SECOND, "--output", self.root / "backup")
+        self.world.active = FIRST
+        with self.assertRaisesRegex(SystemExit, "does not contain the sealed release"):
+            self.up(FIRST, "--restore", self.root / "backup")
+
+    def test_dns_is_updated_without_manual_steps(self):
+        self.world.accounts.clear()
+        self.world.here["parameters"]["/huellamap/qa/dns/DYNV6_TOKEN"] = "dns-token"
+        self.world.dns_records = {1: {"type": "CNAME", "name": "map", "data": "old.example."},
+                                  2: {"type": "A", "name": "other", "data": "192.0.2.9"}}
+        self.assertEqual(self.up(FIRST), 0)
+        self.assertEqual(self.world.dns_records[1]["data"], "balancer.example.")
+        self.assertEqual(self.world.dns_records[2]["data"], "192.0.2.9")
+        self.assertEqual(self.world.dns_calls, [
+            {"type": "CNAME", "name": "_check", "data": "_x.acm-validations.aws."}, {"data": "balancer.example."}])
+        self.assertNotIn("dns-token", self.output)
+        self.world.dns_records[1] = {"type": "A", "name": "map", "data": "192.0.2.9"}
+        self.world.dns = False
+        with self.assertRaisesRegex(SystemExit, "other records"):
+            self.up(FIRST)
 
     def test_expired_credentials_and_another_account_are_different(self):
         self.world.valid = False
@@ -439,7 +642,7 @@ class GeneratedInputTest(unittest.TestCase):
                 '  mock_resource "aws_ecr_repository" {\n    defaults = { repository_url = "%s.dkr.ecr.us-east-1.amazonaws.com/one" }\n  }\n\n'
                 '  mock_resource "aws_security_group" {') % account)
             cases = [(stage, {}) for stage in clean_account.STAGES]
-            cases += [("foundation", {"transfer_storage": True}), ("running", {"events": dict.fromkeys(clean_account.EVENTS, True)})]
+            cases += [("running", {"events": dict.fromkeys(clean_account.EVENTS, True)})]
             for number, (stage, extra) in enumerate(cases):
                 values = clean_account.variables(SETTINGS, environment, account, {**state, **extra}, stage)
                 text += f'\n\nrun "{stage}_{number}" {{\n  command = plan\n  variables {{\n'
