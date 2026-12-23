@@ -112,6 +112,12 @@ def unprotects(row):
     return differing(row) <= {"deletion_protection", "skip_final_snapshot", "final_snapshot_identifier"}
 
 
+def ports(container):
+    """Port mappings as ECS runs them. In an awsvpc task, AWS adds the host port, which can only be the one of the container."""
+    return [{**mapping, "hostPort": mapping.get("hostPort") or mapping.get("containerPort"), "protocol": mapping.get("protocol") or "tcp"}
+            for mapping in container.get("portMappings") or []]
+
+
 def reason(row):
     """Why a task definition or RDS changes, without any value except the image digests, which are public names."""
     if row["type"] == "aws_db_instance":
@@ -126,6 +132,11 @@ def reason(row):
     for name in sorted(set(old) & set(new)):
         # AWS returns some fields that Terraform does not write, with their empty value.
         fields = {field for field in set(old[name]) | set(new[name]) if (old[name].get(field) or None) != (new[name].get(field) or None)}
+        if (before.get("network_mode"), after.get("network_mode")) == ("awsvpc", "awsvpc") and ports(old[name]) == ports(new[name]):
+            fields.discard("portMappings")
+        elif "portMappings" in fields:
+            fields.discard("portMappings")
+            parts.append(f"{name} PORTS {json.dumps(ports(old[name]), sort_keys=True)} -> {json.dumps(ports(new[name]), sort_keys=True)}")
         if "image" in fields:
             parts.append(f"{name} image {old[name]['image'][-64:][:12]} -> {new[name]['image'][-64:][:12]}")
         if others := sorted(fields - {"image"}):

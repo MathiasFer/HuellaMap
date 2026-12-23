@@ -354,6 +354,17 @@ class ReasonTest(unittest.TestCase):
         row["change"]["replace_paths"] = [["container_definitions"], ["cpu"]]
         self.assertEqual(reason(row), f": web image {'a' * 12} -> {'b' * 12}; cpu", "only what forces the replacement")
 
+    def test_only_a_real_port_change_is_reported(self):
+        def task(network="awsvpc", **mapping):
+            return {"network_mode": network, "container_definitions": json.dumps([{"name": "web", "image": "one", "portMappings": [mapping]}])}
+        written, reason = task(containerPort=8080, protocol="tcp"), tool.disposable.reason
+        self.assertEqual(reason(self.row(task(containerPort=8080, hostPort=8080, protocol="tcp"), written)), ": nothing visible")
+        for other in ({"containerPort": 8081, "hostPort": 8081, "protocol": "tcp"}, {"containerPort": 8080, "hostPort": 9090, "protocol": "tcp"},
+                      {"containerPort": 8080, "hostPort": 8080, "protocol": "udp"}, {"containerPort": 8080, "name": "http"}):
+            self.assertIn("web PORTS", reason(self.row(task(**other), written)), other)
+        # Outside awsvpc a missing host port is a random one.
+        self.assertIn("web PORTS", reason(self.row(task("bridge", containerPort=8080, hostPort=8080), task("bridge", containerPort=8080))))
+
     def test_only_the_protection_of_the_database_may_change(self):
         def plan(actions=("update",), address="db", **after):
             row = self.row({"deletion_protection": True, "engine_version": "16"}, after, "aws_db_instance")
