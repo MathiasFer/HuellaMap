@@ -110,6 +110,14 @@ class CompareTest(unittest.TestCase):
         self.assertRegex(text, "Pending.*bastion.*university.*rollback")
 
 
+SEALED = {name: f"sha256:{number}" for number, name in enumerate((*clean_account.SERVICES, "web"))}
+
+
+def sealed():
+    rows = [{"name": name, "digest": digest} for name, digest in SEALED.items()]
+    return {"release_id": "qa-sealed", "source_commit": "sealed-commit", "services": rows[:2], "projections": rows[2:4], "web": rows[4]}
+
+
 class Aws:
     """QA in one of its states. It accepts nothing that changes AWS."""
 
@@ -153,10 +161,10 @@ class CaptureTest(unittest.TestCase):
     def capture(self, lifecycle, prepare=lambda aws, account: None):
         account, aws = clean_account.Account("qa", ACCOUNT), Aws(lifecycle)
         account.aws = aws
-        account.state = {"lifecycle": lifecycle, "release": "qa-1", "images": {"web": "a"}, "host": "map.example.org", "recovery": {"stamp": "s", "verified": True},
+        account.state = {"lifecycle": lifecycle, "release": "sealed-commit", "images": {**SEALED, "storage-renewer": "sha256:r"}, "host": "map.example.org", "recovery": {"stamp": "s", "verified": True},
                          "persistent": {"data_volume_id": "vol-1"}}
         account.check_images = account.init = lambda *_: None
-        account.fenced = lambda: True
+        account.fenced, account.sealed = lambda: True, sealed
         account.outputs = lambda *_: {"gateway_public_alb_dns_name": "balancer"}
         prepare(aws, account)
         tls = {"status": "ok", "daysRemaining": 90, "tlsVersion": "TLSv1.3"}
@@ -187,6 +195,27 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual([key for key, passed in checks.items() if not passed], [name])
         checks, _ = self.capture("up", lambda _aws, account: account.state["recovery"].update(verified=False))
         self.assertFalse(checks["restored data"])
+
+    def test_installing_the_sealed_release_is_not_a_change(self):
+        """The workflows do not write the progress file, so before the first "up" it can name the images of an older release."""
+        old = {**dict.fromkeys(SEALED, "sha256:" + "0" * 64), "storage-renewer": "sha256:r"}
+
+        def older(_aws, account):
+            account.state.update(images=old, release="an-older-commit")
+        before = self.capture("starting", older)[1]
+        checks, after = self.capture("up")
+        self.assertTrue(checks["services and images"], self.output)
+        self.assertEqual(tool.compare(before, after), ([], []))
+        # The protection stays: running images that are not the sealed ones, or another sealed release.
+        checks, _ = self.capture("up", older)
+        self.assertFalse(checks["services and images"])
+        self.assertIn("sealed", self.output)
+
+        def other(_aws, account):
+            manifest = account.sealed()
+            manifest["web"]["digest"] = "sha256:" + "9" * 64
+            account.sealed = lambda: manifest
+        self.assertIn("The digests changed", tool.compare(before, self.capture("down", other)[1])[0])
 
     def test_stopped_is_not_destroyed(self):
         checks, _ = self.capture("down")
@@ -309,6 +338,34 @@ class ReportTest(unittest.TestCase):
         self.assertNotEqual(tool.photograph("a"), tool.photograph("b"))
 
 
+class ReasonTest(unittest.TestCase):
+    def row(self, old, new, kind="aws_ecs_task_definition"):
+        return {"address": "one", "type": kind, "change": {"actions": ["create", "delete"], "before": old, "after": new}}
+
+    def test_a_task_definition_says_what_replaces_it(self):
+        def task(digest, **extra):
+            return {"container_definitions": json.dumps([{"name": "web", "image": "r/web@sha256:" + digest * 64, **extra}])}
+        reason = tool.disposable.reason
+        self.assertEqual(reason(self.row(task("a", mountPoints=[]), task("b"))), f": web image {'a' * 12} -> {'b' * 12}")
+        text = reason(self.row(task("a"), task("a", environment=[{"name": "ONE", "value": SECRET}])))
+        self.assertEqual(text, ": web environment", "the field, never its value")
+        self.assertIn("only known when", reason(self.row(task("a"), {})))
+        row = self.row(task("a"), {**task("b"), "ipc_mode": ""})
+        row["change"]["replace_paths"] = [["container_definitions"], ["cpu"]]
+        self.assertEqual(reason(row), f": web image {'a' * 12} -> {'b' * 12}; cpu", "only what forces the replacement")
+
+    def test_only_the_protection_of_the_database_may_change(self):
+        def plan(actions=("update",), address="db", **after):
+            row = self.row({"deletion_protection": True, "engine_version": "16"}, after, "aws_db_instance")
+            return {"resource_changes": [{**row, "address": address, "change": {**row["change"], "actions": list(actions)}}]}
+        check = tool.disposable.check_database_release
+        self.assertEqual(check(plan(deletion_protection=False, skip_final_snapshot=True), "db"), {"deletion_protection", "skip_final_snapshot"})
+        self.assertEqual(check({}, "db"), set())
+        for wrong in (plan(engine_version="17"), plan(("delete", "create")), plan(address="other")):
+            with self.assertRaisesRegex(SystemExit, "Unexpected change before the teardown"):
+                check(wrong, "db")
+
+
 class RehearsalTest(unittest.TestCase):
     def test_nothing_real_reaches_terraform_and_nothing_stays(self):
         class Vault:
@@ -323,7 +380,9 @@ class RehearsalTest(unittest.TestCase):
             raise SystemExit("terraform plan failed")
         real = {"AWS_PROFILE": "real", "AWS_ACCESS_KEY_ID": "AKIAREAL", "AWS_SESSION_TOKEN": "real", "HUELLAMAP_BACKUP_PASSPHRASE": "real", "TF_LOG": "TRACE"}
         tool.FakeAws.account = ACCOUNT
-        with patch.dict(os.environ, real), patch.object(tool.Rehearsal, "steps", steps), self.assertRaisesRegex(SystemExit, "plan failed"):
+        # Each rehearsal deletes the folders of the interrupted ones, so this one must not meet a real one.
+        with patch.dict(os.environ, real), patch.object(tool.Rehearsal, "PREFIX", f"huellamap-test-{os.getpid()}-"), \
+                patch.object(tool.Rehearsal, "steps", steps), self.assertRaisesRegex(SystemExit, "plan failed"):
             quiet(tool.Rehearsal(Vault, ACCOUNT).run)
         self.assertFalse(seen["folder"].exists(), "also after a failure")
         environment = seen["environment"]

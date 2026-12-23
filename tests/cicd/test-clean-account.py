@@ -1113,6 +1113,14 @@ class DisposableTest(CleanAccountTest):
             with patch.object(World, target, rows), self.assertRaisesRegex(SystemExit, "real resources|must stay"):
                 self.run_main("split", FIRST, "--apply")
             self.assertEqual((self.here["state"], content()), ({}, untouched))
+        # The teardown would refuse this RDS after its backup, so the rehearsal says it before.
+        for after, blocked in (({"engine_version": "17"}, True), ({"skip_final_snapshot": True}, False)):
+            with patch.object(World, "changes", [change(DATABASE, "update", before={"engine_version": "16", "skip_final_snapshot": False}, after=after)]):
+                if blocked:
+                    with self.assertRaisesRegex(SystemExit, "first teardown would refuse it: engine_version"):
+                        self.run_main("split", FIRST, "--apply")
+                else:
+                    self.run_main("split", FIRST)
         # A freeze that is missing, or a run that started before it.
         for name in disposable.INCOMPATIBLE:
             self.world.workflows[name] = "active"

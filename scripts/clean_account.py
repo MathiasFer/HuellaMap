@@ -1404,12 +1404,7 @@ class Account:
         values["postgres_rds"]["deletion_protection"] = False
         self.wait_for_database("available")
         document = self.plan_document(values, f"-target={DATABASE_ADDRESS}")
-        for row in script("disposable").changes(document or {}):
-            before, after = row["change"]["before"] or {}, row["change"]["after"] or {}
-            changed = {name for name in after if before.get(name) != after[name]}
-            if row["address"] != DATABASE_ADDRESS or row["change"]["actions"] != ["update"] or \
-                    changed - {"deletion_protection", "skip_final_snapshot", "final_snapshot_identifier"}:
-                raise SystemExit(f"Unexpected change before the teardown: {row['address']} ({', '.join(sorted(changed))})")
+        script("disposable").check_database_release(document or {}, DATABASE_ADDRESS)
         if document:
             self.apply_plan()
 
@@ -1644,8 +1639,11 @@ class Account:
                      (row["type"] in PROTECTED and "delete" in row["change"]["actions"])]
             if wrong:
                 raise SystemExit("The separation would change resources that must stay: " + ", ".join(wrong))
+            if blocked := [row for row in rows if row["address"] == DATABASE_ADDRESS and not rules.unprotects(row)]:
+                # "down" would refuse it, but only after paying for a complete backup.
+                raise SystemExit(f"RDS differs from Terraform, so the first teardown would refuse it: {', '.join(sorted(rules.differing(blocked[0])))}")
             print(f"Rehearsal: the persistent resources do not change. Pending changes of the disposable ones: {len(rows)}"
-                  + "".join(f"\n  - {'/'.join(row['change']['actions'])} {row['address']}" for row in rows))
+                  + "".join(f"\n  - {'/'.join(row['change']['actions'])} {row['address']}{rules.reason(row)}" for row in rows))
         finally:
             clean()
             for layer in ("platform", "persistent"):

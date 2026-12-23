@@ -246,10 +246,16 @@ class Rehearsal:
         balancers = {"aws_lb", "aws_lb_listener", "aws_lb_listener_rule"}
         without = {**rest, "resources": [row for row in rest["resources"] if row["type"] not in balancers]}
         folder = self.prepare("clean-platform", values)
+        # What "down" plans after its backup, to switch off the deletion protection.
+        unprotected = json.loads(json.dumps(values))
+        unprotected["postgres_rds"] |= {"deletion_protection": False, "snapshot_identifier": "the-new-backup"}
+        (folder / "database.tfvars.json").write_text(json.dumps(unprotected), encoding="utf-8")
         cases = {"as recorded": rest, "with the load balancers deleted, as in AWS today": without}
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
             plans = {(label, kind): pool.submit(self.plan, folder, f"case-{number}-{kind}", json.dumps(state).encode(), *options)
-                     for number, (label, state) in enumerate(cases.items()) for kind, options in (("apply", ()), ("destroy", ("-destroy",)))}
+                     for number, (label, state) in enumerate(cases.items()) for kind, options in (
+                         ("apply", ()), ("destroy", ("-destroy",)),
+                         ("database", ("-var-file=database.tfvars.json", f"-target={clean_account.DATABASE_ADDRESS}")))}
         for label in cases:
             rows = disposable.changes(plans[label, "apply"].result())
             wrong = [row["address"] for row in rows if row["type"] in disposable.PERSISTENT or (
@@ -262,9 +268,11 @@ class Rehearsal:
                 count[action] = count.get(action, 0) + 1
             print(f"PASS: disposable stack {label}: no protected resource changes. Pending: {count or 'nothing'}")
             for row in rows:
-                print(f"    {'/'.join(row['change']['actions'])} {row['address']}")
+                print(f"    {'/'.join(row['change']['actions'])} {row['address']}{disposable.reason(row)}")
             addresses = disposable.check_destroy(plans[label, "destroy"].result(), self.account, "qa", {
                 "persistent": progress["persistent"], "certificate_arn": progress.get("certificate_arn")})
+            released = disposable.check_database_release(plans[label, "database"].result(), clean_account.DATABASE_ADDRESS)
+            print(f"PASS: before a teardown {label}, RDS changes only: {', '.join(sorted(released)) or 'nothing'}")
             print(f"PASS: a teardown {label} deletes {len(addresses)} resources, all of them disposable")
         return 0
 
@@ -327,6 +335,13 @@ class Capture:
     def __init__(self, account):
         self.account, self.aws = account, account.aws
         self.checks = []
+        # The sealed release decides what "up" installs. The progress file can name an older one until "up" writes it, because the
+        # workflows do not: comparing it before and after would report a change that never happened.
+        manifest = account.sealed()
+        rows = [*manifest["services"], *manifest["projections"], manifest["web"]] if manifest else []
+        recorded = account.state.get("images") or {}
+        self.release = manifest["release_id"] if manifest else account.state.get("release")
+        self.digests = {**recorded, **{row["name"]: row["digest"] for row in rows}}
 
     def check(self, name, action):
         """One result per check: a failure never hides the following ones."""
@@ -391,13 +406,15 @@ class Capture:
 
     def services(self):
         aws, account = self.aws, self.account
+        if wrong := sorted(name for name, digest in self.digests.items() if account.state["images"].get(name) != digest):
+            raise SystemExit(f"The installed images are not the sealed ones: {', '.join(wrong)}")
         account.check_images()
         for cluster in (f"{account.names}-identity-fargate", f"{account.names}-reports"):
             names = aws("ecs", "list-services", "--cluster", cluster)["serviceArns"]
             for row in aws("ecs", "describe-services", "--cluster", cluster, "--services", *names)["services"]:
                 if row["desiredCount"] < 1 or row["runningCount"] != row["desiredCount"] or len(row["deployments"]) != 1:
                     raise SystemExit(f"{row['serviceName']} is not stable: {row['runningCount']} of {row['desiredCount']} tasks")
-        return f"release {account.state.get('release')}: the five services are stable and use its digests"
+        return f"release {self.release}: the five services are stable and use its digests"
 
     def balancers(self):
         rows = self.account.balancers()
@@ -476,7 +493,7 @@ class Capture:
         values = {row["Name"].removeprefix(account.prefix): row["Value"] for row in rows}
         self.record = {
             "label": label, "time": clean_account.now().isoformat(timespec="seconds"), "account": account.account, "lifecycle": lifecycle,
-            "release": state.get("release"), "digests": state.get("images"), "balance": balance, "timings": state.get("timings", []),
+            "release": self.release, "digests": self.digests, "balance": balance, "timings": state.get("timings", []),
             "backup": (state.get("recovery") or {}).get("stamp"), "persistent": self.persistent(), "costs": self.costs(),
             "parameters": fingerprints(rows, account.prefix, passphrase)}
         if state.get("persistent"):

@@ -32,6 +32,8 @@ Both sessions, one day apart, need a balance of **4.96**. Add 0.45 for each day 
 
 - [ ] HM-57 merged, or its branch checked out. The code of `dev` before HM-57 leaves the old state path open.
 - [ ] Offline rehearsal passed with the real state: `validate_reconstruction.py rehearse --backup <backup folder>`.
+  Run one at a time: each one first deletes the decrypted files of any other.
+  It says why each task definition changes, and that before the teardown RDS changes only its deletion protection and final snapshot.
 - [ ] Deployment freeze authorized and applied: `qa-deployment-freeze.py status` says `FROZEN` and lists no unfinished run.
 - [ ] Docker started. `gh auth status` works. The backup passphrase is at hand.
 - [ ] In this terminal only: `QA_E2E_USER_A_*`, `QA_E2E_USER_B_*` and `QA_E2E_ORG_*` (`USERNAME` and `PASSWORD`). GitHub does not show them again.
@@ -101,6 +103,9 @@ These are a subset of the gates and do not replace them. No release is approved 
 
 `up` already compares every table of the five databases with the backup before any service can write. After that moment the databases
 change legitimately (sessions, events), so the capture requires the result of that comparison instead of repeating it.
+
+The captures take the release and its digests from the sealed manifest, not from the progress file. The workflows do not write that file,
+so until the first `up` it names an older release. A running service, or the progress of a finished `up`, with another digest is a failure.
 
 ### Secrets that change legitimately
 

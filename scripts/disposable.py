@@ -92,6 +92,50 @@ def check_destroy(document, account, environment, persistent):
     return accepted
 
 
+def differing(row):
+    """Attributes that a planned change gives another value."""
+    before, after = row["change"].get("before") or {}, row["change"].get("after") or {}
+    return {name for name in after if before.get(name) != after[name]}
+
+
+def check_database_release(document, address):
+    """Attributes that change to switch off the deletion protection of RDS. Terraform must change only that."""
+    found = set()
+    for row in changes(document):
+        found |= differing(row)
+        if row["address"] != address or row["change"]["actions"] != ["update"] or not unprotects(row):
+            raise SystemExit(f"Unexpected change before the teardown: {row['address']} ({', '.join(sorted(differing(row)))})")
+    return found
+
+
+def unprotects(row):
+    return differing(row) <= {"deletion_protection", "skip_final_snapshot", "final_snapshot_identifier"}
+
+
+def reason(row):
+    """Why a task definition or RDS changes, without any value except the image digests, which are public names."""
+    if row["type"] == "aws_db_instance":
+        return f": {', '.join(sorted(differing(row)))}"
+    if row["type"] != "aws_ecs_task_definition" or row["change"]["actions"] == ["create"]:
+        return ""
+    before, after = row["change"].get("before") or {}, row["change"].get("after") or {}
+    if "container_definitions" not in after:
+        return ": its containers are only known when it is applied"
+    old, new = ({item["name"]: item for item in json.loads(side.get("container_definitions") or "[]")} for side in (before, after))
+    parts = [f"{name} {'added' if name in new else 'removed'}" for name in sorted(set(old) ^ set(new))]
+    for name in sorted(set(old) & set(new)):
+        # AWS returns some fields that Terraform does not write, with their empty value.
+        fields = {field for field in set(old[name]) | set(new[name]) if (old[name].get(field) or None) != (new[name].get(field) or None)}
+        if "image" in fields:
+            parts.append(f"{name} image {old[name]['image'][-64:][:12]} -> {new[name]['image'][-64:][:12]}")
+        if others := sorted(fields - {"image"}):
+            parts.append(f"{name} {', '.join(others)}")
+    # What Terraform itself declares as the cause of the replacement.
+    if others := sorted({str(path[0]) for path in row["change"].get("replace_paths") or []} - {"container_definitions"}):
+        parts.append(", ".join(others))
+    return f": {'; '.join(parts) or 'nothing visible'}"
+
+
 def resources(state):
     """{(type, id): address} of the managed resources of a state file."""
     found = {}
