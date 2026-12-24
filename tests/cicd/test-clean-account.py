@@ -548,8 +548,12 @@ class CleanAccountTest(unittest.TestCase):
     def run_main(self, command, account, *args, environment="qa"):
         output, self.world.environment = io.StringIO(), environment
         with contextlib.redirect_stdout(output):
-            code = clean_account.main([command, "--environment", environment, "--account", account,
-                                       "--yes", *map(str, args)])
+            try:
+                code = clean_account.main([command, "--environment", environment, "--account", account,
+                                           "--yes", *map(str, args)])
+            except BaseException:
+                self.failed_output = output.getvalue()
+                raise
         self.output = output.getvalue()
         return code
 
@@ -941,6 +945,15 @@ class DisposableTest(CleanAccountTest):
             with self.assertRaisesRegex(SystemExit, "The task failed"):
                 self.run_main("e2e-role", FIRST)
         self.assertEqual(tasks, [True, False])
+        self.assertIn("The temporary administrator was deleted", self.failed_output)
+
+        def nothing_works(*_args):
+            raise SystemExit("ECS is not available")
+        tool.run_task = nothing_works
+        with patch.object(clean_account, "script", lambda name: tool if name == "run-database-bootstrap" else original(name)):
+            with self.assertRaisesRegex(SystemExit, "not available"):
+                self.run_main("e2e-role", FIRST)
+        self.assertIn("CLEANUP NOT CONFIRMED", self.failed_output)
 
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             self.run_main("e2e-role", SECOND, environment="prod")

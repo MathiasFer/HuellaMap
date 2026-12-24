@@ -1705,7 +1705,12 @@ class Account:
         except BaseException:
             # The task may have stopped before it could delete the temporary administrator. The normal one always deletes it.
             print("The role was not confirmed. Running the normal realm task, which deletes the temporary administrator", flush=True)
-            self.realm()
+            try:
+                self.realm()
+            except BaseException:
+                self.alert("CLEANUP NOT CONFIRMED: the temporary Keycloak administrator may still exist. Repeat this command")
+                raise
+            print("The temporary administrator was deleted")
             raise
         print("The E2E account has the ORGANIZATION role, nothing else changed, and the temporary administrator was deleted")
 

@@ -84,6 +84,22 @@ echo "$output"
 no_temporary role
 [[ "$(roles "$account")" == *ORGANIZATION* && "$(roles "$account")" != *ADMIN* && "$(roles kept)" == "$others" ]] || fail "wrong roles"
 output="$(grant qa)" && grep -q 'already assigned' <<<"$output" || fail "repeated role: $output"
+
+# Interrupted before the second container could delete the administrator. Both the next run and the normal task do it.
+interrupted() {
+  # shellcheck disable=SC2086
+  docker run --rm --network "$NAME" "${database[@]}" -e ADMIN_SECRET=only-for-this-test "$NAME" $command >/dev/null 2>&1
+  [[ "$(kcadm get clients -r master -q clientId=huellamap-realm-bootstrap --fields id --format csv)" != "" ]] || fail "the interruption was not simulated"
+}
+interrupted; output="$(grant qa)" || fail "after an interruption: $output"
+no_temporary "repeated after an interruption"
+interrupted; output="$(docker run --rm --network "$NAME" -e "BASE_URL=$BASE" -e ENVIRONMENT=qa -e ADMIN_SECRET=only-for-this-test \
+  -e "REALM=$(gzip -c "$ROOT/services/identity-service/realm/huellamap-realm.json" | base64 -w0)" \
+  -v "$ROOT/infrastructure/realm/reconcile.py:/reconcile.py:ro" "$PYTHON" python /reconcile.py 2>&1)" || fail "normal task: $output"
+no_temporary "normal task after an interruption"
+[[ "$(roles "$account")" == *ORGANIZATION* && "$(roles kept)" == "$others" ]] || fail "the interruption changed roles"
+pass "an interrupted run leaves no temporary administrator after the next task"
+
 kcadm add-roles -r huellamap --uusername "$account" --rolename ADMIN
 if output="$(grant qa)" || ! grep -q 'other roles' <<<"$output"; then fail "account with more roles: $output"; fi
 no_temporary "account with more roles"
