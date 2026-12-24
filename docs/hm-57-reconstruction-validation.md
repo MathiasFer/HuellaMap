@@ -28,6 +28,26 @@ containers of the Identity task as AWS returned them, and AWS had added fields. 
 affected. The definition of the containers is now shared inside the code, also for the database backup task, which had the same pattern. The
 error was reproduced with the real provider and an AWS simulator, and disappears with the fix. **It is not confirmed in AWS until `up` 2.**
 
+**The failure is not the only cause of the missed target.** Without it, `up` 1 would have taken about 37 minutes: 23.8 until the identity
+step in the first attempt, and 13.2 from there in the second. Restoring RDS from its snapshot takes 11.8 of them. `up` 2 can miss the 30
+minutes too.
+
+| Stage of `up` 1 | Minutes | Slowest part |
+|---|---|---|
+| Preparation and persistent | 1.5 | |
+| Foundation | 12.5 | RDS from its snapshot, 11.8 |
+| Databases, with the comparison of rows | 2.8 | |
+| Data host | 5.2 | |
+| DNS | 1.4 | |
+| Identity (second attempt) | 1.5 | |
+| Services (second attempt) | 4.3 | Two load balancers and the VPC link, 2.1 to 2.7 each |
+| Start (second attempt) | 7.4 | The Reports service, 3.6 |
+
+The most realistic saving, **not implemented or measured**, is to create the load balancers and the VPC link of the services while RDS is
+restored: they hold no data and write nothing, and it could save about 3 minutes. The data host cannot start earlier, because n8n uses the
+restored database. These changes alone would leave `up` above 30 minutes, so `up` 2 is measured by stage before deciding anything. The
+criterion of 30 minutes does not change.
+
 | Check | Result |
 |---|---|
 | Separation of the state | The 32 persistent resources did not change |
@@ -158,6 +178,20 @@ change legitimately (sessions, events), so the capture requires the result of th
 
 The captures take the release and its digests from the sealed manifest, not from the progress file. The workflows do not write that file,
 so until the first `up` it names an older release. A running service, or the progress of a finished `up`, with another digest is a failure.
+
+### Role of the organization account
+
+The integration E2E needs the ORGANIZATION role in the dedicated account `hm57-e2e-org-9d7cfd`. After `up`:
+
+```
+python scripts/clean_account.py e2e-role --environment qa --account 612504579039
+```
+
+It runs the realm task with `infrastructure/realm/grant-e2e-organization.py` in its second container. The account and the role are fixed in
+that file, and it refuses any environment but QA. It uses the temporary administrator that `up` also uses, always deletes it, and confirms
+that it can no longer sign in. Users, credentials, roles and clients of both realms are compared before and after. If the task fails, the
+normal realm task runs next, because it also deletes the temporary administrator. If that fails too, it says `CLEANUP NOT CONFIRMED`: repeat the
+command. The role stays in the database, so the next backup keeps it.
 
 ### Secrets that change legitimately
 
