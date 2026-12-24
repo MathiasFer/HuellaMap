@@ -815,6 +815,14 @@ class CleanAccountTest(unittest.TestCase):
         self.assertEqual(set(self.final(FIRST)), set(self.final(SECOND, "prod")))
 
 
+class RealmTaskTest(unittest.TestCase):
+    def test_it_does_not_read_what_aws_returns(self):
+        """AWS adds fields to a task when it creates it, and the plan of a task that copies them stops being valid during the apply."""
+        text = (clean_account.STACK / "realm.tf").read_text(encoding="utf-8")
+        self.assertNotIn("aws_ecs_task_definition.qa_identity", text)
+        self.assertIn("local.identity_containers", text)
+
+
 class DisposableTest(CleanAccountTest):
     """Teardown and reconstruction of QA."""
 
@@ -866,10 +874,23 @@ class DisposableTest(CleanAccountTest):
                          {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()})
 
         tasks, pushed = len(here["tasks"]), dict(here["images"])
-        self.assertEqual(self.run_main("up", FIRST), 0)
+        real, stops = clean_account.Account.realm, [True]
+
+        def interrupted(account):
+            if stops.pop() if stops else False:
+                account.state["attempt"]["began"] = (clean_account.now() - datetime.timedelta(minutes=40)).isoformat()
+                account.save()
+                raise SystemExit("terraform apply failed")
+            return real(account)
+        with patch.object(clean_account.Account, "realm", interrupted):
+            with self.assertRaisesRegex(SystemExit, "apply failed"):
+                self.run_main("up", FIRST)
+            self.assertTrue(self.progress()["recovery"]["verified"], "the rows were compared before the interruption")
+            self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertGreaterEqual(self.progress()["timings"][-1]["minutes"], 40, "the interrupted attempt also counts")
+        self.assertIsNone(self.progress()["attempt"])
         self.assertEqual(here["restored_from"], self.progress()["recovery"]["database"])
         self.assertEqual(here["tasks"][tasks][0], "database-backup", "the rows are compared before anything can write")
-        self.assertIn("Restored data verified: 5 tables", self.output)
         after = self.final(FIRST)
         self.assertEqual(after["release_images"], self.digests)
         self.assertEqual(here["images"], pushed, "no image is built or pushed")

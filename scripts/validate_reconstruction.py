@@ -544,6 +544,8 @@ def compare(before, after):
     for name in sorted(set(old) | set(new)):
         if name not in new:
             problems.append(f"secret {name} disappeared")
+        elif name not in old and name in REGENERATED:
+            notes.append(f"secret {name} was created: {REGENERATED[name]}")
         elif name not in old:
             problems.append(f"secret {name} is new and nobody classified it")
         elif old[name] != new[name]:

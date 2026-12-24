@@ -96,6 +96,67 @@ resource "aws_cloudwatch_log_group" "qa_identity" {
   retention_in_days = 7
 }
 
+locals {
+  # Also used by realm.tf. Never read them back from the task definition: AWS adds fields when it creates it, and the plan of the
+  # other task then stops being valid halfway through the apply.
+  identity_containers = { for key, value in local.qa_identity : key => [
+    {
+      name       = "rds-ca"
+      image      = "docker.io/library/python@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612"
+      essential  = false
+      entryPoint = ["python", "-c"]
+      command = [<<-PY
+        import hashlib, pathlib, urllib.request
+        with urllib.request.urlopen('https://truststore.pki.rds.amazonaws.com/${var.aws_region}/${var.aws_region}-bundle.pem', timeout=20) as response:
+            ca = response.read(1000000)
+        if hashlib.sha256(ca).hexdigest() != '${value.rds_ca_sha256}':
+            raise SystemExit('Unexpected RDS CA fingerprint')
+        path = pathlib.Path('/run/rds-ca/rds.pem')
+        path.write_bytes(ca)
+        path.chmod(0o644)
+      PY
+      ]
+      mountPoints = [{ sourceVolume = "rds-ca", containerPath = "/run/rds-ca", readOnly = false }]
+    },
+    {
+      name       = "identity"
+      image      = "${local.repository_urls["identity-service"]}@${value.digest}"
+      essential  = true
+      entryPoint = ["/opt/keycloak/bin/kc.sh"]
+      # The realm is imported only if it does not exist. realm.tf applies later changes.
+      command      = ["start", "--optimized", "--import-realm"]
+      dependsOn    = [{ containerName = "rds-ca", condition = "SUCCESS" }]
+      portMappings = [{ containerPort = 8080, protocol = "tcp" }]
+      mountPoints  = [{ sourceVolume = "rds-ca", containerPath = "/run/rds-ca", readOnly = true }]
+      environment = [for name, setting in {
+        KC_DB_URL                 = "jdbc:postgresql://${one(module.postgres_rds[*].address)}:5432/keycloak?sslmode=verify-full&sslrootcert=/run/rds-ca/rds.pem&connectTimeout=5"
+        KC_DB_USERNAME            = "keycloak"
+        KC_HOSTNAME               = "https://${local.qa_identity_origin}/auth"
+        KC_HOSTNAME_STRICT        = "true"
+        KC_HTTP_ENABLED           = "true"
+        KC_HTTP_RELATIVE_PATH     = "/auth"
+        KC_PROXY_HEADERS          = "xforwarded"
+        KC_CACHE                  = "ispn"
+        KC_CACHE_STACK            = "jdbc-ping"
+        KC_DB_POOL_MAX_SIZE       = "8"
+        AWS_EC2_METADATA_DISABLED = "true"
+      } : { name = name, value = setting }]
+      secrets = [{
+        name      = "KC_DB_PASSWORD"
+        valueFrom = value.database_password_arn
+      }]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          awslogs-group         = aws_cloudwatch_log_group.qa_identity[key].name
+          awslogs-region        = var.aws_region
+          awslogs-stream-prefix = "identity"
+        }
+      }
+    }
+  ] }
+}
+
 resource "aws_ecs_task_definition" "qa_identity" {
   lifecycle {
     create_before_destroy = true
@@ -113,62 +174,7 @@ resource "aws_ecs_task_definition" "qa_identity" {
     name = "rds-ca"
   }
 
-  container_definitions = jsonencode([
-    {
-      name       = "rds-ca"
-      image      = "docker.io/library/python@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612"
-      essential  = false
-      entryPoint = ["python", "-c"]
-      command = [<<-PY
-        import hashlib, pathlib, urllib.request
-        with urllib.request.urlopen('https://truststore.pki.rds.amazonaws.com/${var.aws_region}/${var.aws_region}-bundle.pem', timeout=20) as response:
-            ca = response.read(1000000)
-        if hashlib.sha256(ca).hexdigest() != '${each.value.rds_ca_sha256}':
-            raise SystemExit('Unexpected RDS CA fingerprint')
-        path = pathlib.Path('/run/rds-ca/rds.pem')
-        path.write_bytes(ca)
-        path.chmod(0o644)
-      PY
-      ]
-      mountPoints = [{ sourceVolume = "rds-ca", containerPath = "/run/rds-ca", readOnly = false }]
-    },
-    {
-      name       = "identity"
-      image      = "${local.repository_urls["identity-service"]}@${each.value.digest}"
-      essential  = true
-      entryPoint = ["/opt/keycloak/bin/kc.sh"]
-      # The realm is imported only if it does not exist. realm.tf applies later changes.
-      command      = ["start", "--optimized", "--import-realm"]
-      dependsOn    = [{ containerName = "rds-ca", condition = "SUCCESS" }]
-      portMappings = [{ containerPort = 8080, protocol = "tcp" }]
-      mountPoints  = [{ sourceVolume = "rds-ca", containerPath = "/run/rds-ca", readOnly = true }]
-      environment = [for name, value in {
-        KC_DB_URL                 = "jdbc:postgresql://${one(module.postgres_rds[*].address)}:5432/keycloak?sslmode=verify-full&sslrootcert=/run/rds-ca/rds.pem&connectTimeout=5"
-        KC_DB_USERNAME            = "keycloak"
-        KC_HOSTNAME               = "https://${local.qa_identity_origin}/auth"
-        KC_HOSTNAME_STRICT        = "true"
-        KC_HTTP_ENABLED           = "true"
-        KC_HTTP_RELATIVE_PATH     = "/auth"
-        KC_PROXY_HEADERS          = "xforwarded"
-        KC_CACHE                  = "ispn"
-        KC_CACHE_STACK            = "jdbc-ping"
-        KC_DB_POOL_MAX_SIZE       = "8"
-        AWS_EC2_METADATA_DISABLED = "true"
-      } : { name = name, value = value }]
-      secrets = [{
-        name      = "KC_DB_PASSWORD"
-        valueFrom = each.value.database_password_arn
-      }]
-      logConfiguration = {
-        logDriver = "awslogs"
-        options = {
-          awslogs-group         = aws_cloudwatch_log_group.qa_identity[each.key].name
-          awslogs-region        = var.aws_region
-          awslogs-stream-prefix = "identity"
-        }
-      }
-    }
-  ])
+  container_definitions = jsonencode(local.identity_containers[each.key])
 }
 
 resource "aws_lb_target_group" "qa_identity" {

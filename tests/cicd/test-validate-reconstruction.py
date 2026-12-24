@@ -156,6 +156,15 @@ class Aws:
         }
         return {**rows, **self.extra}[operation]
 
+    def test_the_id_of_the_first_disposable_host_is_expected(self):
+        before, after = capture(), capture("two")
+        del before["parameters"][clean_account.HOST_READY]
+        problems, notes = tool.compare(before, after)
+        self.assertEqual(problems, [])
+        self.assertIn("was created", " ".join(notes))
+        after["parameters"]["unknown"] = "1"
+        self.assertIn("nobody classified it", " ".join(tool.compare(before, after)[0]))
+
 
 class CaptureTest(unittest.TestCase):
     def capture(self, lifecycle, prepare=lambda aws, account: None):

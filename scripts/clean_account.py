@@ -583,10 +583,18 @@ class Account:
         yield
         self.steps[name] = round((time.monotonic() - began) / 60, 1)
 
+    def attempt(self, operation):
+        if (self.state.get("attempt") or {}).get("operation") != operation:
+            self.save(attempt={"operation": operation, "began": now().isoformat(timespec="seconds")})
+
     def timing(self, operation):
         """Durations of the last runs. They stay in the progress file."""
         minutes = round((time.monotonic() - self.began) / 60, 1)
-        self.save(timings=[*self.state.get("timings", []), {
+        # An interrupted run continues in another process, so its real duration starts with the first attempt.
+        first = self.state.get("attempt") or {}
+        if first.get("operation") == operation:
+            minutes = max(minutes, round((now() - moment(first["began"])).total_seconds() / 60, 1))
+        self.save(attempt=None, timings=[*self.state.get("timings", []), {
             "operation": operation, "finished": now().isoformat(timespec="seconds"), "minutes": minutes, "steps": self.steps}][-10:])
         print(f"{operation}: {minutes} minutes ({', '.join(f'{name} {value}' for name, value in self.steps.items())})")
 
@@ -1786,6 +1794,7 @@ class Account:
             self.wake()
         candidate = script("candidate-evidence").verify_archives(Path(args.release).resolve()) if args.release else None
         if rebuild:
+            self.attempt("up")
             # Before anything is billed: the backup and the approved images must exist.
             self.verify_recovery()
             self.use_sealed(candidate)
