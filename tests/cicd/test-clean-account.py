@@ -1636,7 +1636,7 @@ class GeneratedInputTest(unittest.TestCase):
         return result.stdout
 
     def check_container_order(self, text, cases):
-        """AWS returns the containers of a task in another order, so the tasks that reuse them must not depend on it."""
+        """The tasks that reuse the containers of another one find them by name, never by their position."""
         conditions = {
             "database_backup": (("foundation", "data", "identity", "services", "running"), """
       [for item in jsondecode(aws_ecs_task_definition.database_backup["task"].container_definitions) : item.name] == ["fetch", "dump", "upload"] &&
@@ -1653,12 +1653,11 @@ class GeneratedInputTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=clean_account.STACK.parent, prefix="generated-") as folder:
             stack = Path(folder, "..").resolve() / Path(folder).name
             shutil.copytree(clean_account.STACK, stack, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".terraform", "tests", "generated-*"))
-            for name, resource in (("database.tf", '"aws_ecs_task_definition" "database_bootstrap"'),
-                                   ("identity.tf", '"aws_ecs_task_definition" "qa_identity"')):
-                before, task = (stack / name).read_text(encoding="utf-8").split(f"resource {resource}", 1)
-                changed = task.replace("jsonencode([", "jsonencode(reverse([", 1).replace("\n  ])\n", "\n  ]))\n", 1)
-                self.assertNotEqual(changed, task)
-                (stack / name).write_text(f"{before}resource {resource}{changed}", encoding="utf-8")
+            for name, containers in (("database.tf", "database_containers"), ("identity.tf", "identity_containers")):
+                before, task = (stack / name).read_text(encoding="utf-8").split(f"  {containers} = ", 1)
+                changed = task.replace(" => [\n", " => reverse([\n", 1).replace("\n  ] }\n", "\n  ]) }\n", 1)
+                self.assertEqual(len(changed), len(task) + len("reverse()"))
+                (stack / name).write_text(f"{before}  {containers} = {changed}", encoding="utf-8")
             self.run_test(stack, text, cases)
 
 
