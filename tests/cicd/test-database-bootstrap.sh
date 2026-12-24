@@ -39,7 +39,7 @@ RUN
 }
 # backup <container> <databases> <0|1>: the script of the backup task, with the administrator of the task
 backup() {
-  docker exec -e DATABASES="$2" -e DUMP="$3" -e PGHOST=localhost -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/work/rds.pem \
+  docker exec -e DATABASES="$2" -e DUMP="$3" -e QUIET="${4:-0}" -e QUIET_TRIES=1 -e PGHOST=localhost -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/work/rds.pem \
     -e PGUSER=huellamap_db_admin -e PGPASSWORD=admin-only "$1" bash /bootstrap/backup.sh
 }
 sql() { docker exec "$1" psql -XqAt -U postgres -d "$2" -v ON_ERROR_STOP=1 -c "$3"; }
@@ -58,6 +58,15 @@ sql "$NAME-a" n8n "INSERT INTO automation.event_receipt (event_id, aggregate_id,
 start "$NAME-b"
 backup "$NAME-a" "keycloak reports search analytics n8n" 1 || fail "backup"
 docker exec "$NAME-a" cat /work/backup.tar > "$SCRATCH/backup.tar"
+# A service that is still connected, as Keycloak was in the first teardowns of HM-57.
+docker exec -d "$NAME-a" psql -Xq -U postgres -d keycloak -c "SET SESSION AUTHORIZATION keycloak; SELECT pg_sleep(600)"
+docker exec -d "$NAME-a" psql -Xq -U postgres -d postgres -c "SELECT pg_sleep(600)"
+sleep 2
+if output="$(backup "$NAME-a" "keycloak reports search analytics n8n" 1 1 2>&1)" || ! grep -q "other sessions are open" <<<"$output"; then fail "open session: $output"; fi
+backup "$NAME-a" "keycloak reports" 0 >/dev/null || fail "a backup of a running environment"
+sql "$NAME-a" postgres "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE 'SET SESSION%' AND pid <> pg_backend_pid()" >/dev/null
+backup "$NAME-a" "keycloak reports search analytics n8n" 1 1 >/dev/null || fail "backup without other sessions"
+pass "a backup before a teardown refuses other open sessions"
 docker exec -i "$NAME-b" bash -c 'tar -xf - -C /work keycloak.dump reports.dump n8n.dump; for db in keycloak reports n8n; do cp /work/$db.dump /work/$db.copy; done' < "$SCRATCH/backup.tar"
 pass "the backup task reads the five databases"
 bootstrap "$NAME-b" || fail "restore"
