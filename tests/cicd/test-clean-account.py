@@ -815,6 +815,16 @@ class CleanAccountTest(unittest.TestCase):
         self.assertEqual(set(self.final(FIRST)), set(self.final(SECOND, "prod")))
 
 
+class TaskDefinitionTest(unittest.TestCase):
+    def test_no_task_reads_what_aws_returns_for_another(self):
+        """AWS adds fields to a task when it creates it, and the plan of a task that copies them stops being valid during the apply."""
+        files = {path.name: path.read_text(encoding="utf-8") for path in clean_account.STACK.glob("*.tf")}
+        for name, text in files.items():
+            self.assertNotRegex(text, r"aws_ecs_task_definition\.[^\n]*\.container_definitions", name)
+        self.assertIn("lookup(local.identity_containers,", files["realm.tf"])
+        self.assertIn("lookup(local.database_containers,", files["database-backup.tf"])
+
+
 class DisposableTest(CleanAccountTest):
     """Teardown and reconstruction of QA."""
 
@@ -866,10 +876,23 @@ class DisposableTest(CleanAccountTest):
                          {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()})
 
         tasks, pushed = len(here["tasks"]), dict(here["images"])
-        self.assertEqual(self.run_main("up", FIRST), 0)
+        real, stops = clean_account.Account.realm, [True]
+
+        def interrupted(account):
+            if stops.pop() if stops else False:
+                account.state["attempt"]["began"] = (clean_account.now() - datetime.timedelta(minutes=40)).isoformat()
+                account.save()
+                raise SystemExit("terraform apply failed")
+            return real(account)
+        with patch.object(clean_account.Account, "realm", interrupted):
+            with self.assertRaisesRegex(SystemExit, "apply failed"):
+                self.run_main("up", FIRST)
+            self.assertTrue(self.progress()["recovery"]["verified"], "the rows were compared before the interruption")
+            self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertGreaterEqual(self.progress()["timings"][-1]["minutes"], 40, "the interrupted attempt also counts")
+        self.assertIsNone(self.progress()["attempt"])
         self.assertEqual(here["restored_from"], self.progress()["recovery"]["database"])
         self.assertEqual(here["tasks"][tasks][0], "database-backup", "the rows are compared before anything can write")
-        self.assertIn("Restored data verified: 5 tables", self.output)
         after = self.final(FIRST)
         self.assertEqual(after["release_images"], self.digests)
         self.assertEqual(here["images"], pushed, "no image is built or pushed")
@@ -882,6 +905,19 @@ class DisposableTest(CleanAccountTest):
         # The next teardown needs its own backup.
         self.down()
         self.assertEqual((len(self.rehearsed), self.world.destroyed), (2, 2))
+
+    def test_the_time_of_a_teardown_includes_its_failed_attempts(self):
+        self.install()
+
+        def interrupted(account):
+            account.state["attempt"]["began"] = (clean_account.now() - datetime.timedelta(minutes=40)).isoformat()
+            account.save()
+            raise SystemExit("connection lost")
+        with patch.object(clean_account.Account, "release_database", interrupted), self.assertRaisesRegex(SystemExit, "connection lost"):
+            self.down()
+        self.down()
+        self.assertGreaterEqual(self.progress()["timings"][-1]["minutes"], 40)
+        self.assertIsNone(self.progress()["attempt"])
 
     # Four parts, so they can run at the same time. Together they stop at every call.
     def test_every_interruption_of_a_cycle_can_be_resumed_1(self):
@@ -1600,7 +1636,7 @@ class GeneratedInputTest(unittest.TestCase):
         return result.stdout
 
     def check_container_order(self, text, cases):
-        """AWS returns the containers of a task in another order, so the tasks that reuse them must not depend on it."""
+        """The tasks that reuse the containers of another one find them by name, never by their position."""
         conditions = {
             "database_backup": (("foundation", "data", "identity", "services", "running"), """
       [for item in jsondecode(aws_ecs_task_definition.database_backup["task"].container_definitions) : item.name] == ["fetch", "dump", "upload"] &&
@@ -1617,12 +1653,11 @@ class GeneratedInputTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=clean_account.STACK.parent, prefix="generated-") as folder:
             stack = Path(folder, "..").resolve() / Path(folder).name
             shutil.copytree(clean_account.STACK, stack, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".terraform", "tests", "generated-*"))
-            for name, resource in (("database.tf", '"aws_ecs_task_definition" "database_bootstrap"'),
-                                   ("identity.tf", '"aws_ecs_task_definition" "qa_identity"')):
-                before, task = (stack / name).read_text(encoding="utf-8").split(f"resource {resource}", 1)
-                changed = task.replace("jsonencode([", "jsonencode(reverse([", 1).replace("\n  ])\n", "\n  ]))\n", 1)
-                self.assertNotEqual(changed, task)
-                (stack / name).write_text(f"{before}resource {resource}{changed}", encoding="utf-8")
+            for name, containers in (("database.tf", "database_containers"), ("identity.tf", "identity_containers")):
+                before, task = (stack / name).read_text(encoding="utf-8").split(f"  {containers} = ", 1)
+                changed = task.replace(" => [\n", " => reverse([\n", 1).replace("\n  ] }\n", "\n  ]) }\n", 1)
+                self.assertEqual(len(changed), len(task) + len("reverse()"))
+                (stack / name).write_text(f"{before}  {containers} = {changed}", encoding="utf-8")
             self.run_test(stack, text, cases)
 
 

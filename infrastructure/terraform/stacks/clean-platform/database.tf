@@ -69,21 +69,9 @@ resource "aws_cloudwatch_log_group" "database_bootstrap" {
   tags              = var.extra_tags
 }
 
-resource "aws_ecs_task_definition" "database_bootstrap" {
-  for_each                 = local.database_bootstrap
-  family                   = local.database_bootstrap_name
-  requires_compatibilities = ["FARGATE"]
-  execution_role_arn       = each.value.execution_role_arn
-  network_mode             = "awsvpc"
-  cpu                      = 256
-  memory                   = 512
-  tags                     = var.extra_tags
-
-  volume {
-    name = "work"
-  }
-
-  container_definitions = jsonencode([
+locals {
+  # Also used by database-backup.tf, for the same reason as identity_containers.
+  database_containers = { for key, value in local.database_bootstrap : key => [
     {
       name       = "fetch"
       image      = "docker.io/library/python@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612"
@@ -92,13 +80,13 @@ resource "aws_ecs_task_definition" "database_bootstrap" {
       command    = [file("${path.module}/../../../database-bootstrap/fetch.py")]
       environment = [
         { name = "RDS_CA_URL", value = "https://truststore.pki.rds.amazonaws.com/${var.aws_region}/${var.aws_region}-bundle.pem" },
-        { name = "RDS_CA_SHA256", value = each.value.rds_ca_sha256 },
+        { name = "RDS_CA_SHA256", value = value.rds_ca_sha256 },
       ]
       mountPoints = [{ sourceVolume = "work", containerPath = "/work", readOnly = false }]
       logConfiguration = {
         logDriver = "awslogs"
         options = {
-          awslogs-group         = aws_cloudwatch_log_group.database_bootstrap[each.key].name
+          awslogs-group         = aws_cloudwatch_log_group.database_bootstrap[key].name
           awslogs-region        = var.aws_region
           awslogs-stream-prefix = "fetch"
         }
@@ -132,13 +120,30 @@ resource "aws_ecs_task_definition" "database_bootstrap" {
       logConfiguration = {
         logDriver = "awslogs"
         options = {
-          awslogs-group         = aws_cloudwatch_log_group.database_bootstrap[each.key].name
+          awslogs-group         = aws_cloudwatch_log_group.database_bootstrap[key].name
           awslogs-region        = var.aws_region
           awslogs-stream-prefix = "bootstrap"
         }
       }
     }
-  ])
+  ] }
+}
+
+resource "aws_ecs_task_definition" "database_bootstrap" {
+  for_each                 = local.database_bootstrap
+  family                   = local.database_bootstrap_name
+  requires_compatibilities = ["FARGATE"]
+  execution_role_arn       = each.value.execution_role_arn
+  network_mode             = "awsvpc"
+  cpu                      = 256
+  memory                   = 512
+  tags                     = var.extra_tags
+
+  volume {
+    name = "work"
+  }
+
+  container_definitions = jsonencode(local.database_containers[each.key])
 }
 
 output "database_bootstrap" {

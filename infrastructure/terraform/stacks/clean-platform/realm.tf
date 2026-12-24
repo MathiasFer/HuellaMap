@@ -1,8 +1,7 @@
 # One-off ECS task that applies the versioned realm (infrastructure/realm/reconcile.py). Terraform only defines it.
 locals {
   # Its database access and public address are the ones of Identity.
-  # By name: AWS does not keep the order of the containers.
-  identity_containers = { for item in try(jsondecode(aws_ecs_task_definition.qa_identity["live"].container_definitions), []) : item.name => item }
+  identity_container = { for item in lookup(local.identity_containers, "live", []) : item.name => item }
 }
 
 resource "aws_ecs_task_definition" "realm" {
@@ -20,7 +19,7 @@ resource "aws_ecs_task_definition" "realm" {
   }
 
   container_definitions = jsonencode([
-    local.identity_containers["rds-ca"],
+    local.identity_container["rds-ca"],
     {
       name       = "administrator"
       image      = "${local.repository_urls["identity-service"]}@${each.value.digest}"
@@ -30,11 +29,11 @@ resource "aws_ecs_task_definition" "realm" {
       command     = ["bootstrap-admin", "service", "--optimized", "--no-prompt", "--client-id", "huellamap-realm-bootstrap", "--client-secret:env", "ADMIN_SECRET"]
       dependsOn   = [{ containerName = "rds-ca", condition = "SUCCESS" }]
       mountPoints = [{ sourceVolume = "rds-ca", containerPath = "/run/rds-ca", readOnly = true }]
-      environment = local.identity_containers["identity"].environment
-      secrets = concat(local.identity_containers["identity"].secrets, [
+      environment = local.identity_container["identity"].environment
+      secrets = concat(local.identity_container["identity"].secrets, [
         { name = "ADMIN_SECRET", valueFrom = "${local.identity_secret_prefix}identity-service/BOOTSTRAP_ADMIN_PASSWORD" },
       ])
-      logConfiguration = local.identity_containers["identity"].logConfiguration
+      logConfiguration = local.identity_container["identity"].logConfiguration
     },
     {
       name       = "reconcile"
@@ -49,7 +48,7 @@ resource "aws_ecs_task_definition" "realm" {
         { name = "REALM", value = base64gzip(file("${path.module}/../../../../services/identity-service/realm/huellamap-realm.json")) },
       ]
       secrets          = [{ name = "ADMIN_SECRET", valueFrom = "${local.identity_secret_prefix}identity-service/BOOTSTRAP_ADMIN_PASSWORD" }]
-      logConfiguration = local.identity_containers["identity"].logConfiguration
+      logConfiguration = local.identity_container["identity"].logConfiguration
     },
   ])
 }

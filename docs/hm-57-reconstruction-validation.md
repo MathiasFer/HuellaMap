@@ -1,6 +1,6 @@
 # HM-57: two reconstruction cycles in AWS
 
-Execution checklist. **Nothing here has run in AWS yet.** Every phase needs its own authorization of the owner. PROD, the workflows, the
+Execution checklist. **Session A ran on 2026-12-24** ([results](#results-of-session-a)); session B has not run. Every phase needs its own authorization of the owner. PROD, the workflows, the
 gates and the approvals do not change. [ephemeral-qa.md](ephemeral-qa.md) explains the commands.
 
 Two cycles of teardown and reconstruction with the sealed release `qa-b6d3662564fd-49600693576-1`, in two Academy sessions. QA ends
@@ -10,6 +10,57 @@ destroyed after each session.
 A: separation -> down 1 -> up 1 -> verification -> down 2
 B: up 2 -> verification -> locks and rollback refusal -> down 3
 ```
+
+## Results of session A
+
+Local time (UTC-5) of 2026-12-24. QA ended destroyed, not stopped. PROD was not touched and the deployment freeze stayed active.
+
+| Operation | Minutes | Target of 30 | Detail |
+|---|---|---|---|
+| `down` 1 | 30.4 | **NOT met**, by 0.4 | Stop 0.9, backup 17.5, destroy 10.4. RDS was stopped, and starting it is part of the backup time |
+| `up` 1 | **42** (13:01 to 13:43) | **NOT met** | 24.4 of a first attempt that failed, 17.3 of the one that continued it, and the pause between them |
+| `down` 2 | 17.2 | Met | Stop 1.3, backup 7.3, destroy 6.7 |
+
+The progress file, and so `T summary`, shows 17.3 for `up` 1, because the tool then only measured the last process. **42 is the real value.**
+
+**Why `up` 1 failed.** In the identity step Terraform reported "Provider produced inconsistent final plan". The realm task copied the
+containers of the Identity task as AWS returned them, and AWS had added fields. The restored rows had already been compared, so no data was
+affected. The definition of the containers is now shared inside the code, also for the database backup task, which had the same pattern. The
+error was reproduced with the real provider and an AWS simulator, and disappears with the fix. **It is not confirmed in AWS until `up` 2.**
+
+| Check | Result |
+|---|---|
+| Separation of the state | The 32 persistent resources did not change |
+| Rows restored in AWS by `up` 1 | 180 tables, 4951 rows, 0 mismatches, compared before any service started |
+| Backup of `down` 2, restored locally | 5035 rows, 0 mismatches; 64 photos and 30 parameters |
+| Release | `qa-b6d3662564fd-49600693576-1`; the five services stable with the sealed digests, no image built |
+| Load balancers | 3, with 8 healthy targets |
+| Kafka, Elasticsearch, n8n | 12 checks passed |
+| DNS, HTTPS, certificate | Passed: TLS 1.3, 187 days left. Only for `qa.huellamap.dynv6.net` |
+| Report with a photograph | Created, read again identical, found once in Search. Its survival is checked after `up` 2 |
+| API and browser E2E | Passed |
+| Load, 20 users for 60 seconds | 3255 requests, 0 errors, p95 657 ms |
+| Comparisons `start`/`down-2`, `down-1`/`up-1`, `up-1`/`down-2` | GO |
+| Integration E2E of Analytics | **Not run**: the dedicated account has no ORGANIZATION role |
+
+The first capture after `up` 1 said NO-GO for two reasons: an old Analytics task was still leaving its load balancer, and the comparison
+did not expect `data/host-ready` to appear for the first time. The capture was repeated with QA stable, and the comparison was corrected
+for that parameter only. The GO results above use the corrected comparison.
+
+**Limitations**
+
+- Cycle 1 missed the time target in both operations. Issue #195 then asks to document the cause and the fix, **and to repeat the cycle**.
+  Session B as planned gives one cycle inside the target at most (`down` 2 and `up` 2). A second consecutive one needs `down` 3 and `up` 3,
+  or a decision of the owner.
+- The password of the restored Keycloak administrator is unknown: the value in the parameters does not open it, probably because the database
+  came from the previous one. No existing user or password was changed.
+- Bastion access, the university name and a real rollback were not validated.
+
+**What remained.** No load balancer, RDS instance, EC2 host, ECS cluster, NAT gateway, elastic IP, API Gateway or VPC endpoint. The network,
+the data volume (50 GiB), 3 EBS and 5 RDS snapshots, 6 repositories, the certificate and 3 buckets stay.
+
+**Costs, all estimated.** Between 1.1 and 1.8 USD for the session, from the time used and the plan. About 0.30 USD per day with QA down. The
+balance was 7.00 USD before the session; the one after it has not been read, so there is no measured cost yet.
 
 ## Budget
 
@@ -38,6 +89,7 @@ Both sessions, one day apart, need a balance of **4.96**. Add 0.45 for each day 
 - [ ] Docker started. `gh auth status` works. The backup passphrase is at hand.
 - [ ] In this terminal only: `QA_E2E_USER_A_*`, `QA_E2E_USER_B_*` and `QA_E2E_ORG_*` (`USERNAME` and `PASSWORD`). GitHub does not show them again.
 - [ ] A folder outside the repository for captures and backups, with 5 GB free.
+- [ ] Session B: merge the corrections of session A first. Without them `up` can stop in the identity step again.
 
 `T` is `python scripts/validate_reconstruction.py` and `Q` is `python scripts/clean_account.py`. Each `Q` command also needs
 `--environment qa --account 612504579039`, and each `T capture` needs `--account 612504579039 --output <captures>`.

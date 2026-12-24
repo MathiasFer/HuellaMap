@@ -544,6 +544,9 @@ def compare(before, after):
     for name in sorted(set(old) | set(new)):
         if name not in new:
             problems.append(f"secret {name} disappeared")
+        # Only this one: an environment that never had a disposable host does not have it. The others always existed.
+        elif name not in old and name == clean_account.HOST_READY:
+            notes.append(f"secret {name} was created: {REGENERATED[name]}")
         elif name not in old:
             problems.append(f"secret {name} is new and nobody classified it")
         elif old[name] != new[name]:
