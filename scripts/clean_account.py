@@ -1689,6 +1689,26 @@ class Account:
         script("run-database-bootstrap").run_task(config, config["task_definition"], ("rds-ca", "reconcile"), 900)
         print("Realm ready")
 
+    def e2e_role(self):
+        """Gives ORGANIZATION to the dedicated E2E account. infrastructure/realm/grant-e2e-organization.py explains its limits."""
+        target = script("deployment_target").load(self.environment)["account_id"]
+        if self.environment != "qa" or self.account != target:
+            raise SystemExit(f"This only exists for the QA account of targets.json ({target})")
+        self.separated()
+        if self.state.get("lifecycle") != "up":
+            raise SystemExit("QA is not running. Finish \"up\" first")
+        config = self.outputs()["realm_task"]
+        text = (ROOT / "infrastructure/realm/grant-e2e-organization.py").read_text(encoding="utf-8")
+        try:
+            script("run-database-bootstrap").run_task(config, config["task_definition"], ("rds-ca", "reconcile"), 600,
+                                                      [{"name": "reconcile", "command": [text]}])
+        except BaseException:
+            # The task may have stopped before it could delete the temporary administrator. The normal one always deletes it.
+            print("The role was not confirmed. Running the normal realm task, which deletes the temporary administrator", flush=True)
+            self.realm()
+            raise
+        print("The E2E account has the ORGANIZATION role, nothing else changed, and the temporary administrator was deleted")
+
     def migrate_reports(self):
         """Before the new version starts. For the first version, the service is still at zero."""
         os.environ["AWS_REGION"] = self.region
@@ -1950,7 +1970,7 @@ def build_release(output):
     print(f"Release {head} ready in {output}. It was built on this computer, so it has no QA evidence.")
 
 
-DISPOSABLE_COMMANDS = ("split", "down", "ready", "inputs", "unlock", "session", "contain")
+DISPOSABLE_COMMANDS = ("split", "down", "ready", "inputs", "unlock", "session", "contain", "e2e-role")
 
 
 def main(argv=None):
@@ -2056,6 +2076,8 @@ def main(argv=None):
                 account.events(args.set)
             elif args.command == "down":
                 account.down(args.output)
+            elif args.command == "e2e-role":
+                account.e2e_role()
             else:
                 account.backup(args.output, args.start_database, args.keep)
     return 0

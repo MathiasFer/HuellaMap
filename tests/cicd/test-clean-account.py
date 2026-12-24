@@ -421,7 +421,9 @@ class World:
             request = json.loads(option["--cli-input-json"])
             name = request["taskDefinition"].rsplit("/", 1)[1].split(":")[0]
             overrides = request["overrides"]["containerOverrides"]
-            values = {item["name"]: item["value"] for entry in overrides for item in entry["environment"]}
+            values = {item["name"]: item["value"] for entry in overrides for item in entry.get("environment", [])}
+            here["commands"] = [entry["command"][0] for entry in overrides if "command" in entry]
+            assert len(json.dumps(request["overrides"])) < 8192, "ECS refuses longer overrides"
             here["tasks"].append((name, json.loads(values.get("RESTORE_DUMPS", "[]"))))
             if "UPLOAD" in values:
                 assert len(option["--cli-input-json"]) < 8192 and here["database"] == "available"
@@ -918,6 +920,33 @@ class DisposableTest(CleanAccountTest):
         self.down()
         self.assertGreaterEqual(self.progress()["timings"][-1]["minutes"], 40)
         self.assertIsNone(self.progress()["attempt"])
+
+    def test_the_organization_role_uses_the_realm_task(self):
+        self.install()
+        here = self.world.accounts[FIRST]
+        self.assertEqual(self.run_main("e2e-role", FIRST), 0)
+        self.assertIn('"hm57-e2e-org-9d7cfd", "ORGANIZATION"', here["commands"][0])
+        self.assertNotIn("ADMIN_SECRET=", here["commands"][0])
+
+        # A failed task is always followed by the normal one, which deletes the temporary administrator.
+        tool, tasks = clean_account.script("run-database-bootstrap"), []
+
+        def failed(_config, definition, _containers, _timeout, overrides=()):
+            tasks.append(bool(overrides))
+            if overrides:
+                raise SystemExit("The task failed")
+        original = clean_account.script
+        tool.run_task = failed
+        with patch.object(clean_account, "script", lambda name: tool if name == "run-database-bootstrap" else original(name)):
+            with self.assertRaisesRegex(SystemExit, "The task failed"):
+                self.run_main("e2e-role", FIRST)
+        self.assertEqual(tasks, [True, False])
+
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.run_main("e2e-role", SECOND, environment="prod")
+        self.down()
+        with self.assertRaisesRegex(SystemExit, "not running"):
+            self.run_main("e2e-role", FIRST)
 
     # Four parts, so they can run at the same time. Together they stop at every call.
     def test_every_interruption_of_a_cycle_can_be_resumed_1(self):

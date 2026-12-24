@@ -8,7 +8,7 @@ import re
 
 LONGEST = 240
 # Minutes. Estimates, not measurements: HM-57 replaces them with real runs, which the progress file records.
-DEFAULTS = {"stop": 5, "backup": 20, "destroy": 15, "rebuild": 40, "update": 20, "events": 10, "split": 15}
+DEFAULTS = {"stop": 5, "backup": 20, "destroy": 15, "rebuild": 40, "update": 20, "events": 10, "split": 15, "e2e-role": 5}
 RESERVE = 10
 # The first one means that this copy of the credentials is useless. The second one, that AWS refuses valid credentials: Academy
 # denies everything to them when the lab ends.
