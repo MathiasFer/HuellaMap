@@ -1496,6 +1496,7 @@ class Account:
                 print("The backup starts now. The destruction only starts if there is still time after it.", flush=True)
             # A refused plan must not cost a backup or stop any service.
             self.destroy_plan()
+            self.attempt("down")
             self.save(lifecycle="stopping")
             with self.step("stop"):
                 self.quiesce()

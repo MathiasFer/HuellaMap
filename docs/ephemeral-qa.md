@@ -3,8 +3,9 @@
 QA is destroyed at the end of a work session and rebuilt at the start of the next one. The data, the approved images, the network
 and the certificate stay. PROD is permanent: it has one state and no teardown.
 
-**Status:** tested with simulated accounts and local Terraform. No step has run in AWS yet, and the end of a real session neither. The targets are 15 to 30 minutes for `up`
-and at most 30 for `down`, both **pending until HM-57 measures them** ([checklist](hm-57-reconstruction-validation.md)).
+**Status:** one complete cycle ran in AWS on 2026-12-24 without data loss, and the lifecycle is **not declared operational yet**. `up` took 42 minutes
+with one failed attempt, and `down` 30.4 and 17.2. The targets are 15 to 30 minutes for `up` and at most 30 for `down`. The second cycle is
+**pending** ([results](hm-57-reconstruction-validation.md#results-of-session-a)). The end of a real session has not been tried.
 
 ## What stays and what is rebuilt
 

@@ -162,6 +162,8 @@ class Aws:
         problems, notes = tool.compare(before, after)
         self.assertEqual(problems, [])
         self.assertIn("was created", " ".join(notes))
+        del before["parameters"]["reports-service/ecs/BROKER_CLIENT_P12"]
+        self.assertIn("BROKER_CLIENT_P12 is new", " ".join(tool.compare(before, after)[0]), "no other secret may appear")
         after["parameters"]["unknown"] = "1"
         self.assertIn("nobody classified it", " ".join(tool.compare(before, after)[0]))
 

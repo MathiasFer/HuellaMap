@@ -815,12 +815,14 @@ class CleanAccountTest(unittest.TestCase):
         self.assertEqual(set(self.final(FIRST)), set(self.final(SECOND, "prod")))
 
 
-class RealmTaskTest(unittest.TestCase):
-    def test_it_does_not_read_what_aws_returns(self):
+class TaskDefinitionTest(unittest.TestCase):
+    def test_no_task_reads_what_aws_returns_for_another(self):
         """AWS adds fields to a task when it creates it, and the plan of a task that copies them stops being valid during the apply."""
-        text = (clean_account.STACK / "realm.tf").read_text(encoding="utf-8")
-        self.assertNotIn("aws_ecs_task_definition.qa_identity", text)
-        self.assertIn("local.identity_containers", text)
+        files = {path.name: path.read_text(encoding="utf-8") for path in clean_account.STACK.glob("*.tf")}
+        for name, text in files.items():
+            self.assertNotRegex(text, r"aws_ecs_task_definition\.[^\n]*\.container_definitions", name)
+        self.assertIn("lookup(local.identity_containers,", files["realm.tf"])
+        self.assertIn("lookup(local.database_containers,", files["database-backup.tf"])
 
 
 class DisposableTest(CleanAccountTest):
@@ -903,6 +905,19 @@ class DisposableTest(CleanAccountTest):
         # The next teardown needs its own backup.
         self.down()
         self.assertEqual((len(self.rehearsed), self.world.destroyed), (2, 2))
+
+    def test_the_time_of_a_teardown_includes_its_failed_attempts(self):
+        self.install()
+
+        def interrupted(account):
+            account.state["attempt"]["began"] = (clean_account.now() - datetime.timedelta(minutes=40)).isoformat()
+            account.save()
+            raise SystemExit("connection lost")
+        with patch.object(clean_account.Account, "release_database", interrupted), self.assertRaisesRegex(SystemExit, "connection lost"):
+            self.down()
+        self.down()
+        self.assertGreaterEqual(self.progress()["timings"][-1]["minutes"], 40)
+        self.assertIsNone(self.progress()["attempt"])
 
     # Four parts, so they can run at the same time. Together they stop at every call.
     def test_every_interruption_of_a_cycle_can_be_resumed_1(self):
