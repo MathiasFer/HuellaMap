@@ -82,24 +82,32 @@ Sin interrupciones serían unos 37, 39 y 40 minutos. Restaurar RDS ocupa entre 1
 
 ## Criterios que faltan
 
+Los criterios se [revisaron el 2026-12-24](hm-57-acceptance-criteria.md), después de estas sesiones. Los resultados de arriba no cambian.
+
 **Bloquean el cierre de #195**
 
-1. Dos ciclos consecutivos y completos dentro del objetivo. No hay ninguno.
-2. 0 diferencias en ambos ciclos. `up` 2 tuvo una, aceptada por excepción.
-3. Bastión: el stack no tiene uno. Hay que construirlo o cambiar el criterio de forma explícita; Session Manager no lo sustituye.
-4. Dominio universitario por HTTPS: depende de su administrador de DNS.
-5. Revisión de la evidencia por OpenCode.
-6. Rollback real entre dos versiones selladas después de la separación. No está en el texto del issue; el propietario pidió mantenerlo pendiente.
-   Necesita antes la promoción a `qa`.
+1. Dos ciclos consecutivos posteriores a la revisión: `up` en 45 minutos o menos, `down` en 35 o menos, 0 diferencias y todas las
+   comprobaciones superadas. No hay ninguno. Se harán durante sesiones normales de desarrollo.
+2. Revisión independiente de OpenCode ([entrega](ephemeral-qa-review-handoff.md)).
+3. Rollback real entre dos versiones selladas después de la separación. Necesita antes la [promoción a `qa`](qa-promotion.md).
+
+**Trasladados, todavía sin validar**
+
+- Bastión: HM-56 (#194).
+- Dominio universitario: issue propio (#224), a la espera de una autorización externa de DNS.
 
 **Tareas posteriores, no bloquean**
 
-- Que la captura espere a que terminen las tareas que se desconectan, con un límite de tiempo.
 - Optimizar `up` hacia 30 minutos.
 - Interrumpir un `down` en AWS (opcional en el issue) y vivir el final real de una sesión.
 - Activar en GitHub el E2E de integración: hoy `QA_LIVE_INTEGRATION_E2E` no está definida, así que Deploy QA lo omite.
 - Decidir cuántos respaldos y snapshots conservar: hay 6 de RDS y 5 de disco.
 - Leer el saldo real. Los costos, entre 2.2 y 3.5 USD por las dos sesiones, son estimados.
+
+**Corregido después de las sesiones, sin probar en AWS**
+
+- La captura espera hasta 8 minutos a las tareas que se retiran y solo pasa cuando no queda ninguna. Cualquier otro estado falla en el acto.
+  Esto no resuelve la captura de `up` 3, que sigue sin evidencia.
 
 ## Evidencia
 

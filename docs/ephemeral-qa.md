@@ -4,8 +4,9 @@ QA is destroyed at the end of a work session and rebuilt at the start of the nex
 and the certificate stay. PROD is permanent: it has one state and no teardown.
 
 **Status:** three reconstructions and four teardowns ran in AWS on 2026-12-24 without data loss. The lifecycle is **not declared operational
-yet**: `up` takes 37 to 40 minutes without interruptions, over its target of 15 to 30, and `down` 17 to 32, with a target of 30
-([results](hm-57-reconstruction-validation.md#results-of-session-b)). The end of a real session has not been tried.
+yet** ([results](hm-57-reconstruction-validation.md#results-of-session-b)). The targets are 45 minutes for `up` and 35 for `down` since the
+[revision of 2026-12-24](hm-57-acceptance-criteria.md); 30 stays as an optimization goal. Two consecutive cycles inside them are pending.
+The end of a real session has not been tried.
 
 ## What stays and what is rebuilt
 
