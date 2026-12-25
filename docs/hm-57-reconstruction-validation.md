@@ -1,6 +1,6 @@
 # HM-57: two reconstruction cycles in AWS
 
-Execution checklist. **Session A ran on 2026-12-24** ([results](#results-of-session-a)); session B has not run. Every phase needs its own authorization of the owner. PROD, the workflows, the
+Execution checklist. **Session A ran on 2026-12-24** ([results](#results-of-session-a)), and so did session B ([results](#results-of-session-b)). Every phase needs its own authorization of the owner. PROD, the workflows, the
 gates and the approvals do not change. [ephemeral-qa.md](ephemeral-qa.md) explains the commands.
 
 Two cycles of teardown and reconstruction with the sealed release `qa-b6d3662564fd-49600693576-1`, in two Academy sessions. QA ends
@@ -8,7 +8,7 @@ destroyed after each session.
 
 ```
 A: separation -> down 1 -> up 1 -> verification -> down 2
-B: up 2 -> verification -> locks and rollback refusal -> down 3
+B: up 2 -> verification -> locks and rollback refusal -> down 3 -> up 3 -> verification -> down 4
 ```
 
 ## Results of session A
@@ -81,6 +81,91 @@ the data volume (50 GiB), 3 EBS and 5 RDS snapshots, 6 repositories, the certifi
 
 **Costs, all estimated.** Between 1.1 and 1.8 USD for the session, from the time used and the plan. About 0.30 USD per day with QA down. The
 balance was 7.00 USD before the session; the one after it has not been read, so there is no measured cost yet.
+
+## Results of session B
+
+Local time (UTC-5) of 2026-12-24. Two more cycles ran in one laboratory session. QA ended destroyed. PROD was not touched and the
+deployment freeze stayed active.
+
+| Operation | Minutes | Target of 30 | Detail |
+|---|---|---|---|
+| `up` 2 | **52.8**, with 11 of waiting for a decision | **NOT met** | Stopped by the [incident](#incident-a-service-that-was-still-writing) below. About 39 without it |
+| `down` 3 | 31.5 | **NOT met**, by 1.5 | Stop 7.4, backup 13.2, destroy 9.1 |
+| `up` 3 | **40.0** | **NOT met** | One run, without failures or exceptions |
+| `down` 4 | 29.2 | Met | Stop 7.4, backup 10.4, destroy 9.4. Backup with 5626 rows, 0 mismatches |
+
+| Check | `up` 2 | `up` 3 |
+|---|---|---|
+| Restored rows against the backup | 179 of 180 tables identical, one accepted once | 180 tables, 5414 rows, 0 mismatches |
+| Report and photograph of session A | Identical, found once in Search | Identical, found once in Search |
+| Services with the sealed digests, Kafka, Elasticsearch, n8n, secrets, certificate, DNS, HTTPS | Passed | Passed |
+| Load balancers | Passed in the second capture | An old Analytics task was still draining. Not repeated, to start `down` 4 |
+| API and browser E2E | Passed | Passed |
+| Integration E2E with Analytics | Passed, after correcting the test | Passed |
+| Load, 20 users for 60 seconds | 3244 requests, 0 errors, p95 690 ms | 3188 requests, 0 errors, p95 617 ms |
+
+- **The realm correction of session A is confirmed in AWS:** the identity step finished in both reconstructions.
+- **ORGANIZATION role.** `e2e-role` assigned it to `hm57-e2e-org-9d7cfd` only. The task compared 106 other users, credentials, roles and
+  clients: 0 changes. The temporary administrator was deleted and could not sign in. The role survived `down` 3 and `up` 3.
+- **Lock and time guard.** During `down` 3, `ready` and `up` were refused. `ready --minutes 230` was refused for lack of time.
+- **The integration E2E was out of date.** The dashboard asks an organization to confirm its access on the first visit. The test waited for
+  the figures without pressing that button. It now presses it, and no check was removed.
+
+### Incident: a service that was still writing
+
+`up` 2 stopped before starting any service, because one table of 180 differed from the backup of `down` 2: `keycloak.jgroups_ping`, where
+Keycloak writes every minute that it is alive. Its single row had `last_update` 18:58:06 UTC in the snapshot and 18:59:06 in the dump.
+
+- **Cause.** `down` asked ECS for the tasks that should be running. A task that is shutting down is no longer one of them, but its
+  containers work until its load balancer drains. In `down` 3 the tasks of Identity, Reports, Search and Analytics were still alive about 5
+  minutes after the order to stop. The snapshot and the dumps were made in that interval, so any of them could have written between both.
+- **Effect.** No data was lost: the other 179 tables were identical. A report created in those minutes could have been in only one of the copies.
+- **One-time exception.** The owner authorized accepting this row for `up` 2 only. It was done outside the repository, limited to the backup
+  `20261224T185801Z`, its manifest, and the exact content of both rows; the 180 tables were compared again. The tool then printed "0
+  mismatches": **the correct reading is 179 identical tables and one accepted difference.** The rule of the repository never changed.
+- **Correction.** Before copying anything, `down` waits until every task is STOPPED, and the backup task refuses any other session in the
+  databases, before and after reading them. The snapshots are created after that. A simulated teardown with tasks that are still stopping
+  fails with the previous code; another test uses a real PostgreSQL with an open session.
+- **Confirmation.** The backup of `down` 3 has no row in that table, as after a clean stop, and `up` 3 found 0 differences without exceptions.
+
+The wait makes `down` about 6 minutes longer. Safety has priority over the target.
+
+### Duration of every stage
+
+| Stage | `up` 1 | `up` 2 | `up` 3 |
+|---|---|---|---|
+| Preparation and persistent | 1.5 | 1.4 | 1.2 |
+| Foundation | 12.5 | 13.3 | 11.5 |
+| of it, RDS from its snapshot | 11.8 | 12.5 | 10.6 |
+| Databases, with the comparison of rows | 2.8 | 2.8 | 3.2 |
+| Data host | 5.2 | 5.9 | 6.6 |
+| DNS | 1.4 | 1.4 | 1.5 |
+| Identity | 1.5 | 3.6 | 3.4 |
+| Services | 4.3 | 4.5 | 5.2 |
+| Start | 7.4 | 6.5 | 7.1 |
+| **Total without interruptions** | **about 37** | **about 39** | **40** |
+
+Three measurements agree: **`up` needs 37 to 40 minutes, so 30 is not reachable with the present sequence.** Possible savings, none of
+them implemented or measured:
+
+| Change | Possible saving | Risk |
+|---|---|---|
+| Create the load balancers and the VPC link of the services while RDS is restored | 3 to 4 minutes | Low: they hold no data |
+| Start the data host while RDS is restored, with n8n stopped until the rows are compared | 4 to 6 minutes | Medium: changes the order that protects the data |
+| Shorter draining of the load balancers in `down`, now 300 seconds | About 4 minutes of `down` | Low without traffic |
+
+With the first two, `up` would take about 30 to 33 minutes. The criterion does not change here: that is a decision of the owner.
+
+### What is still pending in issue #195
+
+This is the list at the end of session B. The owner [revised the criteria](hm-57-acceptance-criteria.md) afterwards, without changing these results.
+
+- Two consecutive cycles of 30 minutes or less.
+- Bastion access, the university name, a real rollback, and the review of the evidence by OpenCode.
+- An interrupted teardown in AWS (optional).
+
+**Costs, all estimated.** Between 1.1 and 1.7 USD for the three hours of the session, and about 0.30 USD per day with QA down.
+Each cycle adds one RDS and one EBS snapshot, which are never deleted automatically: now there are 6 and 5. The balance was 6.80 USD before the session; the one after it has not been read.
 
 ## Budget
 

@@ -992,7 +992,7 @@ class Account:
             self.save(transfer_storage=False)
             print("Temporary storage deleted")
 
-    def read_databases(self, names, dump=True):
+    def read_databases(self, names, dump=True, quiet=False):
         """Run the backup task with the current scripts. It returns the dumps and the inventory of each database."""
         config, launcher = self.outputs()["database_bootstrap"], script("run-database-bootstrap")
         key = f"backup/{secrets.token_hex(16)}.tar"
@@ -1003,7 +1003,8 @@ class Account:
 
         overrides = [
             {"name": "dump", "command": [text("backup.sh")], "environment": [
-                {"name": "DATABASES", "value": " ".join(names)}, {"name": "DUMP", "value": str(int(dump))}]},
+                {"name": "DATABASES", "value": " ".join(names)}, {"name": "DUMP", "value": str(int(dump))},
+                {"name": "QUIET", "value": str(int(quiet))}]},
             {"name": "upload", "command": [text("send.py")], "environment": [
                 {"name": "UPLOAD", "value": presign(self.region, self.transfer, key, credentials)}]}]
         if len(json.dumps({"containerOverrides": overrides})) > 8192:
@@ -1128,12 +1129,19 @@ class Account:
         print(f"Snapshots ready: {database}, {disk}")
 
     def running_tasks(self):
-        """Services that could still write while the backup is made."""
-        rows = []
-        for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
-            tasks = self.aws("ecs", "list-tasks", "--cluster", cluster, "--desired-status", "RUNNING", check=False)
-            rows += tasks["taskArns"] if tasks else []
-        return len(rows)
+        """Tasks that could still write while the backup is made, until AWS says that they are really STOPPED. A task that is shutting
+        down no longer has the desired status RUNNING, but its containers still work, for example while its load balancer drains."""
+        active = 0
+        # A cluster that does not exist is an answer. Any error stops here, so it never looks like "no tasks".
+        clusters = self.aws("ecs", "describe-clusters", "--clusters", *(
+            f"{self.names}-{name}" for name in ("identity-fargate", "reports", "bootstrap")))["clusters"]
+        for cluster in (row["clusterName"] for row in clusters if row["status"] == "ACTIVE"):
+            tasks = sorted({task for status in ("RUNNING", "STOPPED") for task in self.aws(
+                "ecs", "list-tasks", "--cluster", cluster, "--desired-status", status)["taskArns"]})
+            for first in range(0, len(tasks), 100):
+                rows = self.aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *tasks[first:first + 100])["tasks"]
+                active += sum(row["lastStatus"] != "STOPPED" for row in rows)
+        return active
 
     def upload_backup(self, folder, stamp, manifest="backup.json"):
         """Durable copy that survives the teardown. The manifest goes last, so a copy without it is not complete."""
@@ -1168,13 +1176,16 @@ class Account:
         stamp, began = created.strftime("%Y%m%dT%H%M%SZ"), time.monotonic()
         with self.running_database(start, park):
             writers = self.running_tasks()
-            snapshots = self.snapshots(stamp)
             try:
                 self.transfer_storage(True)
-                dumps, inventory = self.read_databases((*DATABASES, *PROJECTIONS))
+                # Without services, it also refuses any other session in the databases.
+                dumps, inventory = self.read_databases((*DATABASES, *PROJECTIONS), quiet=writers == 0)
             finally:
                 self.transfer_storage(False)
+            # After the check of the sessions, so the snapshot and the dumps have the same rows.
+            snapshots = self.snapshots(stamp)
             self.wait_for_snapshots(*snapshots)
+            writers = max(writers, self.running_tasks())
         for name, data in dumps.items():
             vault.write(f"db/{name}.dump", data)
         vault.write("inventory.json", json.dumps(inventory).encode())

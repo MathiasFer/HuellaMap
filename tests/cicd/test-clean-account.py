@@ -83,7 +83,7 @@ class World:
     def here(self):
         return self.accounts.setdefault(self.active, {
             "buckets": {}, "parameters": {}, "images": {}, "state": {}, "tasks": [], "login": False, "reports": None,
-            "database": "available", "snapshots": [], "power": [], "running": [], "hosts": {}, "hosts_made": 0})
+            "database": "available", "snapshots": [], "power": [], "running": [], "stopping": 0, "drain": 0, "hosts": {}, "hosts_made": 0})
 
     def run(self, command, input=None, **options):
         self.calls += 1
@@ -338,7 +338,8 @@ class World:
             answer = {"serviceArns": ["huellamap-qa-identity"] if here["reports"] is not None else []}
         elif operation == "update-service":
             assert option["--desired-count"] == "0"
-            here["running"], here["reports"] = [], 0
+            # As in ECS: the desired status changes at once, and the containers work until their load balancer drains.
+            here["running"], here["reports"], here["stopping"] = [], 0, here["drain"]
         elif operation == "describe-services":
             names = rest[rest.index("--services") + 1:]
             answer = {"services": [{"serviceName": name, "taskDefinition": name, "desiredCount": here["reports"],
@@ -355,6 +356,7 @@ class World:
             answer = {"Volumes": [{"VolumeId": "vol-1"}]}
         elif operation == "create-db-snapshot":
             assert here["database"] == "available"
+            assert not here["stopping"], "a service that is still stopping could write between the snapshot and the dumps"
             here["snapshots"].append(option["--db-snapshot-identifier"])
         elif operation == "create-snapshot":
             here["snapshots"].append("snap-1")
@@ -416,7 +418,9 @@ class World:
         elif operation == "describe-certificate":
             answer = {"Certificate": {"Status": "ISSUED" if self.dns else "PENDING_VALIDATION"}}
         elif operation == "list-tasks":
-            answer = {"taskArns": here["running"] if "--desired-status" in option else []}
+            cluster, wanted = option["--cluster"], option.get("--desired-status")
+            stopped = ["old"] + (["draining"] if here["stopping"] else [])
+            answer = {"taskArns": [] if cluster.endswith("bootstrap") else {"RUNNING": here["running"], "STOPPED": stopped}.get(wanted, [])}
         elif operation == "run-task":
             request = json.loads(option["--cli-input-json"])
             name = request["taskDefinition"].rsplit("/", 1)[1].split(":")[0]
@@ -425,6 +429,9 @@ class World:
             here["commands"] = [entry["command"][0] for entry in overrides if "command" in entry]
             assert len(json.dumps(request["overrides"])) < 8192, "ECS refuses longer overrides"
             here["tasks"].append((name, json.loads(values.get("RESTORE_DUMPS", "[]"))))
+            if values.get("DUMP") == "1":
+                assert not here["stopping"], "a service that is still stopping could write during the dumps"
+                here["quiet"] = values["QUIET"], len(here["snapshots"])
             if "UPLOAD" in values:
                 assert len(option["--cli-input-json"]) < 8192 and here["database"] == "available"
                 parts = urllib.parse.urlsplit(values["UPLOAD"])
@@ -433,7 +440,10 @@ class World:
             answer = {"tasks": [{"taskArn": name}], "failures": []}
         elif operation == "describe-tasks":
             names = ("fetch", "bootstrap", "dump", "upload", "rds-ca", "reconcile")
-            answer = {"tasks": [{"lastStatus": "STOPPED", "containers": [{"name": name, "exitCode": 0} for name in names]}]}
+            answer = {"tasks": [{"lastStatus": "RUNNING" if task in here["running"] else "DEACTIVATING" if task == "draining" else "STOPPED",
+                                 "containers": [{"name": name, "exitCode": 0} for name in names]}
+                                for task in rest[rest.index("--tasks") + 1:]]}
+            here["stopping"] = max(0, here["stopping"] - 1)
         elif operation == "get-bucket-versioning":
             answer = {}
         return json.dumps(answer).encode(), code
@@ -924,6 +934,24 @@ class DisposableTest(CleanAccountTest):
         self.down()
         self.assertGreaterEqual(self.progress()["timings"][-1]["minutes"], 40)
         self.assertIsNone(self.progress()["attempt"])
+
+    def test_a_teardown_waits_for_the_tasks_that_are_still_stopping(self):
+        """HM-57: Keycloak wrote its heartbeat after "down" believed that it had stopped, between the snapshot and the dumps."""
+        self.install()
+        here = self.world.accounts[FIRST]
+        here["running"], here["drain"], snapshots = ["task"], 6, len(here["snapshots"])
+        self.assertEqual(self.down(), 0)
+        self.assertEqual(here["stopping"], 0)
+        self.assertEqual(here["quiet"], ("1", snapshots), "the sessions are checked before the snapshots exist")
+        self.assertGreater(len(here["snapshots"]), snapshots)
+
+        # A task that never stops: nothing is backed up or destroyed.
+        self.assertEqual(self.run_main("up", FIRST), 0)
+        here["running"], here["drain"], snapshots, destroyed = ["task"], 10 ** 6, len(here["snapshots"]), self.world.destroyed
+        clock = iter(range(0, 10 ** 7, 120))
+        with patch.object(clean_account.time, "monotonic", lambda: next(clock)), self.assertRaisesRegex(SystemExit, "still running"):
+            self.down()
+        self.assertEqual((len(here["snapshots"]), self.world.destroyed), (snapshots, destroyed))
 
     def test_the_organization_role_uses_the_realm_task(self):
         self.install()

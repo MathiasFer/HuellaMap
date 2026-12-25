@@ -138,5 +138,16 @@ class ReuseTests(unittest.TestCase):
             self.assertNotEqual(original, images.fingerprint(context, "FROM original", {"ARG": "changed"}))
 
 
+class CandidateStackTests(unittest.TestCase):
+    def test_the_candidate_accepts_the_same_tokens_as_aws(self):
+        """Without this setting Analytics also accepts tokens for Reports, and the web never asks to confirm the access."""
+        module = (ROOT / "infrastructure/terraform/modules/projection-ecs/main.tf").read_text(encoding="utf-8")
+        self.assertRegex(module, r'OIDC_AUDIENCES\s+= "\$\{var\.service\}-service"')
+        compose = (ROOT / "tests/ephemeral/compose.yaml").read_text(encoding="utf-8")
+        for service in ("search", "analytics"):
+            block = compose.split(f"\n  {service}-service:\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn(f"\n      OIDC_AUDIENCES: {service}-service\n", block)
+
+
 if __name__ == "__main__":
     unittest.main()

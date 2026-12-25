@@ -211,6 +211,8 @@ def check_web(origin, nonce, month, locality, org):
             months = month[0].strftime("%Y-%m")
             page.goto(f"{origin}/analytics?" + urllib.parse.urlencode(
                 {"from": months, "to": months, "locality": locality}), wait_until="domcontentloaded")
+            # The first visit has a token without the analytics audience. The page asks before it returns to Keycloak for it.
+            page.get_by_role("button", name="Confirmar acceso").click(timeout=30000)
             tile = page.locator(".stat-tile", has_text="Reportes en el periodo").locator(".stat-value")
             expect(tile).to_have_text(str(COHORT), timeout=60000)
             print("PASS: the deployed dashboard shows the cohort to an ORGANIZATION user (with scope step-up)")

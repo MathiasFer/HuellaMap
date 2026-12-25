@@ -102,12 +102,27 @@ class CompareTest(unittest.TestCase):
             for row in rows:
                 Path(folder, f"capture-{row['label']}.json").write_text(json.dumps(row), encoding="utf-8")
             text = tool.summary(folder)
-        self.assertRegex(text, r"up \| 2026-01-02T01:00 \| 31 \| NOT met \| identity 5")
-        self.assertRegex(text, r"down \| 2026-01-02T02:00 \| 29.5 \| met")
+        self.assertRegex(text, r"up \| 2026-01-02T01:00 \| 31 \| 30 \| NOT met \| identity 5")
+        self.assertRegex(text, r"down \| 2026-01-02T02:00 \| 29.5 \| 30 \| met")
         self.assertIn("0.30 USD per day", text)
         self.assertIn("FAIL: DNS", text)
         self.assertIn("The digests changed", text)
         self.assertRegex(text, "Pending.*bastion.*university.*rollback")
+
+    def test_the_revised_targets_do_not_change_earlier_results(self):
+        """up 3 took 40.0 minutes and down 3 took 31.5 before the revision: both stay NOT met."""
+        before, after = "2026-12-25T00:43:00+00:00", "2026-12-26T00:00:00+00:00"
+        self.assertEqual([tool.target(name, before) for name in ("up", "down")], [30, 30])
+        self.assertEqual([tool.target(name, after) for name in ("up", "down")], [45, 35])
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "capture-a.json").write_text(json.dumps(capture("a", timings=[
+                {"operation": name, "finished": finished, "minutes": minutes, "steps": {}}
+                for name, finished, minutes in (("up", before, 40.0), ("down", before, 31.5), ("up", after, 45.1), ("down", after, 35))])), encoding="utf-8")
+            text = tool.summary(folder)
+        self.assertRegex(text, r"up \| 2026-12-25T00:43 \| 40.0 \| 30 \| NOT met")
+        self.assertRegex(text, r"down \| 2026-12-25T00:43 \| 31.5 \| 30 \| NOT met")
+        self.assertRegex(text, r"up \| 2026-12-26T00:00 \| 45.1 \| 45 \| NOT met")
+        self.assertRegex(text, r"down \| 2026-12-26T00:00 \| 35 \| 35 \| met")
 
 
 SEALED = {name: f"sha256:{number}" for number, name in enumerate((*clean_account.SERVICES, "web"))}
@@ -206,6 +221,38 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual([key for key, passed in checks.items() if not passed], [name])
         checks, _ = self.capture("up", lambda _aws, account: account.state["recovery"].update(verified=False))
         self.assertFalse(checks["restored data"])
+
+    def test_a_replaced_task_is_waited_for_but_never_accepted(self):
+        """After "up" 3 the old Analytics task was still draining. The capture failed, and nobody saw it end."""
+        name = "load balancers and storage broker"
+
+        def answers(*sequence):
+            left = list(sequence)
+
+            def prepare(aws, _account):
+                original = type(aws).__call__
+
+                class Changing(type(aws)):
+                    def __call__(self, *args, **options):
+                        if args[1] == "describe-target-health":
+                            states = left.pop(0) if len(left) > 1 else left[0]
+                            return {"TargetHealthDescriptions": [{"TargetHealth": {"State": state}} for state in states]}
+                        return original(self, *args, **options)
+                aws.__class__ = Changing
+            return prepare
+        clock = iter(range(0, 10 ** 6, 20))
+        with patch.object(tool.time, "monotonic", lambda: next(clock)):
+            checks, record = self.capture("up", answers(["draining", "healthy"], ["healthy"]))
+            self.assertTrue(checks[name], self.output)
+            self.assertIn("Waited", next(row["detail"] for row in record["checks"] if row["name"] == name))
+            checks, _ = self.capture("up", answers(["draining", "healthy"]))
+            self.assertFalse(checks[name])
+            self.assertIn("Still draining after 8 minutes", self.output)
+        # Nothing else is waited for: no healthy target, or a broken one next to a healthy one.
+        for states in (["draining"], ["unhealthy", "healthy"], ["initial", "healthy"], []):
+            checks, _ = self.capture("up", answers(states))
+            self.assertFalse(checks[name], states)
+            self.assertNotIn("Still draining", self.output)
 
     def test_installing_the_sealed_release_is_not_a_change(self):
         """The workflows do not write the progress file, so before the first "up" it can name the images of an older release."""
