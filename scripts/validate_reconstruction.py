@@ -416,19 +416,33 @@ class Capture:
                     raise SystemExit(f"{row['serviceName']} is not stable: {row['runningCount']} of {row['desiredCount']} tasks")
         return f"release {self.release}: the five services are stable and use its digests"
 
-    def balancers(self):
+    def balancers(self, minutes=8):
+        """Every target must be healthy. A replaced task stays in "draining" for 5 minutes, so only that state is waited for."""
         rows = self.account.balancers()
         if len(rows) != 3:
             raise SystemExit(f"Expected 3 load balancers and found {len(rows)}")
-        count = 0
-        for row in rows:
-            for group in self.aws("elbv2", "describe-target-groups", "--load-balancer-arn", row["LoadBalancerArn"])["TargetGroups"]:
+        groups = [group for row in rows
+                  for group in self.aws("elbv2", "describe-target-groups", "--load-balancer-arn", row["LoadBalancerArn"])["TargetGroups"]]
+        started, waited = time.monotonic(), set()
+        while True:
+            count, leaving = 0, []
+            for group in groups:
+                name = group["TargetGroupName"]
                 states = [target["TargetHealth"]["State"] for target in self.aws(
                     "elbv2", "describe-target-health", "--target-group-arn", group["TargetGroupArn"])["TargetHealthDescriptions"]]
-                if not states or set(states) - {"healthy"}:
-                    raise SystemExit(f"{group['TargetGroupName']}: {states or 'no targets'}")
-                count += len(states)
-        return f"3 load balancers, {count} healthy targets. They include the storage broker"
+                if "healthy" not in states or set(states) - {"healthy", "draining"}:
+                    raise SystemExit(f"{name}: {states or 'no targets'}")
+                count += states.count("healthy")
+                if "draining" in states:
+                    leaving.append(name)
+            if not leaving:
+                break
+            waited.update(leaving)
+            if time.monotonic() - started > minutes * 60:
+                raise SystemExit(f"Still draining after {minutes} minutes: {', '.join(leaving)}")
+            time.sleep(15)
+        note = f". Waited {time.monotonic() - started:.0f} seconds for replaced tasks of {', '.join(sorted(waited))}" if waited else ""
+        return f"3 load balancers, {count} healthy targets. They include the storage broker{note}"
 
     def data_host(self, minutes=5):
         """Kafka, Elasticsearch, n8n and its proxy, tested by the script of the host itself."""
@@ -565,6 +579,15 @@ def read_captures(folder):
     return sorted((json.loads(path.read_text(encoding="utf-8")) for path in Path(folder).glob("capture-*.json")), key=lambda row: row["time"])
 
 
+# Minutes. The owner revised them on 2026-12-24 (docs/hm-57-acceptance-criteria.md). Earlier operations keep the target they had.
+TARGETS_REVISED = "2026-12-25T01:07:00+00:00"
+TARGETS = {"up": 45, "down": 35}
+
+
+def target(operation, finished):
+    return TARGETS.get(operation, 30) if clean_account.moment(finished) > clean_account.moment(TARGETS_REVISED) else 30
+
+
 def summary(folder):
     rows = read_captures(folder)
     if not rows:
@@ -578,9 +601,10 @@ def summary(folder):
                      f"{'-' if not number else 'FAIL: ' + '; '.join(problems) if problems else 'identical'} | "
                      f"{'-' if row['balance'] is None else format(row['balance'], '.2f')} |")
     timings = {(row["operation"], row["finished"]): row for capture in rows for row in capture["timings"]}
-    lines += ["", "| Operation | Finished | Minutes | Target of 30 | Steps |", "|---|---|---|---|---|"]
+    lines += ["", "| Operation | Finished | Minutes | Target | Result | Steps |", "|---|---|---|---|---|---|"]
     for (operation, finished), row in sorted(timings.items(), key=lambda item: item[0][1]):
-        lines.append(f"| {operation} | {finished[:16]} | {row['minutes']} | {'met' if row['minutes'] <= 30 else 'NOT met'} | "
+        lines.append(f"| {operation} | {finished[:16]} | {row['minutes']} | {target(operation, finished)} | "
+                     f"{'met' if row['minutes'] <= target(operation, finished) else 'NOT met'} | "
                      f"{', '.join(f'{name} {value}' for name, value in row['steps'].items())} |")
     balances = [row for row in rows if row["balance"] is not None]
     for one, two in zip(balances, balances[1:]):
@@ -589,7 +613,7 @@ def summary(folder):
         idle = " while QA was down" if one["lifecycle"] == two["lifecycle"] == "down" else ""
         lines += ["", f"From {one['label']} to {two['label']}: {spent:.2f} USD in {hours:.1f} hours{idle}"
                      + (f", {spent / hours * 24:.2f} USD per day." if idle and hours >= 1 else ".")]
-    lines += ["", "Pending, not validated here: bastion access, the university name and a rollback between two releases sealed after the separation."]
+    lines += ["", "Pending, not validated here: bastion access (HM-56), the university name (external DNS authorization) and a rollback between two releases sealed after the separation."]
     return "\n".join(lines) + "\n"
 
 
