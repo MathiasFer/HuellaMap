@@ -1,7 +1,7 @@
 # Promote `dev` to `qa` after the separation of the states
 
 This ends the [deployment freeze](hm-57-reconstruction-validation.md#deployment-freeze). Every step needs the owner. PROD does not take part.
-Prepared on 2026-12-24; nothing of it has been executed.
+Prepared on 2026-12-24. Only step 1 is done; everything after it is pending.
 
 ## What was checked, without AWS
 
@@ -9,7 +9,7 @@ Prepared on 2026-12-24; nothing of it has been executed.
 |---|---|
 | Difference between `qa` and `dev` | CI, infrastructure and documentation. No service or web code |
 | Approved candidate, run 49589065196 attempt 2 | Its checksum matches the variable. The four images would be reused today: neither the sources nor the base images changed. **Expires 2027-01-14** |
-| History | `qa` has one merge commit that `dev` lacks, and `qa` requires an updated branch. Merging it changes no file |
+| History | `dev` contains the history of `qa` since #225, which changed no file |
 | `QA_CLEAN_TFVARS_JSON` and `QA_ECS_BINDINGS` | The same in `qa` and `qa-terraform-apply`. The new delivery code accepts them |
 | Environments | `qa` is complete. `qa-terraform-apply` allows self-review, which is the documented exception for one maintainer |
 | AWS credentials in GitHub | From 2026-12-15: expired |
@@ -22,11 +22,10 @@ the same rule as the Terraform module, and a test keeps them equal. The gate is 
 Tried locally with the approved images and web: with the old rule Analytics answered 200 and there was no button; with the new one it answered 401,
 the button appeared, and the dashboard loaded after pressing it. The complete gate runs in the pull request to `qa`.
 
-## 1. Synchronize
+## 1. Synchronize (done on 2026-12-24)
 
-1. Merge the open HM-57 pull request.
-2. Open a pull request to `dev` from `maintenance/sync-qa-lifecycle-promotion`, titled "chore: preserve QA ancestry for the lifecycle promotion".
-   It must change no file. Use **a merge commit**: a squash loses the history that this is for.
+#223 and #225 are merged. If `qa` gets a new merge commit before the promotion, repeat #225: a pull request to `dev` that changes no file,
+merged with **a merge commit**, because a squash loses the history that this is for.
 
 ## 2. Promote
 

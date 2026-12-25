@@ -88,13 +88,19 @@ Los criterios se [revisaron el 2026-12-24](hm-57-acceptance-criteria.md), despu�
 
 1. Dos ciclos consecutivos posteriores a la revisión: `up` en 45 minutos o menos, `down` en 35 o menos, 0 diferencias y todas las
    comprobaciones superadas. No hay ninguno. Se harán durante sesiones normales de desarrollo.
-2. Revisión independiente de OpenCode ([entrega](ephemeral-qa-review-handoff.md)).
+2. Revisión técnica independiente de la evidencia ([guía](ephemeral-qa-review-handoff.md)).
 3. Rollback real entre dos versiones selladas después de la separación. Necesita antes la [promoción a `qa`](qa-promotion.md).
 
 **Trasladados, todavía sin validar**
 
 - Bastión: HM-56 (#194).
 - Dominio universitario: issue propio (#224), a la espera de una autorización externa de DNS.
+
+**Issues cerrados con criterios sin cumplir o sin probar en AWS**
+
+- HM-50 (#188): el dominio universitario no se validó. Nada programa un respaldo mientras QA está encendida; solo se hace al destruirla.
+- HM-51 (#189): `up` no cumplió 30 minutos y `down` los cumplió en 2 de 4.
+- HM-55 (#193): la interrupción de un `down` y el aviso por webhook solo se probaron en local.
 
 **Tareas posteriores, no bloquean**
 
