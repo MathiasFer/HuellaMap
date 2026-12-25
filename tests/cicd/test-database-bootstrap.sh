@@ -58,7 +58,7 @@ sql "$NAME-a" n8n "INSERT INTO automation.event_receipt (event_id, aggregate_id,
 start "$NAME-b"
 backup "$NAME-a" "keycloak reports search analytics n8n" 1 || fail "backup"
 docker exec "$NAME-a" cat /work/backup.tar > "$SCRATCH/backup.tar"
-# A service that is still connected, as Keycloak was in the first teardowns of HM-57.
+# A service that is still connected, as Keycloak was in a teardown of HM-57.
 docker exec -d "$NAME-a" psql -Xq -U postgres -d keycloak -c "SET SESSION AUTHORIZATION keycloak; SELECT pg_sleep(600)"
 docker exec -d "$NAME-a" psql -Xq -U postgres -d postgres -c "SELECT pg_sleep(600)"
 sleep 2

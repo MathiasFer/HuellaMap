@@ -3,9 +3,9 @@
 QA is destroyed at the end of a work session and rebuilt at the start of the next one. The data, the approved images, the network
 and the certificate stay. PROD is permanent: it has one state and no teardown.
 
-**Status:** one complete cycle ran in AWS on 2026-12-24 without data loss, and the lifecycle is **not declared operational yet**. `up` took 42 minutes
-with one failed attempt, and `down` 30.4 and 17.2. The targets are 15 to 30 minutes for `up` and at most 30 for `down`. The second cycle is
-**pending** ([results](hm-57-reconstruction-validation.md#results-of-session-a)). The end of a real session has not been tried.
+**Status:** three reconstructions and four teardowns ran in AWS on 2026-12-24 without data loss. The lifecycle is **not declared operational
+yet**: `up` takes 37 to 40 minutes without interruptions, over its target of 15 to 30, and `down` 17 to 32, with a target of 30
+([results](hm-57-reconstruction-validation.md#results-of-session-b)). The end of a real session has not been tried.
 
 ## What stays and what is rebuilt
 
@@ -72,8 +72,10 @@ The storage broker hosts keep the address of their load balancer, so a new load 
 
 1. Accepts only the QA account of `targets.json`. Takes the lock and refuses if a deployment is running or waits for an approval.
 2. Plans the destruction first. A plan that is refused stops nothing and costs no backup.
-3. Stops the services and the data host, so the databases, Kafka and the photos agree with each other.
-4. Makes a backup, restores its dumps in a local container, compares every row, and checks the S3 copy and both snapshots.
+3. Stops the services and the data host, so the databases, Kafka and the photos agree with each other. It waits until AWS says that every
+   task is STOPPED, which takes about 5 minutes more while the load balancers drain: until then they can still write.
+4. Refuses to continue if any other session is open in the databases, before and after reading them. Only then it creates the snapshots.
+   Makes a backup, restores its dumps in a local container, compares every row, and checks the S3 copy and both snapshots.
 5. Saves the evidence that nothing can rebuild: every CloudWatch log group of the state, the ECS services with their events and task
    definitions, the state and the list of resources to destroy. It is encrypted in `evidence-<time>` and copied to `evidence/<time>` in
    the backup bucket. If this fails, nothing is destroyed.
