@@ -6,6 +6,7 @@ import LandingPage from './pages/LandingPage'
 import { LoginPage, NotFoundPage, OidcCallbackPage } from './pages/AuthPages'
 import ReportDetailPage from './pages/ReportDetailPage'
 import ReportsPage from './pages/ReportsPage'
+import MapPage from './pages/MapPage'
 import AnalyticsPage from './pages/AnalyticsPage'
 
 export const appRoutes: RouteObject[] = [
@@ -16,6 +17,7 @@ export const appRoutes: RouteObject[] = [
       { index: true, element: <LandingPage /> },
       { path: 'reports', element: <ReportsPage /> },
       { path: 'reports/:id', element: <ReportDetailPage /> },
+      { path: 'map', element: <MapPage /> },
       { path: 'login', element: <LoginPage /> },
       { path: 'dashboard', element: <RequireAuth><DashboardPage /></RequireAuth> },
       { path: 'analytics', element: <RequireAuth><AnalyticsPage /></RequireAuth> },

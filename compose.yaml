@@ -15,6 +15,8 @@ services:
         exec npm run dev -- --host 0.0.0.0 --strictPort
     environment:
       VITE_API_PROXY_TARGET: http://reports-service:8080
+      # Answers only while the optional "map" profile is running.
+      VITE_MAP_PROXY_TARGET: http://map-service:8080
       VITE_OIDC_AUTHORITY: http://127.0.0.1:${LOCAL_IDENTITY_PORT:-8181}/auth/realms/huellamap
       VITE_OIDC_CLIENT_ID: huellamap-web
       VITE_USE_POLLING: "true"
@@ -158,6 +160,27 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  map-db:
+    profiles: [map]
+    extends:
+      file: services/map-service/compose.yaml
+      service: map-db
+    ports: !reset []
+
+  map-service:
+    profiles: [map]
+    extends:
+      file: services/map-service/compose.yaml
+      service: map-service
+    environment:
+      OIDC_ISSUER_URI: http://127.0.0.1:${LOCAL_IDENTITY_PORT:-8181}/auth/realms/huellamap
+      OIDC_JWKS_URI: http://identity-service:8080/auth/realms/huellamap/protocol/openid-connect/certs
+    depends_on: !override
+      map-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
   n8n-db:
     extends:
       file: services/reports-service/compose.yaml
@@ -180,5 +203,6 @@ volumes:
   kafka-data:
   image-data:
   search-data:
+  map-db-data:
   n8n-data:
   n8n-db-data:

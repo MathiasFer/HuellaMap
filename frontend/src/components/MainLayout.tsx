@@ -41,6 +41,9 @@ export default function MainLayout() {
           <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/reports">
             Reportes
           </NavLink>
+          <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/map">
+            Mapa
+          </NavLink>
           {user && (
             <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/dashboard">
               Mis reportes

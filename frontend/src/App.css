@@ -2043,3 +2043,144 @@ main {
     grid-template-columns: 1fr;
   }
 }
+
+/* HM-61 map section: reuses the filter, button, message and marker styles above. */
+.map-views,
+.map-period {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.map-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 28px;
+  align-items: flex-end;
+  margin-bottom: 8px;
+}
+
+.map-notice {
+  margin: 0 0 14px;
+}
+
+.map-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 3fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.explore-map-canvas {
+  height: min(68vh, 620px);
+  min-height: 340px;
+  margin-top: 0;
+}
+
+.map-group {
+  display: grid;
+  place-items: center;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #35563a;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(28, 42, 31, 0.4);
+}
+
+.map-group-place {
+  border-radius: 10px;
+}
+
+.map-group:focus-visible,
+.explore-map-canvas .search-map-marker:focus-visible {
+  outline: 3px solid #1f5fbf;
+  outline-offset: 2px;
+}
+
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 10px;
+  color: #4a574d;
+  font-size: 13px;
+}
+
+.map-legend ul,
+.map-areas,
+.map-reports {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.map-legend ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.map-legend li {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.map-legend i {
+  width: 16px;
+  height: 12px;
+  border-radius: 3px;
+  opacity: 0.62;
+}
+
+.map-side {
+  display: grid;
+  gap: 22px;
+}
+
+.map-side h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.map-areas li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid #e8ebe3;
+}
+
+.map-reports {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.map-reports li {
+  padding: 8px 0;
+  border-bottom: 1px solid #e8ebe3;
+  font-size: 14px;
+}
+
+.map-reports a {
+  color: #35563a;
+  font-weight: 600;
+}
+
+.map-reports span {
+  display: block;
+  color: #5f6a60;
+  font-size: 12px;
+}
+
+@media (max-width: 860px) {
+  .map-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .explore-map-canvas {
+    height: 56vh;
+  }
+}

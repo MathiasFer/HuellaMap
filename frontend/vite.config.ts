@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     watch: { usePolling: process.env.VITE_USE_POLLING === 'true' },
-    // More specific prefixes first. Search and Analytics default to the general API target so
+    // More specific prefixes first. Search, Analytics and Map default to the general API target so
     // existing local setups keep working; point them at the service ports when running them.
     proxy: {
       '/api/search': {
@@ -16,6 +16,10 @@ export default defineConfig({
       },
       '/api/analytics': {
         target: process.env.VITE_ANALYTICS_PROXY_TARGET || process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8082',
+        changeOrigin: true,
+      },
+      '/api/map': {
+        target: process.env.VITE_MAP_PROXY_TARGET || process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8082',
         changeOrigin: true,
       },
       '/api': {

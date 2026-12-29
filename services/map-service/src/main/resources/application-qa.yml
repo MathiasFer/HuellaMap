@@ -1,0 +1,9 @@
+# QA is not provisioned for Map yet (HM-68).
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:5}
+
+springdoc:
+  swagger-ui:
+    enabled: false
