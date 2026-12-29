@@ -163,6 +163,10 @@ def variables(settings, environment, account, state, stage):
         # The script protects the temporary bucket itself, so a backup never applies Terraform.
         "database_restore_storage": False,
     }
+    if environment == "qa" and network.get("database_bastion_instance_profile"):
+        values["database_bastion"] = {
+            "ami_id": state["ami_id"], "instance_profile_name": network["database_bastion_instance_profile"],
+        }
     if reached >= STAGES.index("data"):
         values["data_host"] = {"private_ip": network["data_host_ip"], "ami_id": state["ami_id"],
                                "instance_profile_name": "LabInstanceProfile", "rds_ca_sha256": ca}
