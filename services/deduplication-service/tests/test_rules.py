@@ -9,7 +9,7 @@ from dedup import contracts
 from dedup.domain import Band, ImageHash, Item, Kind, Result, colors, kilometers, size, text_hash
 from dedup.evaluate import picture
 from dedup.image_hashes import hashes
-from dedup.matching import compare, decide
+from dedup.matching import Rules, compare, confirm_root, decide
 from dedup.policy import Action, Policy, recommend
 from dedup.ports import PermanentFailure
 from support import NOW, ROOT, TEXT, enriched_event, post, report_event
@@ -49,6 +49,49 @@ def test_a_photo_that_looks_the_same_needs_the_support_of_the_text():
                                      {"happened_at": NOW + timedelta(days=61)}, {"type": None}], ids=str)
 def test_a_contradiction_stops_the_confirmation(changes):
     assert found(text_hash=REPORT.text_hash, **changes) == STRONG
+
+
+BOTH = replace(REPORT, images=(PHOTO,))
+SAME = {"text_hash": REPORT.text_hash, "images": (PHOTO,)}
+
+
+@pytest.mark.parametrize("changes, against", [
+    ({"type": "FOUND"}, "type"), ({"happened_at": NOW + timedelta(days=31)}, "date"), ({"happened_at": NOW - timedelta(days=31)}, "date"),
+    ({"latitude": -0.40}, "distance"), ({"text": TEXT + " Ya apareció, gracias a todos."}, "status"),
+    ({"text": "Mi perrita se volvió a perder, por favor ayuda."}, "incident")], ids=str)
+def test_the_same_text_and_photo_do_not_confirm_against_a_contradiction(changes, against):
+    match = compare(replace(POST, **SAME, **changes), BOTH, 1.0)
+    assert against in match.conflicts and match.result is (Result.RELATED if against == "type" else Result.PROBABLE_DUPLICATE)
+    assert decide([match]).canonical is None
+
+
+def test_a_sighting_on_another_day_is_another_sighting():
+    seen = replace(BOTH, type="SIGHTED")
+    assert found(type="SIGHTED", **SAME, other=seen) == EXACT
+    assert found(type="SIGHTED", **SAME, other=seen, happened_at=NOW + timedelta(days=4)) == STRONG
+
+
+def test_one_piece_of_evidence_needs_a_known_place():
+    nowhere = {"latitude": None, "longitude": None}
+    assert found(text_hash=REPORT.text_hash, **nowhere) == STRONG and found(images=(PHOTO,), other=BOTH, **nowhere) == STRONG
+    assert found(**SAME, other=BOTH, **nowhere) == EXACT
+    named = replace(REPORT, place="La Carolina", **nowhere)
+    assert found(text_hash=REPORT.text_hash, place="la carolina", other=named, **nowhere) == EXACT
+    assert found(text_hash=REPORT.text_hash, place="Cumbayá", other=named, **nowhere) == STRONG
+
+
+def test_the_same_evidence_in_a_case_that_ended_leaves_the_decision_to_a_person():
+    imported = replace(REPORT, kind=Kind.EXTERNAL, ref_id=uuid4())
+    new = replace(POST, text_hash=REPORT.text_hash)
+    result = decide([compare(new, imported, 0.9), compare(new, replace(REPORT, active=False), 0.9)])
+    assert result.result is Result.PROBABLE_DUPLICATE and result.canonical is None
+
+
+def test_the_report_behind_an_imported_post_must_agree_too():
+    match = compare(replace(POST, text_hash=REPORT.text_hash), replace(REPORT, kind=Kind.EXTERNAL, ref_id=uuid4()), 0.9)
+    assert confirm_root(match, POST, REPORT, Rules()) == match
+    for root in (None, replace(REPORT, active=False), replace(REPORT, type="FOUND"), replace(REPORT, happened_at=NOW - timedelta(days=40))):
+        assert confirm_root(match, POST, root, Rules()).result is Result.PROBABLE_DUPLICATE
 
 
 def test_a_closed_report_is_never_confirmed():
@@ -101,23 +144,39 @@ NEW = decide([])
 
 def test_nothing_is_automatic_by_default():
     for case in (NEW, verdict((REPORT, None))):
-        advice = recommend(case, post("x"), True, True, Policy())
+        advice = recommend(case, post("x"), POST, True, Policy())
         assert advice.action is Action.REVIEW and advice.reasons == ("policy_disabled",)
-    assert recommend(NEW, post("x"), True, True, Policy()).eligible is Action.PUBLISH
+    assert recommend(NEW, post("x"), POST, True, Policy()).eligible is Action.PUBLISH
 
 
 def test_the_policy_when_enabled():
     policy = Policy(enabled=True)
-    assert recommend(NEW, post("x"), True, True, policy).action is Action.PUBLISH
-    assert recommend(verdict((REPORT, None)), post("x"), True, True, policy).action is Action.ADD_SOURCE
-    assert recommend(verdict((REPORT, 0.9)), post("x"), True, True, policy).reasons == ("suspected_duplicate",)
-    assert recommend(NEW, post("x"), False, True, policy).reasons == ("unknown_location",)
-    assert recommend(NEW, post("x"), True, False, policy).reasons == ("image_not_compared",)
-    assert recommend(NEW, post("x", description=None), True, True, policy).reasons == ("unknown_description",)
-    assert recommend(NEW, post("x", reasons=["text_truncated"]), True, True, policy).reasons == ("enrichment_text_truncated",)
+    assert recommend(NEW, post("x"), POST, True, policy).action is Action.PUBLISH
+    assert recommend(verdict((REPORT, None)), post("x"), POST, True, policy).action is Action.ADD_SOURCE
+    assert recommend(verdict((REPORT, 0.9)), post("x"), POST, True, policy).reasons == ("suspected_duplicate",)
+    assert recommend(NEW, post("x"), replace(POST, latitude=None, longitude=None), True, policy).reasons == ("unknown_location",)
+    assert recommend(NEW, post("x"), POST, False, policy).reasons == ("image_not_compared",)
+    assert recommend(NEW, post("x", description=None), POST, True, policy).reasons == ("unknown_description",)
+    assert recommend(NEW, post("x", reasons=["text_truncated"]), POST, True, policy).reasons == ("enrichment_text_truncated",)
     doubt = post("x")
     doubt["animal"]["type"]["confidence"], doubt["relevance"]["confidence"] = 0.8, 0.8
-    assert recommend(NEW, doubt, True, True, policy).reasons == ("low_confidence", "low_relevance")
+    assert recommend(NEW, doubt, POST, True, policy).reasons == ("low_confidence", "low_relevance")
+
+
+def test_contradictions_always_go_to_a_person():
+    policy = Policy(enabled=True)
+    same_words = decide([compare(replace(POST, type="FOUND", text_hash=REPORT.text_hash), REPORT, 0.9)])
+    assert same_words.result is Result.RELATED and recommend(same_words, post("x"), POST, True, policy).reasons == ("contradictory_evidence",)
+    same_photo = decide([compare(replace(POST, type="FOUND", images=(PHOTO,)), BOTH, 0.7)])
+    assert same_photo.result is Result.RELATED and recommend(same_photo, post("x"), POST, True, policy).action is Action.PUBLISH
+    adoption = decide([compare(replace(POST, type="ADOPTION", images=(PHOTO,)), BOTH, 0.7)])
+    assert recommend(adoption, post("x"), POST, True, policy).reasons == ("contradictory_evidence",)
+    ended = replace(POST, text="Ya apareció, gracias.")
+    assert recommend(NEW, post("x"), ended, True, policy).reasons == ("case_may_be_closed",)
+    doubt = post("x")
+    doubt["animal"]["type"]["confidence"] = 0.5
+    assert recommend(verdict((REPORT, None)), doubt, POST, True, policy).reasons == ("low_confidence",)
+    assert recommend(verdict((REPORT, None)), post("x", reasons=["image_conflict"]), POST, True, policy).action is Action.REVIEW
 
 
 def test_words_become_comparable():

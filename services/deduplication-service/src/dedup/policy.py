@@ -2,8 +2,8 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .domain import Result
-from .matching import Verdict
+from .domain import Item, Result
+from .matching import Verdict, resolved
 
 
 class Action(StrEnum):
@@ -15,7 +15,7 @@ class Action(StrEnum):
 @dataclass(frozen=True)
 class Policy:
     enabled: bool = False
-    version: str = "1"
+    version: str = "2"
     confidence: float = 0.85  # of the type and the species
     relevance: float = 0.9
 
@@ -27,19 +27,25 @@ class Recommendation:
     reasons: tuple[str, ...]
 
 
-def recommend(verdict: Verdict, enriched: dict, located: bool, images_checked: bool, policy: Policy) -> Recommendation:
-    reasons = [] if verdict.result is Result.EXACT_DUPLICATE else [f"enrichment_{reason}" for reason in enriched["reviewReasons"]]
+def recommend(verdict: Verdict, enriched: dict, item: Item, images_checked: bool, policy: Policy) -> Recommendation:
+    animal = enriched["animal"]
+    reasons = [f"enrichment_{reason}" for reason in enriched["reviewReasons"]]
     if verdict.result is Result.PROBABLE_DUPLICATE:
         reasons.append("suspected_duplicate")
+    if any({"type", "status"} & set(match.conflicts) and (match.signals["sameText"] or match.signals["image"]) for match in verdict.matches):
+        reasons.append("contradictory_evidence")
+    if resolved(item):
+        reasons.append("case_may_be_closed")
+    if animal["type"]["confidence"] < policy.confidence:
+        reasons.append("low_confidence")
     if not images_checked:
         reasons.append("image_not_compared")
     if verdict.result in (Result.NEW, Result.RELATED):
-        animal = enriched["animal"]
-        if min(animal["type"]["confidence"], animal["species"]["confidence"]) < policy.confidence:
+        if animal["species"]["confidence"] < policy.confidence and "low_confidence" not in reasons:
             reasons.append("low_confidence")
         if not enriched["relevance"]["relevant"] or enriched["relevance"]["confidence"] < policy.relevance:
             reasons.append("low_relevance")
-        if not located:
+        if item.latitude is None:
             reasons.append("unknown_location")
         if animal["description"]["value"] is None:
             reasons.append("unknown_description")

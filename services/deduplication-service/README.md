@@ -10,12 +10,17 @@ only as a reader. Output: [`post.assessed`](../../contracts/events/deduplication
 
 | Result | When |
 |---|---|
-| `EXACT_DUPLICATE` | Same type, and the same text, the same photo, or a photo that looks the same with a text that supports it. No contradiction, and the case is open |
+| `EXACT_DUPLICATE` | The same text or photo, **and** the same known type, near dates, no contradiction and an open case. With only one of the two, the place must be known and agree too |
 | `PROBABLE_DUPLICATE` | Similar text, characteristics, date and place, or strong evidence with a contradiction. **A person decides** |
 | `RELATED` | A lost animal and a found or seen one that can be the same. Two cases, linked |
 | `NEW` | Nothing similar |
 
 - A similar meaning alone never confirms anything: with this model two different dogs can be more similar than one dog described twice.
+- **The same text and photo do not confirm it** when the types differ, there are more than 30 days between them (3 for a sighting), the places are more than 15 km
+  apart, one case ended, or one says that the animal was lost again. The report behind an imported post is checked too, so nothing is added to one that closed.
+- The end of a case is read from the native report and from common phrases such as "ya apareció". Other phrases can be missed, because `post.enriched` has
+  no field for it.
+- The same words with another type, or a photo in both a lost report and an adoption, go to a person as `contradictory_evidence`.
 - A photo used by three separate cases is a template and is not evidence.
 - Automatic publication is **disabled** unless `AUTO_PUBLICATION_ENABLED=true`.
 - Search and store are one step under a lock, so equal posts at the same time give one new case. A repeated message gives the same assessment.
@@ -68,17 +73,18 @@ docker compose up -d --wait database pooler broker kafka
 DEDUPLICATION_INTEGRATION=1 .venv/Scripts/python -m pytest
 ```
 
-`cases.json` has 24 known cases and 84 invented posts: exact copies, other words, related, uncertain, different animals that look alike, and irrelevant.
-Irrelevant posts stop in Enrichment, so the evaluation leaves out those 6. The thresholds were chosen on one half. Result on 2026-12-29, rules version 1:
+`cases.json` has 24 known cases and 90 invented posts: exact copies, other words, the same text or photo with a contradiction, related, uncertain, different
+animals that look alike, and irrelevant.
+Irrelevant posts stop in Enrichment, so the evaluation leaves out those 6. The thresholds were chosen on one half. Result on 2026-12-29, rules version 2:
 
 | | Calibration | Validation |
 |---|---|---|
-| Repeated cases noticed | 14 of 14 | 14 of 14 |
+| Repeated cases noticed | 16 of 16 | 16 of 16 |
 | Repeated cases that would be published again | 0 | 0 |
 | Sources added to a wrong case | 0 | 0 |
-| Different cases in the strong band | 1 of 25 | 0 of 25 |
-| Different cases that would go to a person | 5 of 25 | 4 of 25 |
+| Different cases in the strong band | 1 of 26 | 0 of 26 |
+| Different cases that would go to a person | 6 of 26 | 5 of 26 |
 
 **This is not enough to enable automatic publication.** The posts are invented, by the same author as the rules, the photos are drawings, the
 characteristics are given without errors of the model of Enrichment, and the validation half was seen more than once while a mistake in the score was corrected.
-It needs real posts, sanitized and labelled by a person. CI does not run these tests until HM-58.
+It needs authorized real posts, sanitized and labelled by somebody else. CI does not run these tests until HM-58.

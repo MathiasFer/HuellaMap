@@ -7,7 +7,7 @@ from uuid import UUID, uuid5
 from .contracts import NativeChange, external_item
 from .domain import Item, Kind, Result
 from .image_hashes import hashes
-from .matching import Match, Rules, Verdict, compare, decide
+from .matching import Match, Rules, Verdict, compare, confirm_root, decide
 from .policy import Policy, recommend
 from .ports import Embedder, Geocoder, ImageSource
 
@@ -87,11 +87,12 @@ class Deduplicator:
         generic = self.index.generic_images(item)
         found = (compare(item, other, similarity, self.rules, generic) for other, similarity in self.index.candidates(item, embedding, self.rules)
                  if skip is None or other.ref_id != skip.ref_id)
-        return [match for match in found if match]
+        return [confirm_root(match, item, self.index.get(*match.other.canonical), self.rules) if match.other.canonical else match
+                for match in found if match]
 
     def _event(self, post: dict, item: Item, verdict: Verdict, revision: int, images_checked: bool, extra: tuple[str, ...] = ()) -> dict:
         located = item.latitude is not None
-        advice = recommend(verdict, post, located, images_checked, self.policy)
+        advice = recommend(verdict, post, item, images_checked, self.policy)
         now = _time(datetime.now(UTC))
         sources = self.index.sources(verdict.canonical or (item.kind, item.ref_id))
         return {

@@ -1,7 +1,9 @@
-"""Compares two items. Only hard evidence (the same photo or the same text) can confirm a duplicate; a similar meaning never does."""
-from dataclasses import dataclass
+"""Compares two items. A similar meaning never confirms a duplicate. The same photo or text can, but only when the type, the dates, the place and
+the state of the case agree: people publish the same photo again for another incident."""
+import re
+from dataclasses import dataclass, replace
 
-from .domain import Band, Item, Kind, Result, kilometers
+from .domain import Band, Item, Kind, Result, kilometers, plain
 
 RELATED_TYPES = {frozenset(pair) for pair in (("LOST", "FOUND"), ("LOST", "SIGHTED"), ("FOUND", "SIGHTED"))}
 
@@ -9,13 +11,15 @@ RELATED_TYPES = {frozenset(pair) for pair in (("LOST", "FOUND"), ("LOST", "SIGHT
 @dataclass(frozen=True)
 class Rules:
     """The numbers come from `dedup.evaluate`. Change the version with them: every assessment records it."""
-    version: str = "1"
+    version: str = "2"
     strong: float = 0.84
     weak: float = 0.72
     related: float = 0.6
     near_image: int = 6  # different bits of 64, in both hashes
     supported_text: float = 0.5  # what the text must agree to accept an image that only looks the same
     duplicate_days: int = 60
+    confirm_days: int = 30  # later, the same photo or text can be about another incident
+    confirm_sighting_days: int = 3
     related_days: int = 90
     near_km: float = 15
     far_km: float = 30
@@ -66,6 +70,37 @@ def _conflicts(one: Item, other: Item, km: float | None, days: float, rules: Rul
     return found
 
 
+_RESOLVED = re.compile(r"\bya (aparecio|lo encontr|la encontr|(fue|esta|se encuentra) (encontrad|adoptad|en (su )?casa|con su (familia|duen))|tiene (casa|hogar|familia))"
+                       r"|\b(caso cerrado|adoptad[oa] gracias|reunid[oa] con su (familia|duen))")
+_AGAIN = re.compile(r"\b(se (volvio a (perder|escapar)|(perdio|escapo) (otra vez|de nuevo|nuevamente)))\b")
+
+
+def resolved(item: Item) -> bool:
+    """The text says that the case ended. Only common phrases: it can miss others."""
+    return bool(_RESOLVED.search(plain(item.text)))
+
+
+def contradictions(one: Item, other: Item, rules: Rules) -> list[str]:
+    """Everything that stops the same photo or text from confirming a duplicate."""
+    km, days = kilometers(one, other), abs((one.happened_at - other.happened_at).total_seconds()) / 86400
+    found = _conflicts(one, other, km, days, rules)
+    if None not in (one.type, other.type) and one.type != other.type:
+        found.append("type")
+    if "date" not in found and days > (rules.confirm_sighting_days if "SIGHTED" in (one.type, other.type) else rules.confirm_days):
+        found.append("date")
+    if "distance" not in found and km is not None and km > rules.near_km:
+        found.append("distance")
+    if not (one.active and other.active) or resolved(one) != resolved(other):
+        found.append("status")
+    if bool(_AGAIN.search(plain(one.text))) != bool(_AGAIN.search(plain(other.text))):
+        found.append("incident")
+    return found
+
+
+def _same_place(one: Item, other: Item, km: float | None, rules: Rules) -> bool:
+    return km <= rules.near_km if km is not None else bool(one.place and other.place and plain(one.place) == plain(other.place))
+
+
 def _score(one: Item, other: Item, similarity: float | None, km: float | None, days: float, rules: Rules) -> float | None:
     """Average of what is known on both sides. Without a text there is no score."""
     if similarity is None:
@@ -99,6 +134,9 @@ def compare(new: Item, other: Item, similarity: float | None, rules: Rules = Rul
     pair = frozenset((new.type, other.type))
     if None not in pair and len(pair) == 2:  # different types are never one report
         if hard or image:
+            # A lost animal and a found one can share the photo. The same words with another type, or an adoption, is a contradiction.
+            odd = ["type"] if same_text or pair not in RELATED_TYPES else []
+            conflicts = [*conflicts, *odd, *(["status"] if "status" in contradictions(new, other, rules) else [])]
             return match(Result.RELATED, Band.WEAK if conflicts else Band.STRONG, max(score or 0, 0.9 if hard else 0.7))
         lost = new if new.type == "LOST" else other if other.type == "LOST" else None
         seen = other if lost is new else new
@@ -109,7 +147,9 @@ def compare(new: Item, other: Item, similarity: float | None, rules: Rules = Rul
         return match(Result.RELATED, Band.STRONG if score >= rules.strong else Band.WEAK, score)
 
     if hard:
-        certain = not conflicts and None not in pair and other.active
+        conflicts = contradictions(new, other, rules)
+        supported = _same_place(new, other, km, rules) or (same_text and image is not None)  # one piece of evidence alone is not enough
+        certain = not conflicts and None not in pair and supported
         return match(Result.EXACT_DUPLICATE if certain else Result.PROBABLE_DUPLICATE, Band.STRONG, 1.0 if certain else 0.9)
     if image:
         return match(Result.PROBABLE_DUPLICATE, Band.WEAK if conflicts else Band.STRONG, max(score or 0, 0.8))
@@ -134,6 +174,14 @@ def _root(item: Item) -> tuple[Kind, object]:
     return item.canonical or (item.kind, item.ref_id)
 
 
+def confirm_root(match: Match, new: Item, root: Item | None, rules: Rules) -> Match:
+    """A post can repeat another one that was added to a report. The report itself must agree too: it can be closed since then."""
+    against = contradictions(new, root, rules) if root else ["status"]
+    if match.result is not Result.EXACT_DUPLICATE or not against:
+        return match
+    return replace(match, result=Result.PROBABLE_DUPLICATE, score=0.9, conflicts=tuple(against))
+
+
 def decide(matches: list[Match]) -> Verdict:
     ordered = sorted(matches, key=lambda match: (ORDER[match.result, match.band], -match.score, match.other.kind != Kind.NATIVE,
                                                  match.other.happened_at, str(match.other.ref_id)))
@@ -142,7 +190,8 @@ def decide(matches: list[Match]) -> Verdict:
     exact = [match for match in ordered if match.result is Result.EXACT_DUPLICATE]
     roots = {_root(match.other) for match in exact}
     natives = {root for root in roots if root[0] is Kind.NATIVE}
-    if exact and len(natives) > 1:  # two reports of HuellaMap: a person must say which one, or whether they are the same
+    ended = any("status" in match.conflicts and (match.signals["sameText"] or match.signals["image"]) for match in ordered)
+    if exact and (len(natives) > 1 or ended):  # two reports of HuellaMap, or the same evidence in a case that ended: a person decides
         return Verdict(Result.PROBABLE_DUPLICATE, tuple(ordered), None)
     if exact:
         return Verdict(Result.EXACT_DUPLICATE, tuple(ordered), next(iter(natives), None) or _root(exact[0].other))

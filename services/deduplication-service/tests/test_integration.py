@@ -107,7 +107,7 @@ def test_a_similar_meaning_is_only_probable(world):
 def test_a_found_or_seen_animal_stays_as_its_own_case(world, type_):
     world.report("native")
     world.policy = Policy(enabled=True)
-    result = world.assess(post("seen", type=type_))
+    result = world.assess(post("seen", OTHER_WORDS, type=type_))
     assert (result["result"], result["recommendation"], result["duplicateOf"]) == ("RELATED", "PUBLISH", None)
     assert result["matches"][0]["id"] == identity("native")
 
@@ -177,6 +177,16 @@ def test_a_newer_version_that_arrives_during_the_slow_work_wins(world):
     world.photos.read = read
     assert not world.report("native", 1, "ReportUpdated", image_ids=["20000000-0000-4000-8000-000000000001"])
     assert world.rows("SELECT version, active FROM dedup.item") == [(2, False)]
+
+
+def test_a_repeated_copy_is_not_added_to_a_report_that_closed(world):
+    world.report("native")
+    assert world.assess(post("one"))["duplicateOf"]["kind"] == "NATIVE"
+    world.report("native", 1, "ReportClosed", "CLOSED")
+    world.policy = Policy(enabled=True)
+    result = world.assess(post("two", days=1))
+    assert (result["result"], result["duplicateOf"], result["recommendation"]) == ("PROBABLE_DUPLICATE", None, "REVIEW")
+    assert "contradictory_evidence" in result["reasons"] and all("status" in match["conflicts"] for match in result["matches"])
 
 
 def test_a_removed_report_leaves_nothing_to_compare(world):

@@ -191,7 +191,10 @@
                     "size",
                     "colors",
                     "distance",
-                    "date"
+                    "date",
+                    "type",
+                    "status",
+                    "incident"
                   ]
                 }
               }

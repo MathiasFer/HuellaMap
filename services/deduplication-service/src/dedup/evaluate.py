@@ -72,7 +72,7 @@ class Cases:
                 continue
             verdict = self.verdict(row, rules)
             target = uuid5(NAMESPACE_URL, row["match"]) if row["match"] else None
-            action = recommend(verdict, _enriched(row), row["place"] is not None, True, Policy(enabled=True)).action
+            action = recommend(verdict, _enriched(row), self.posts[row["id"]], True, Policy(enabled=True)).action
             first = verdict.matches[0].other.ref_id if verdict.matches else None
             repeated = row["expected"] in ("EXACT", "DUP", "UNCERTAIN")
             confusion[row["expected"], str(verdict.result)] += 1
