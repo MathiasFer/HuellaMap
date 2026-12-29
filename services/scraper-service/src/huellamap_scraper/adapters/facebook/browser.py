@@ -9,7 +9,7 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 
-from ...application.ports import GroupFeed
+from ...application.ports import GroupFeed, SessionExpired
 from .parser import (
     find_group_name,
     find_stories,
@@ -110,7 +110,7 @@ class FacebookFeedSource:
             await asyncio.sleep(4)
             logged_in = any(c["name"] == "c_user" for c in await self._context.cookies())
             if not logged_in or re.search(r"login|checkpoint|two_step", page.url):
-                raise RuntimeError("sesión inválida: vuelve a exportar cookies.json")
+                raise SessionExpired("sesión inválida: vuelve a exportar cookies.json")
 
             # Las primeras publicaciones vienen dentro del HTML, no por GraphQL.
             scripts = await page.eval_on_selector_all(

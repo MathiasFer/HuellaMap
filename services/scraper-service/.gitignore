@@ -1,9 +1,12 @@
-# Sesión de Facebook: nunca subir
-cookies.json
-
+# Sesión de Facebook y datos recolectados: nunca subir
+*cookies*.json
+sources.json
+groups.json
 data/
 debug_dumps/
+
 venv/
+.venv/
 __pycache__/
 *.egg-info/
 .vscode/

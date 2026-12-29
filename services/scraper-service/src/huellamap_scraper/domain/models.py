@@ -12,10 +12,21 @@ class SourceType(StrEnum):
     PROFILE = "PROFILE"  # perfil o página
 
 
+@dataclass(frozen=True)
+class StoredImage:
+    """Nuestra copia de una foto, ya limpia."""
+    storage_key: str
+    sha256: str
+    size_bytes: int
+
+
 @dataclass
 class Image:
     url: str  # enlace original; caduca en pocos días
     storage_key: str | None = None  # ubicación de nuestra copia; None = pendiente
+    sha256: str | None = None
+    size_bytes: int | None = None
+    rejected: bool = False  # no es una imagen segura, o su enlace caducó: no se reintenta
 
     @property
     def key(self) -> str:

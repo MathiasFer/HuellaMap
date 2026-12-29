@@ -1,119 +1,73 @@
-# HuellaMap Scraper
+# Scraper Service (HM-59)
 
-Microservicio que recolecta publicaciones de mascotas perdidas, encontradas y en adopción
-desde grupos de Facebook, y guarda copia de sus fotos.
+Recolecta publicaciones de mascotas perdidas, encontradas y en adopción, oculta los datos personales, guarda una copia limpia de
+sus fotos y avisa con un evento [`post.collected`](../../contracts/events/scraper/README.md) (borrador).
+
+Viene del proyecto `ScaperHuellaMap`. Se conservan la lectura con Playwright, la arquitectura hexagonal, la publicación original
+única, `shared_in` y los reintentos de imágenes.
+
+## Fuentes y sesión
+
+- `sources.json` (privado, ver `sources.example.json`) lista los grupos. Cada uno necesita ser `PUBLIC`, un motivo escrito y fechas de
+  aprobación y vencimiento. Sin eso no se abre, y la corrida termina con código 1.
+- El servicio **no puede comprobar** que un grupo sea público ni que el permiso exista: lo declara quien edita el archivo.
+- `cookies.json` da acceso a una cuenta. Nunca va en Git, en la imagen ni en los registros. **Antes de usarlo fuera de este equipo hay
+  que decidir si leer con una sesión cumple las condiciones de la plataforma y el límite de HM-59 (solo fuentes públicas).**
 
 ## Uso
 
-```powershell
-python -m venv venv
-venv\Scripts\pip install -e .
-venv\Scripts\playwright install chromium
-venv\Scripts\python -m huellamap_scraper --headless
+```
+docker compose up -d --build                 # base de datos, fotos, migraciones y API en http://localhost:8099/docs
+docker compose run --rm collect              # una corrida real; necesita cookies.json y sources.json
 ```
 
-1. Exporta las cookies de una cuenta miembro de los grupos (Cookie-Editor, formato JSON)
-   a `cookies.json`. **Da acceso a la cuenta: no se sube a Git.**
-2. Los grupos están en `groups.json`; para agregar uno, añade su URL.
-
-Opciones: `--only ID` (un grupo), `--max-scrolls N`. Termina con código 1 si algún grupo falló.
-
-| Variable | Por defecto |
+| Comando | Qué hace |
 |---|---|
-| `HUELLAMAP_START_AT` | `2026-12-28T00:00:00-05:00` (nada anterior se guarda) |
-| `HUELLAMAP_DATA_DIR` | `data` |
-| `HUELLAMAP_COOKIES_FILE` | `cookies.json` |
-| `HUELLAMAP_GROUPS_FILE` | `groups.json` |
+| `collect` | Lee los grupos, guarda y encola. Envía los eventos si hay RabbitMQ configurado |
+| `relay` | Envía los eventos pendientes |
+| `migrate` | Crea o actualiza las tablas |
 
-Tests: `venv\Scripts\python -m unittest`
+Sin `DATABASE_URL` guarda en `data/`, como el prototipo, y no produce eventos.
 
-Docker:
+| Variable | Uso |
+|---|---|
+| `DATABASE_URL`, `S3_BUCKET` | PostgreSQL y almacenamiento. Van juntas |
+| `S3_ENDPOINT_URL` | Solo para un S3 local |
+| `RABBITMQ_URL`, `EVENT_EXCHANGE`, `EVENT_ROUTING_KEY` | Van juntas y no tienen valor por defecto: los nombres son de HM-53 |
+| `HUELLAMAP_START_AT`, `HUELLAMAP_COOKIES_FILE`, `HUELLAMAP_SOURCES_FILE`, `HUELLAMAP_DATA_DIR` | Fecha inicial y archivos |
 
-```powershell
-docker build -t huellamap-scraper .
-docker run --rm --ipc=host -v "${PWD}/data:/app/data" -v "${PWD}/cookies.json:/app/cookies.json:ro" huellamap-scraper
-```
+## Garantías
 
-## Arquitectura hexagonal
+- **Datos personales:** antes de guardar se ocultan teléfonos, correos, cédulas, cuentas, enlaces, usuarios y los nombres en frases como
+  "contactar a…". De un perfil no se guarda nombre, identificador ni enlace: queda el enlace del grupo donde se compartió.
+  Un patrón no encuentra todos los nombres ni lee el texto dentro de una foto, por eso nada se publica sin revisión.
+- **Fotos:** solo desde los servidores de imágenes de la plataforma, sin redirecciones. Se valida el formato real, se reconstruyen como
+  JPEG de hasta 1600 px y se pierden los metadatos. El nombre es el hash del contenido.
+- **Eventos:** uno por original, cuando ninguna de sus fotos puede llegar todavía. El estado y el evento cambian en la misma transacción.
+  Se marca como enviado solo cuando RabbitMQ lo confirma: puede llegar repetido, nunca perderse.
+- **Lectura:** una corrida a la vez, pausa entre grupos y tres intentos. Una sesión vencida no se reintenta. Una lectura incompleta no
+  avanza el punto de control.
+- **API:** solo cantidades y fechas. No sirve publicaciones y es interna.
 
-```
-src/huellamap_scraper/
-├── domain/        entidades y ocultamiento de datos privados
-├── application/   caso de uso (collect_posts) y puertos (ports)
-├── adapters/      facebook (navegador + parser), descarga HTTP, almacenamiento local
-├── config.py      variables de entorno
-└── __main__.py    conecta los adaptadores con el caso de uso
-```
+## Lambda de imágenes
 
-Para pasar a producción se escriben nuevos adaptadores de `PostRepository`,
-`CheckpointRepository` e `ImageStorage` y se cambian en `__main__.py`.
-Si Facebook cambia su formato, se ajusta `adapters/facebook/parser.py`.
+`adapters/aws_lambda.py` hace la misma limpieza para lo que se suba a `incoming/`: deja la foto en `raw-posts/<sha256>.jpg` y el resultado
+en `image-results/`. Repetir el aviso no repite el trabajo. No está desplegada y el scraper no la necesita, porque ya limpia las fotos.
 
-## Salida (`data/posts.json`)
+Para [HM-68](https://github.com/MathiasFer/HuellaMap/issues/206): el aviso debe filtrar `incoming/`; permisos de lectura en `incoming/` e
+`image-results/` y escritura en `raw-posts/` e `image-results/`, más `s3:ListBucket` para distinguir un archivo que no existe; borrar
+`incoming/` en un día, porque ahí están los metadatos originales; y una cola para los fallos.
 
-Se guarda **solo la publicación original**, una vez, aunque la compartan muchas veces.
-
-```json
-{
-  "platform": "FACEBOOK",
-  "post_id": "321",
-  "source_id": "789",
-  "source_name": "Mascotas perdidas Quito",
-  "source_type": "GROUP",
-  "is_monitored_source": false,
-  "post_url": "https://www.facebook.com/groups/789/posts/321/",
-  "description": "Se busca a Toby [TELEFONO_ELIMINADO]",
-  "has_sensitive_info": true,
-  "sensitive_info_types": ["PHONE"],
-  "published_at": "2026-12-28T15:00:00Z",
-  "collected_at": "2026-12-28T20:00:00Z",
-  "shared_in": [
-    {
-      "source_id": "456",
-      "source_name": "Perros perdidos",
-      "post_id": "123",
-      "post_url": "https://www.facebook.com/groups/456/posts/123/",
-      "published_at": "2026-12-28T16:00:00Z"
-    }
-  ],
-  "images": [{"url": "https://...", "storage_key": "images/foto.jpg"}]
-}
-```
-
-- Único por `platform` + `source_id` + `post_id`.
-- `source_type`: `GROUP` o `PROFILE` (perfil o página; `source_name` va en `null` por privacidad).
-- `is_monitored_source`: `false` si el original salió en un grupo o perfil fuera de `groups.json`.
-- `shared_in`: publicaciones de nuestros grupos que lo compartieron. Si `post_url` no se puede
-  abrir (grupo privado), usa uno de estos enlaces.
-- `published_at` es la fecha del original, que puede ser anterior a `HUELLAMAP_START_AT` si se
-  volvió a compartir después.
-- `sensitive_info_types`: `PHONE`, `EMAIL`, `ID_NUMBER`, `BANK_ACCOUNT`, `OTHER_NUMBER`.
-  No detecta datos escritos dentro de las fotos.
-- `images[].url` caduca en pocos días: usa siempre `storage_key`, relativa a `data/`.
-  Si es `null`, la descarga falló y se reintenta en la siguiente corrida.
-- Se descartan reels, publicaciones vacías y compartidos cuyo original ya no existe.
-
-## Producción (propuesta, sin implementar)
+## Pruebas
 
 ```
-EventBridge Scheduler (cada 12 h)
-  └─> ECS Fargate (tarea que corre y termina)
-        ├─> S3         fotos
-        ├─> RDS        PostgreSQL: posts, shares, checkpoints, outbox
-        └─> SNS ─> SQS evento post.collected ─> HuellaMap general
+python -m venv .venv
+.venv/Scripts/python -m pip install -e ".[test]"
+.venv/Scripts/playwright install chromium
+.venv/Scripts/python -m pytest                       # sin red ni servicios
+
+docker compose --profile test up -d --wait database storage test-broker
+SCRAPER_INTEGRATION=1 .venv/Scripts/python -m pytest tests/test_integration.py
 ```
 
-Evento `post.collected`, uno por cada original nueva y ya con sus fotos en S3:
-
-```json
-{
-  "event_id": "uuid",
-  "event_type": "post.collected",
-  "version": 1,
-  "occurred_at": "2026-12-28T20:00:05Z",
-  "data": { "...": "el mismo JSON de arriba" }
-}
-```
-
-El consumidor debe ser idempotente por `platform` + `source_id` + `post_id`: SQS puede entregar
-un mensaje más de una vez.
+Las 50 publicaciones de prueba son inventadas. Ninguna prueba entra a Facebook. El CI todavía no las ejecuta: es parte de HM-58.

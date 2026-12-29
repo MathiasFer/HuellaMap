@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "post.collected v1 (DRAFT, not approved)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "eventType",
+    "aggregateId",
+    "occurredAt",
+    "payload"
+  ],
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "post.collected"
+    },
+    "aggregateId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "postId",
+        "correlationId",
+        "source",
+        "sourceUrl",
+        "postedAt",
+        "collectedAt",
+        "sharedIn",
+        "text",
+        "textTruncated",
+        "images",
+        "imageCount",
+        "sanitizer"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "postId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "correlationId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "platform",
+            "type",
+            "monitored"
+          ],
+          "properties": {
+            "platform": {
+              "enum": [
+                "FACEBOOK"
+              ]
+            },
+            "type": {
+              "enum": [
+                "GROUP",
+                "PROFILE"
+              ]
+            },
+            "monitored": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          },
+          "if": {
+            "properties": {
+              "type": {
+                "const": "PROFILE"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "name": false
+            }
+          }
+        },
+        "sourceUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s?#@]+$",
+          "maxLength": 2048
+        },
+        "postedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "collectedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sharedIn": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "url",
+              "sharedAt"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^https://[^\\s?#@]+$",
+                "maxLength": 2048
+              },
+              "sharedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "textTruncated": {
+          "type": "boolean"
+        },
+        "images": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "objectKey",
+              "contentType",
+              "sizeBytes",
+              "sha256"
+            ],
+            "properties": {
+              "objectKey": {
+                "type": "string",
+                "pattern": "^raw-posts/[0-9a-f]{64}\\.jpg$"
+              },
+              "contentType": {
+                "const": "image/jpeg"
+              },
+              "sizeBytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5242880
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "imageCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sanitizer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "redacted"
+          ],
+          "properties": {
+            "version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "redacted": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "PHONE",
+                  "EMAIL",
+                  "ID_NUMBER",
+                  "BANK_ACCOUNT",
+                  "OTHER_NUMBER",
+                  "LINK",
+                  "HANDLE",
+                  "PERSON_NAME"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "anyOf": [
+        {
+          "properties": {
+            "text": {
+              "pattern": "\\S"
+            }
+          }
+        },
+        {
+          "properties": {
+            "images": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    }
+  }
+}

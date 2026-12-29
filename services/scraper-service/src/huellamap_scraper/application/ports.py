@@ -3,8 +3,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
+from uuid import UUID
 
-from ..domain.models import Post
+from ..domain.models import Post, StoredImage
 
 
 @dataclass
@@ -46,11 +47,25 @@ class CheckpointRepository(Protocol):
     def save(self, group_id: str, start_at: datetime, last_published_at: datetime) -> None: ...
 
 
+class SessionExpired(RuntimeError):
+    """Reintentar no sirve: hace falta otra sesión."""
+
+
+class ImageRejected(ValueError):
+    """La foto nunca será válida, así que no se reintenta."""
+
+
 class ImageDownloader(Protocol):
-    def download(self, url: str) -> bytes: ...
+    def download(self, url: str) -> bytes:
+        """Lanza ImageRejected si el contenido no es una imagen segura."""
 
 
 class ImageStorage(Protocol):
-    def exists(self, key: str) -> bool: ...
+    def find(self, key: str) -> StoredImage | None: ...
 
-    def save(self, key: str, content: bytes) -> None: ...
+    def save(self, key: str, content: bytes) -> StoredImage: ...
+
+
+class ReadyPosts(Protocol):
+    def queue_ready(self, run_id: UUID, now: datetime, images_since: datetime) -> int:
+        """Encola un evento por cada publicación completa. Devuelve cuántos."""

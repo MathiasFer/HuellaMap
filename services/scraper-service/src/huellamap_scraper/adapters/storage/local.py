@@ -1,9 +1,10 @@
 """Persistencia en disco. En producción se reemplaza por PostgreSQL y S3."""
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ...domain.models import Image, Post, Share, SourceType
+from ...domain.models import Image, Post, Share, SourceType, StoredImage
 
 
 def _write(path: Path, content: bytes) -> None:
@@ -117,8 +118,14 @@ class LocalImageStorage:
     def __init__(self, root: Path):
         self.root = root
 
-    def exists(self, key: str) -> bool:
-        return (self.root / key).exists()
+    def find(self, key: str) -> StoredImage | None:
+        path = self.root / key
+        return self._describe(key, path.read_bytes()) if path.exists() else None
 
-    def save(self, key: str, content: bytes) -> None:
+    def save(self, key: str, content: bytes) -> StoredImage:
         _write(self.root / key, content)
+        return self._describe(key, content)
+
+    @staticmethod
+    def _describe(key: str, content: bytes) -> StoredImage:
+        return StoredImage(key, hashlib.sha256(content).hexdigest(), len(content))
