@@ -1,0 +1,24 @@
+{
+  "eventId": "50000000-0000-4000-8000-000000000001",
+  "eventType": "RawPostScraped",
+  "aggregateId": "40000000-0000-4000-8000-000000000001",
+  "occurredAt": "2026-12-28T15:00:00Z",
+  "payload": {
+    "schemaVersion": 1,
+    "postId": "40000000-0000-4000-8000-000000000001",
+    "correlationId": "60000000-0000-4000-8000-000000000001",
+    "source": "synthetic-page",
+    "sourceUrl": "https://example.org/posts/1",
+    "postedAt": "2026-12-28T14:30:00Z",
+    "text": "Se perdió una perrita café mediana cerca del parque La Carolina.",
+    "images": [
+      {
+        "objectKey": "raw-posts/40000000-0000-4000-8000-000000000001/1.jpg",
+        "contentType": "image/jpeg",
+        "sizeBytes": 204800,
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ],
+    "sanitizerVersion": "1"
+  }
+}

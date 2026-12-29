@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RawPostScraped v1 (DRAFT, not approved)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["eventId", "eventType", "aggregateId", "occurredAt", "payload"],
+  "properties": {
+    "eventId": {"type": "string", "format": "uuid"},
+    "eventType": {"const": "RawPostScraped"},
+    "aggregateId": {"type": "string", "format": "uuid"},
+    "occurredAt": {"type": "string", "format": "date-time"},
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "postId", "correlationId", "source", "sourceUrl", "text", "images", "sanitizerVersion"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "postId": {"type": "string", "format": "uuid"},
+        "correlationId": {"type": "string", "format": "uuid"},
+        "source": {"type": "string", "pattern": "^[a-z0-9-]{1,40}$"},
+        "sourceUrl": {"type": "string", "format": "uri", "pattern": "^https://[^\\s?#@]+$", "maxLength": 2048},
+        "postedAt": {"type": "string", "format": "date-time"},
+        "text": {"type": "string", "maxLength": 5000},
+        "images": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["objectKey", "contentType", "sizeBytes", "sha256"],
+            "properties": {
+              "objectKey": {"type": "string", "pattern": "^raw-posts/[A-Za-z0-9/_.-]+$", "maxLength": 512},
+              "contentType": {"enum": ["image/jpeg", "image/png", "image/webp"]},
+              "sizeBytes": {"type": "integer", "minimum": 1, "maximum": 5242880},
+              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            }
+          }
+        },
+        "sanitizerVersion": {"type": "string", "minLength": 1, "maxLength": 40}
+      },
+      "anyOf": [
+        {"properties": {"text": {"pattern": "\\S"}}},
+        {"properties": {"images": {"minItems": 1}}}
+      ]
+    }
+  }
+}
