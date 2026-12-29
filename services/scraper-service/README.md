@@ -1,0 +1,73 @@
+# Scraper Service (HM-59)
+
+Recolecta publicaciones de mascotas perdidas, encontradas y en adopción, oculta los datos personales, guarda una copia limpia de
+sus fotos y avisa con un evento [`post.collected`](../../contracts/events/scraper/README.md) (borrador).
+
+Viene del proyecto `ScaperHuellaMap`. Se conservan la lectura con Playwright, la arquitectura hexagonal, la publicación original
+única, `shared_in` y los reintentos de imágenes.
+
+## Fuentes y sesión
+
+- `sources.json` (privado, ver `sources.example.json`) lista los grupos. Cada uno necesita ser `PUBLIC`, un motivo escrito y fechas de
+  aprobación y vencimiento. Sin eso no se abre, y la corrida termina con código 1.
+- El servicio **no puede comprobar** que un grupo sea público ni que el permiso exista: lo declara quien edita el archivo.
+- `cookies.json` da acceso a una cuenta. Nunca va en Git, en la imagen ni en los registros. **Antes de usarlo fuera de este equipo hay
+  que decidir si leer con una sesión cumple las condiciones de la plataforma y el límite de HM-59 (solo fuentes públicas).**
+
+## Uso
+
+```
+docker compose up -d --build                 # base de datos, fotos, migraciones y API en http://localhost:8099/docs
+docker compose run --rm collect              # una corrida real; necesita cookies.json y sources.json
+```
+
+| Comando | Qué hace |
+|---|---|
+| `collect` | Lee los grupos, guarda y encola. Envía los eventos si hay RabbitMQ configurado |
+| `relay` | Envía los eventos pendientes |
+| `migrate` | Crea o actualiza las tablas |
+
+Sin `DATABASE_URL` guarda en `data/`, como el prototipo, y no produce eventos.
+
+| Variable | Uso |
+|---|---|
+| `DATABASE_URL`, `S3_BUCKET` | PostgreSQL y almacenamiento. Van juntas |
+| `S3_ENDPOINT_URL` | Solo para un S3 local |
+| `RABBITMQ_URL`, `EVENT_EXCHANGE`, `EVENT_ROUTING_KEY` | Van juntas y no tienen valor por defecto: los nombres son de HM-53 |
+| `HUELLAMAP_START_AT`, `HUELLAMAP_COOKIES_FILE`, `HUELLAMAP_SOURCES_FILE`, `HUELLAMAP_DATA_DIR` | Fecha inicial y archivos |
+
+## Garantías
+
+- **Datos personales:** antes de guardar se ocultan teléfonos, correos, cédulas, cuentas, enlaces, usuarios y los nombres en frases como
+  "contactar a…". De un perfil no se guarda nombre, identificador ni enlace: queda el enlace del grupo donde se compartió.
+  Un patrón no encuentra todos los nombres ni lee el texto dentro de una foto, por eso nada se publica sin revisión.
+- **Fotos:** solo desde los servidores de imágenes de la plataforma, sin redirecciones. Se valida el formato real, se reconstruyen como
+  JPEG de hasta 1600 px y se pierden los metadatos. El nombre es el hash del contenido.
+- **Eventos:** uno por original, cuando ninguna de sus fotos puede llegar todavía. El estado y el evento cambian en la misma transacción.
+  Se marca como enviado solo cuando RabbitMQ lo confirma: puede llegar repetido, nunca perderse.
+- **Lectura:** una corrida a la vez, pausa entre grupos y tres intentos. Una sesión vencida no se reintenta. Una lectura incompleta no
+  avanza el punto de control.
+- **API:** solo cantidades y fechas. No sirve publicaciones y es interna.
+
+## Lambda de imágenes
+
+`adapters/aws_lambda.py` hace la misma limpieza para lo que se suba a `incoming/`: deja la foto en `raw-posts/<sha256>.jpg` y el resultado
+en `image-results/`. Repetir el aviso no repite el trabajo. No está desplegada y el scraper no la necesita, porque ya limpia las fotos.
+
+Para [HM-68](https://github.com/MathiasFer/HuellaMap/issues/206): el aviso debe filtrar `incoming/`; permisos de lectura en `incoming/` e
+`image-results/` y escritura en `raw-posts/` e `image-results/`, más `s3:ListBucket` para distinguir un archivo que no existe; borrar
+`incoming/` en un día, porque ahí están los metadatos originales; y una cola para los fallos.
+
+## Pruebas
+
+```
+python -m venv .venv
+.venv/Scripts/python -m pip install -e ".[test]"
+.venv/Scripts/playwright install chromium
+.venv/Scripts/python -m pytest                       # sin red ni servicios
+
+docker compose --profile test up -d --wait database storage test-broker
+SCRAPER_INTEGRATION=1 .venv/Scripts/python -m pytest tests/test_integration.py
+```
+
+Las 50 publicaciones de prueba son inventadas. Ninguna prueba entra a Facebook. El CI todavía no las ejecuta: es parte de HM-58.
