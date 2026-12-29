@@ -1,0 +1,6 @@
+# Image preprocessing for S3 uploads. Only for local tests: HM-68 decides its cloud integration.
+FROM public.ecr.aws/lambda/python:3.12
+RUN pip install --no-cache-dir pillow==13.0.0
+COPY src/huellamap_scraper/__init__.py src/huellamap_scraper/image_safety.py ${LAMBDA_TASK_ROOT}/huellamap_scraper/
+COPY src/huellamap_scraper/adapters/__init__.py src/huellamap_scraper/adapters/aws_lambda.py ${LAMBDA_TASK_ROOT}/huellamap_scraper/adapters/
+CMD ["huellamap_scraper.adapters.aws_lambda.handler"]

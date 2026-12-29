@@ -386,6 +386,7 @@ class Account:
         self.transfer = f"{self.project}-restore-{environment}-{account}"
         self.backups = f"{self.project}-backups-{environment}-{account}"
         self.database = f"{self.project}-{environment}-postgres"
+        self.unconfirmed_tasks = {}
         self.state, self.steps, self.began = {}, {}, time.monotonic()
         # PROD is permanent: it keeps one state and has no teardown.
         self.disposable = environment == "qa"
@@ -1052,13 +1053,35 @@ class Account:
                 print("This backup has no inventory, so the restored rows were not compared")
         finally:
             self.transfer_storage(False)
-        photos = [name for name in vault.names("s3-reports") if not name.endswith(".metadata.json")]
-        for name in photos:
-            key = name.removeprefix("s3-reports/").replace("__", "/")
-            kind = json.loads(vault.read(f"{name}.metadata.json"))["ContentType"]
+        self.restore_photos(vault)
+
+    @staticmethod
+    def photo_archive_name(key):
+        return "s3-reports-v2/" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+    def restore_photos(self, vault):
+        metadata_suffix = ".metadata.json"
+        legacy = set(vault.names("s3-reports"))
+        current = set(vault.names("s3-reports-v2"))
+        images = {name for name in current if not name.endswith(metadata_suffix)}
+        if current != images | {name + metadata_suffix for name in images}:
+            raise SystemExit("The photo archive has incomplete metadata")
+        mapping = {}
+        for name in sorted(images | {name for name in legacy if not name.endswith(metadata_suffix)}):
+            metadata = json.loads(vault.read(name + metadata_suffix))
+            if name in images:
+                key = metadata.get("Key")
+                if not isinstance(key, str) or self.photo_archive_name(key) != name:
+                    raise SystemExit("The photo archive key does not match its metadata")
+            else:
+                key = name.removeprefix("s3-reports/").replace("__", "/")
+            if key in mapping:
+                raise SystemExit("The photo archive contains duplicate destination keys")
+            mapping[key] = (name, metadata["ContentType"])
+        for key, (name, kind) in mapping.items():
             self.aws("s3", "cp", "-", f"s3://{self.photos}/{key}", "--content-type", kind, "--only-show-errors",
                      data=vault.read(name), raw=True)
-        print(f"Photos restored: {len(photos)}")
+        print(f"Photos restored: {len(mapping)}")
 
     def status_of_database(self):
         return self.aws("rds", "describe-db-instances", "--db-instance-identifier", self.database)["DBInstances"][0]["DBInstanceStatus"]
@@ -1131,17 +1154,61 @@ class Account:
     def running_tasks(self):
         """Tasks that could still write while the backup is made, until AWS says that they are really STOPPED. A task that is shutting
         down no longer has the desired status RUNNING, but its containers still work, for example while its load balancer drains."""
-        active = 0
-        # A cluster that does not exist is an answer. Any error stops here, so it never looks like "no tasks".
-        clusters = self.aws("ecs", "describe-clusters", "--clusters", *(
-            f"{self.names}-{name}" for name in ("identity-fargate", "reports", "bootstrap")))["clusters"]
-        for cluster in (row["clusterName"] for row in clusters if row["status"] == "ACTIVE"):
-            tasks = sorted({task for status in ("RUNNING", "STOPPED") for task in self.aws(
-                "ecs", "list-tasks", "--cluster", cluster, "--desired-status", status)["taskArns"]})
+        names = {f"{self.names}-{name}" for name in ("identity-fargate", "reports", "bootstrap")}
+        result = self.aws("ecs", "describe-clusters", "--clusters", *sorted(names))
+        clusters = {row["clusterName"] for row in result["clusters"]}
+        missing = {row["arn"].rsplit("/", 1)[-1] for row in result.get("failures", []) if row["reason"] == "MISSING"}
+        if clusters & missing or clusters | missing != names or any(
+                row["reason"] != "MISSING" for row in result.get("failures", [])):
+            raise SystemExit("ECS cluster inventory could not be confirmed")
+        for cluster in clusters:
+            pending = self.unconfirmed_tasks.setdefault(cluster, set())
+            for status in ("RUNNING", "STOPPED"):
+                pending.update(self.aws("ecs", "list-tasks", "--cluster", cluster, "--desired-status", status)["taskArns"])
+            tasks = sorted(pending)
             for first in range(0, len(tasks), 100):
-                rows = self.aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *tasks[first:first + 100])["tasks"]
-                active += sum(row["lastStatus"] != "STOPPED" for row in rows)
-        return active
+                batch = set(tasks[first:first + 100])
+                result = self.aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *sorted(batch))
+                failed = {row.get("arn") for row in result.get("failures", [])}
+                rows = result["tasks"]
+                observed = {row.get("taskArn") for row in rows}
+                if len(observed) != len(rows) or not (observed | failed) <= batch:
+                    raise SystemExit("ECS returned an inconsistent task inventory")
+                pending.difference_update(row["taskArn"] for row in rows
+                                          if row["lastStatus"] == "STOPPED" and row["taskArn"] not in failed)
+        return sum(map(len, self.unconfirmed_tasks.values()))
+
+    def require_stopped_tasks(self):
+        if pending := self.running_tasks():
+            raise SystemExit(f"Shutdown is unconfirmed for {pending} ECS tasks")
+
+    def backup_head(self, stamp, name):
+        return self.aws("s3api", "head-object", "--bucket", self.backups, "--key", f"{stamp}/{name}",
+                        "--checksum-mode", "ENABLED")
+
+    def verify_backup_object(self, stamp, name, digest, versions, *, read=False):
+        head = self.backup_head(stamp, name)
+        version = head.get("VersionId")
+        if versions is not None and (name not in versions or version != versions[name]):
+            raise SystemExit(f"Backup object version changed: {name}")
+        expected = base64.b64encode(bytes.fromhex(digest)).decode("ascii")
+        if not read and head.get("ChecksumType") == "FULL_OBJECT" and head.get("ChecksumSHA256"):
+            if head["ChecksumSHA256"] != expected:
+                raise SystemExit(f"Backup object checksum mismatch: {name}")
+            return None
+        # Older and multipart objects may not have a full-object SHA-256 in HEAD.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ciphertext"
+            args = ("--version-id", version) if version is not None else ()
+            downloaded = self.aws("s3api", "get-object", "--bucket", self.backups, "--key", f"{stamp}/{name}",
+                                  "--checksum-mode", "ENABLED", *args, str(path))
+            with path.open("rb") as stream:
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+            if actual != digest or downloaded.get("VersionId") != version:
+                raise SystemExit(f"Backup object checksum or version mismatch: {name}")
+            if self.backup_head(stamp, name).get("VersionId") != version:
+                raise SystemExit(f"Backup object version changed during verification: {name}")
+            return path.read_bytes() if read else None
 
     def upload_backup(self, folder, stamp, manifest="backup.json"):
         """Durable copy that survives the teardown. The manifest goes last, so a copy without it is not complete."""
@@ -1158,6 +1225,9 @@ class Account:
             raise SystemExit("The copy in S3 is not complete")
         self.aws("s3", "cp", str(folder / manifest), f"{target}/{manifest}", *options, raw=True)
         print(f"Copy in {target}")
+        if manifest == "backup.json":
+            return {name: self.backup_head(stamp, name).get("VersionId") for name in sorted({*local, manifest})}
+        return None
 
     def expired_backups(self, keep):
         """Complete copies older than the newest ones. They are only reported: nothing is deleted here."""
@@ -1171,28 +1241,33 @@ class Account:
             raise SystemExit(f"The environment is down. Its last verified backup is {self.state['recovery']['stamp']}")
         if STAGES.index(self.state.get("stage", STAGES[0])) < STAGES.index("data"):
             raise SystemExit("This account has no databases to back up yet")
+        self.require_stopped_tasks()
         vault, release = Vault(output), self.sealed()
         created = now()
         stamp, began = created.strftime("%Y%m%dT%H%M%SZ"), time.monotonic()
         with self.running_database(start, park):
-            writers = self.running_tasks()
+            self.require_stopped_tasks()
             try:
                 self.transfer_storage(True)
                 # Without services, it also refuses any other session in the databases.
-                dumps, inventory = self.read_databases((*DATABASES, *PROJECTIONS), quiet=writers == 0)
+                dumps, inventory = self.read_databases((*DATABASES, *PROJECTIONS), quiet=True)
             finally:
                 self.transfer_storage(False)
             # After the check of the sessions, so the snapshot and the dumps have the same rows.
+            self.require_stopped_tasks()
             snapshots = self.snapshots(stamp)
             self.wait_for_snapshots(*snapshots)
-            writers = max(writers, self.running_tasks())
+            self.require_stopped_tasks()
         for name, data in dumps.items():
             vault.write(f"db/{name}.dump", data)
         vault.write("inventory.json", json.dumps(inventory).encode())
 
         photos = self.aws("s3api", "list-objects-v2", "--bucket", self.photos).get("Contents", [])
+        photo_names = {self.photo_archive_name(photo["Key"]) for photo in photos}
+        if len(photo_names) != len(photos):
+            raise SystemExit("The photo inventory contains duplicate archive names")
         for photo in photos:
-            name = "s3-reports/" + photo["Key"].replace("/", "__")
+            name = self.photo_archive_name(photo["Key"])
             kind = self.aws("s3api", "head-object", "--bucket", self.photos, "--key", photo["Key"])["ContentType"]
             data = self.aws("s3", "cp", f"s3://{self.photos}/{photo['Key']}", "-", "--only-show-errors", raw=True)
             tag = photo.get("ETag", "").strip('"')
@@ -1200,7 +1275,7 @@ class Account:
             if len(data) != photo["Size"] or (re.fullmatch(r"[a-f0-9]{32}", tag) and hashlib.md5(data).hexdigest() != tag):
                 raise SystemExit("A photo was not downloaded completely")
             vault.write(name, data)
-            vault.write(f"{name}.metadata.json", json.dumps({"ContentType": kind}).encode())
+            vault.write(f"{name}.metadata.json", json.dumps({"Key": photo["Key"], "ContentType": kind}).encode())
 
         rows = self.aws("ssm", "get-parameters-by-path", "--path", self.prefix, "--recursive", "--with-decryption")["Parameters"]
         vault.write("ssm/parameters.json", json.dumps(
@@ -1219,20 +1294,18 @@ class Account:
                     "snapshots": {"database": snapshots[0], "volume": snapshots[1]},
                     "databases": {name: {"tables": len(tables), "rows": sum(count for count, _ in tables.values())}
                                   for name, tables in inventory.items()},
-                    # With writers the databases are consistent one by one, but not between them or with Kafka.
-                    "quiesced": writers == 0, "created": created.isoformat(timespec="seconds")})
+                    "quiesced": True, "created": created.isoformat(timespec="seconds")})
         vault.verify()
-        self.upload_backup(output, stamp)
+        self.require_stopped_tasks()
+        versions = self.upload_backup(output, stamp)
         minutes = (time.monotonic() - began) / 60
         print(f"Backup verified in {output}: {len(dumps)} databases, {len(photos)} photos, {len(rows)} parameters and "
               f"{len(states)} state files, in {minutes:.1f} minutes.\n"
               "Keep the passphrase in another place: without it the backup is useless.")
-        if writers:
-            print(f"WARNING: {writers} service tasks were running. Stop them first for a backup before a teardown.")
         if old := self.expired_backups(keep):
             print(f"Backups beyond the newest {keep}, to delete by hand together with their snapshots: {', '.join(old)}")
         return {"stamp": stamp, "created": created.isoformat(timespec="seconds"), "database": snapshots[0], "volume": snapshots[1],
-                "manifest": hashlib.sha256((output / "backup.json").read_bytes()).hexdigest(), "quiesced": writers == 0}
+                "manifest": hashlib.sha256((output / "backup.json").read_bytes()).hexdigest(), "quiesced": True, "versions": versions}
 
     # --- Teardown ----------------------------------------------------------------------------------------------------
     def instance(self, name):
@@ -1251,6 +1324,7 @@ class Account:
 
     def quiesce(self):
         """Stop every writer, so the databases, Kafka and the photos agree with each other."""
+        self.running_tasks()
         for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
             for service in (self.aws("ecs", "list-services", "--cluster", cluster, check=False) or {}).get("serviceArns", []):
                 self.aws("ecs", "update-service", "--cluster", cluster, "--service", service, "--desired-count", "0")
@@ -1360,15 +1434,14 @@ class Account:
         two = self.aws("ec2", "describe-snapshots", "--snapshot-ids", recovery["volume"])["Snapshots"][0]
         if (one["Status"], two["State"]) != ("available", "completed") or not (one["Encrypted"] and two["Encrypted"]):
             raise SystemExit("The snapshots of the last backup are not usable")
-        source = f"s3://{self.backups}/{recovery['stamp']}/backup.json"
-        manifest = self.aws("s3", "cp", source, "-", "--only-show-errors", raw=True)
-        if hashlib.sha256(manifest).hexdigest() != recovery["manifest"]:
-            raise SystemExit(f"{source} is not the manifest of the verified backup")
-        found = {row["Key"].removeprefix(f"{recovery['stamp']}/") for row in self.aws(
-            "s3api", "list-objects-v2", "--bucket", self.backups, "--prefix", f"{recovery['stamp']}/").get("Contents", [])}
-        if set(json.loads(manifest)["files"]) - found:
-            raise SystemExit(f"The copy of the backup {recovery['stamp']} in S3 is not complete")
-        print(f"Backup {recovery['stamp']} is available: two encrypted snapshots and {len(found)} files", flush=True)
+        stamp, versions = recovery["stamp"], recovery.get("versions")
+        manifest = self.verify_backup_object(stamp, "backup.json", recovery["manifest"], versions, read=True)
+        files = json.loads(manifest)["files"]
+        if versions is not None and set(versions) != {*files, "backup.json"}:
+            raise SystemExit("The recorded backup versions do not match the manifest")
+        for name, digest in files.items():
+            self.verify_backup_object(stamp, name, digest, versions)
+        print(f"Backup {stamp} verified: two encrypted snapshots and {len(files) + 1} files", flush=True)
 
     def compare_recovery(self):
         """Every table of the restored instance against the backup, before any service can write."""
@@ -1526,12 +1599,13 @@ class Account:
                 self.decide("destruction", False, f"the backup was not verified: {str(error).splitlines()[0]}")
                 raise
         with self.step("destroy"):
-            self.verify_recovery()
             addresses = self.destroy_plan()
             if addresses:
                 self.preserve_evidence(output, addresses)
             print(f"{len(addresses)} resources of the {self.environment} account {self.account} will be destroyed; none is persistent", flush=True)
             self.confirm("Destroy them?")
+            self.require_stopped_tasks()
+            self.verify_recovery()
             # After the confirmation, which can take long.
             if not self.enough("destruction", self.estimate("destroy")):
                 self.give_up("The backup is verified, but there is no time to destroy everything.")
@@ -1541,6 +1615,8 @@ class Account:
                 # Some network interfaces take minutes to disappear. Every attempt is planned and checked again.
                 if not self.destroy_plan():
                     break
+                self.require_stopped_tasks()
+                self.verify_recovery()
                 if attempt > 1 and not self.enough("another attempt", 5):
                     self.give_up("The destruction is not finished.")
                 if attempt == 4 or (self.apply_plan(check=False).returncode and attempt == 3):

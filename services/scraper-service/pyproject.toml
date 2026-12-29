@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "huellamap-scraper"
+version = "0.2.0"
+description = "Recolecta publicaciones de mascotas de grupos de Facebook para HuellaMap"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3==1.45.9",
+    "fastapi==0.170.3",
+    "pika==1.5.2",
+    "pillow==13.0.0",
+    "playwright==1.49.1",
+    "psycopg[binary]==3.3.11",
+    "uvicorn==0.58.0",
+]
+
+[project.optional-dependencies]
+test = ["httpx==0.29.0", "jsonschema[format]==4.26.0", "pytest==9.2.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"huellamap_scraper.adapters.postgres" = ["migrations/*.sql"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
