@@ -9,6 +9,7 @@
 | `status` | `READY`, or `NEEDS_REVIEW` with its `reviewReasons`. **Neither is an approval.** An irrelevant post produces no event |
 | `relevance` | The answer of the model and its confidence |
 | `animal` | Each field is `{value, source, confidence, evidence}`. Unknown is `{null, "NONE", 0, null}` |
+| `textHash` | SHA-256 of the sanitized text without hidden-data marks, accents, case or signs, with its words separated by one space. Null under 40 characters |
 | `models` | Provider, models and version of the instructions |
 
 - The confidence is what the model says about itself, not a measured probability.
