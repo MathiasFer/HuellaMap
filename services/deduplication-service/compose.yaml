@@ -1,0 +1,156 @@
+# Local development. The credentials are only for this computer, and the queues are not those of HM-53.
+name: huellamap-deduplication
+x-deduplication: &deduplication
+  build: .
+  image: huellamap/deduplication:local
+  environment: &environment
+    # Through the transaction pooler, as in Supabase.
+    DATABASE_URL: postgresql://dedup:dedup-local-only@pooler:5432/dedup
+    RABBITMQ_URL: amqp://dedup:dedup-local-only@broker:5672/
+    DEDUPLICATION_QUEUE: local-dedup.work
+    RETRY_ROUTE: local-dedup:retry
+    DEAD_LETTER_ROUTE: local-dedup:dead
+    ASSESSED_ROUTE: local-dedup:assessed
+    KAFKA_BOOTSTRAP_SERVERS: ${DEDUPLICATION_KAFKA:-kafka:29092}
+    REPORTS_KAFKA_TOPIC: reports.events
+    REPORTS_API_URL: ${DEDUPLICATION_REPORTS_URL:-}
+    REPORTS_IMAGE_HOSTS: ${DEDUPLICATION_IMAGE_HOSTS:-localhost}
+    AUTO_PUBLICATION_ENABLED: "false"
+    S3_BUCKET: huellamap-raw-posts
+    S3_ENDPOINT_URL: ${DEDUPLICATION_S3_URL:-http://storage:5000}
+    AWS_ACCESS_KEY_ID: huellamap-local
+    AWS_SECRET_ACCESS_KEY: huellamap-local-storage-only
+    AWS_DEFAULT_REGION: us-east-1
+    OIDC_ISSUER_URI: ${OIDC_ISSUER_URI:-http://localhost:8180/auth/realms/huellamap}
+    OIDC_JWKS_URI: ${OIDC_JWKS_URI:-}
+
+services:
+  database:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: dedup
+      POSTGRES_PASSWORD: dedup-local-only
+      POSTGRES_DB: dedup
+    ports:
+      - "127.0.0.1:${DEDUPLICATION_DATABASE_PORT:-5472}:5432"
+    volumes:
+      - deduplication-database:/var/lib/postgresql/data
+      - ./dev/supabase-roles.sql:/docker-entrypoint-initdb.d/supabase-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dedup -d dedup -h 127.0.0.1"]
+      interval: 3s
+      retries: 20
+
+  pooler:
+    image: edoburu/pgbouncer:v1.24.1-p1
+    environment:
+      DB_HOST: database
+      DB_USER: dedup
+      DB_PASSWORD: dedup-local-only
+      DB_NAME: "*"
+      POOL_MODE: transaction
+      AUTH_TYPE: scram-sha-256
+      MAX_PREPARED_STATEMENTS: "0"
+    ports:
+      - "127.0.0.1:${DEDUPLICATION_POOLER_PORT:-6472}:5432"
+    depends_on:
+      database:
+        condition: service_healthy
+
+  broker:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: dedup
+      RABBITMQ_DEFAULT_PASS: dedup-local-only
+    ports:
+      - "127.0.0.1:${DEDUPLICATION_BROKER_PORT:-5692}:5672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,LOCAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,LOCAL://127.0.0.1:${DEDUPLICATION_KAFKA_PORT:-9172}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,LOCAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports:
+      - "127.0.0.1:${DEDUPLICATION_KAFKA_PORT:-9172}:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --create --if-not-exists --topic reports.events"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  storage:
+    image: chrislusf/seaweedfs:4.22
+    command: ["mini", "-dir=/data", "-s3.port=5000"]
+    environment:
+      AWS_ACCESS_KEY_ID: huellamap-local
+      AWS_SECRET_ACCESS_KEY: huellamap-local-storage-only
+    ports:
+      - "127.0.0.1:${DEDUPLICATION_STORAGE_PORT:-8372}:5000"
+
+  topology:
+    <<: *deduplication
+    entrypoint: ["python", "/dev-tools/topology.py"]
+    command: []
+    volumes:
+      - ./dev:/dev-tools:ro
+    depends_on:
+      broker:
+        condition: service_healthy
+
+  migrate:
+    <<: *deduplication
+    command: ["migrate"]
+    environment:
+      <<: *environment
+      DATABASE_URL: postgresql://dedup:dedup-local-only@database:5432/dedup
+    depends_on:
+      database:
+        condition: service_healthy
+
+  posts:
+    <<: *deduplication
+    restart: unless-stopped
+    depends_on: &ready
+      migrate:
+        condition: service_completed_successfully
+      topology:
+        condition: service_completed_successfully
+      pooler:
+        condition: service_started
+
+  reports:
+    <<: *deduplication
+    command: ["reports"]
+    restart: unless-stopped
+    depends_on:
+      <<: *ready
+      kafka:
+        condition: service_healthy
+
+  api:
+    <<: *deduplication
+    entrypoint: ["uvicorn", "dedup.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    command: []
+    ports:
+      - "127.0.0.1:${DEDUPLICATION_API_PORT:-8101}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      pooler:
+        condition: service_started
+
+volumes:
+  deduplication-database:

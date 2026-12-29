@@ -1,0 +1,1013 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "post.enriched v1 (DRAFT, not approved)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "eventType",
+    "aggregateId",
+    "occurredAt",
+    "payload"
+  ],
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "post.enriched"
+    },
+    "aggregateId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "postId",
+        "correlationId",
+        "source",
+        "sourceUrl",
+        "sharedIn",
+        "postedAt",
+        "status",
+        "reviewReasons",
+        "relevance",
+        "animal",
+        "images",
+        "models",
+        "enrichedAt",
+        "textHash"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "postId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "correlationId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "platform",
+            "type",
+            "monitored"
+          ],
+          "properties": {
+            "platform": {
+              "enum": [
+                "FACEBOOK"
+              ]
+            },
+            "type": {
+              "enum": [
+                "GROUP",
+                "PROFILE"
+              ]
+            },
+            "monitored": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          },
+          "if": {
+            "properties": {
+              "type": {
+                "const": "PROFILE"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "name": false
+            }
+          }
+        },
+        "sourceUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s?#@]+$",
+          "maxLength": 2048
+        },
+        "sharedIn": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "url",
+              "sharedAt"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^https://[^\\s?#@]+$",
+                "maxLength": 2048
+              },
+              "sharedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        "postedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "status": {
+          "enum": [
+            "READY",
+            "NEEDS_REVIEW"
+          ]
+        },
+        "reviewReasons": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "uncertain_relevance",
+              "unknown_type",
+              "uncertain_type",
+              "unknown_species",
+              "uncertain_species",
+              "species_conflict",
+              "text_truncated"
+            ]
+          }
+        },
+        "relevance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "relevant",
+            "confidence"
+          ],
+          "properties": {
+            "relevant": {
+              "type": "boolean"
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "animal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "species",
+            "sex",
+            "size",
+            "colors",
+            "ageRange",
+            "location",
+            "description"
+          ],
+          "properties": {
+            "type": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    },
+                    "source": {
+                      "const": "NONE"
+                    },
+                    "confidence": {
+                      "const": 0
+                    },
+                    "evidence": {
+                      "type": "null"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "enum": [
+                        "LOST",
+                        "FOUND",
+                        "SIGHTED",
+                        "ADOPTION"
+                      ]
+                    },
+                    "source": {
+                      "const": "AI"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "TEXT"
+                            },
+                            "quote": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "IMAGE"
+                            },
+                            "quote": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "species": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    },
+                    "source": {
+                      "const": "NONE"
+                    },
+                    "confidence": {
+                      "const": 0
+                    },
+                    "evidence": {
+                      "type": "null"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "enum": [
+                        "DOG",
+                        "CAT",
+                        "OTHER"
+                      ]
+                    },
+                    "source": {
+                      "const": "AI"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "TEXT"
+                            },
+                            "quote": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "IMAGE"
+                            },
+                            "quote": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "sex": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    },
+                    "source": {
+                      "const": "NONE"
+                    },
+                    "confidence": {
+                      "const": 0
+                    },
+                    "evidence": {
+                      "type": "null"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "enum": [
+                        "MALE",
+                        "FEMALE"
+                      ]
+                    },
+                    "source": {
+                      "const": "AI"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "TEXT"
+                            },
+                            "quote": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "IMAGE"
+                            },
+                            "quote": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "size": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    },
+                    "source": {
+                      "const": "NONE"
+                    },
+                    "confidence": {
+                      "const": 0
+                    },
+                    "evidence": {
+                      "type": "null"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "source": {
+                      "const": "AI"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "TEXT"
+                            },
+                            "quote": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "IMAGE"
+                            },
+                            "quote": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "colors": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    },
+                    "source": {
+                      "const": "NONE"
+                    },
+                    "confidence": {
+                      "const": 0
+                    },
+                    "evidence": {
+                      "type": "null"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 5,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 32
+                      }
+                    },
+                    "source": {
+                      "const": "AI"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "TEXT"
+                            },
+                            "quote": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "IMAGE"
+                            },
+                            "quote": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "ageRange": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    },
+                    "source": {
+                      "const": "NONE"
+                    },
+                    "confidence": {
+                      "const": 0
+                    },
+                    "evidence": {
+                      "type": "null"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "source": {
+                      "const": "AI"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "TEXT"
+                            },
+                            "quote": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "IMAGE"
+                            },
+                            "quote": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "location": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    },
+                    "source": {
+                      "const": "NONE"
+                    },
+                    "confidence": {
+                      "const": 0
+                    },
+                    "evidence": {
+                      "type": "null"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 100
+                    },
+                    "source": {
+                      "const": "AI"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "TEXT"
+                            },
+                            "quote": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "IMAGE"
+                            },
+                            "quote": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "description": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    },
+                    "source": {
+                      "const": "NONE"
+                    },
+                    "confidence": {
+                      "const": 0
+                    },
+                    "evidence": {
+                      "type": "null"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "value",
+                    "source",
+                    "confidence",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 400
+                    },
+                    "source": {
+                      "const": "AI"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "TEXT"
+                            },
+                            "quote": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "quote"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "const": "IMAGE"
+                            },
+                            "quote": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "images": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "objectKey",
+              "contentType",
+              "sizeBytes",
+              "sha256"
+            ],
+            "properties": {
+              "objectKey": {
+                "type": "string",
+                "pattern": "^raw-posts/[0-9a-f]{64}\\.jpg$"
+              },
+              "contentType": {
+                "const": "image/jpeg"
+              },
+              "sizeBytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5242880
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "enrichedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "textHash": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "READY"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reviewReasons": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reviewReasons": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  }
+}
