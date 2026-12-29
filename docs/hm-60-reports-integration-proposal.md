@@ -1,6 +1,6 @@
 # Proposal: deliver enriched posts to Reports
 
-**Draft of 2026-12-28 for the owner. Nothing of it is implemented and Reports has not changed.** Issue: HM-60 (#198).
+**Draft of 2026-12-29 for the owner. Nothing of it is implemented and Reports has not changed.** Issue: HM-60 (#198).
 
 ## Recommendation
 
@@ -17,10 +17,12 @@ This keeps the required columns, the v2 events, Search and Analytics as they are
 
 ## Flow
 
-1. Enrichment sends `PUT /api/reports/candidates/{postId}` with a service token.
-2. Reports validates it and stores it as `PENDING`.
-3. An administrator lists the candidates, opens the original link, corrects or completes the fields, and approves or rejects.
-4. The approval creates the report, its provenance, its history and its `ReportCreated` event in one transaction.
+1. Enrichment publishes `post.enriched`. Deduplication (HM-72) looks for similar posts and reports, and publishes its result.
+2. The candidate, with its possible duplicates, reaches Reports with `PUT /api/reports/candidates/{postId}` and a service token. **Who sends it is an open
+   question**: see the end.
+3. Reports validates it and stores it as `PENDING`.
+4. An administrator lists the candidates, opens the original link, corrects or completes the fields, and approves or rejects.
+5. The approval creates the report, its provenance, its history and its `ReportCreated` event in one transaction.
 
 | Endpoint | Role |
 |---|---|
@@ -43,7 +45,7 @@ paths need explicit rules and negative tests.
 
 ### Field confidence
 
-- Each field arrives as `{value, source, confidence}` and the candidate keeps it unchanged.
+- Each field arrives as `{value, source, confidence, evidence}`, where the evidence is a short quote of the sanitized post or "photo", and the candidate keeps it unchanged.
 - On approval, `report_field_provenance` receives `AI_SUGGESTION` for the values accepted and `USER` for those that the moderator wrote. Both already
   exist in its constraint. Only an optional `confidence` column is new.
 - Confidence is shown to the moderator, never to the public. **It is what the model says about itself, not a measured probability**, so it cannot approve anything.
@@ -54,7 +56,8 @@ paths need explicit rules and negative tests.
 - `type` and `species` are required to approve. If the moderator cannot tell, the candidate is rejected.
 - `sex` becomes the existing `UNKNOWN`. For `size`, `ageRange` and `colors` the moderator can choose "Sin especificar", stored with the source `SYSTEM`.
 - The place fills `locality` only. No coordinates are calculated from a text; the moderator can set them.
-- Reports requires a description, which Enrichment does not create. The moderator writes it, starting from a fixed sentence made with the known fields.
+- Enrichment proposes a short description and drops it when it adds a number or a proper name that the post does not have. The moderator edits it, or
+  writes it when it is unknown.
 
 ### Idempotency
 
@@ -67,12 +70,12 @@ paths need explicit rules and negative tests.
 - The primary key is `postId`, and the comparison uses a checksum of the canonical content, which survives the deletion of the content. A retry after
   a lost answer is therefore safe.
 - Approval changes `PENDING` in the same transaction that creates the report. A second click finds it approved and returns the same report.
-- Two different posts about one animal are not duplicates here. That is HM-72 (#210).
+- Two different posts about one animal are the work of HM-72 (#210). Its result is information for the moderator and never merges anything.
 
 ### Personal data
 
 - Reports rejects unknown fields, and phones, emails or links in any text except the source link, although Scraper and Enrichment already check it.
-- The text of the post is not sent or stored. The moderator reads it at the original link, which may itself show who wrote it.
+- The whole text of the post is not sent, only the quotes. The moderator reads it at the original link, which may itself show who wrote it.
 - Rejected or expired candidates lose their content and link. Only `postId`, the checksum, the state and the date remain, so the same post does not come back.
 - Proposed retention: 30 days pending, then expired. An administrator can delete a candidate and its report when someone asks for it.
 
@@ -91,7 +94,7 @@ paths need explicit rules and negative tests.
    appears in the public list, the events or the projections.
 4. A screen to moderate in the web, in Spanish. Without it approval works only through the API.
 
-It should have its own issue and branch, separate from HM-60. Until then Enrichment uses a mock with the rules above.
+It should have its own issue and branch, separate from HM-60. Until then the chain ends in `post.enriched`.
 
 ## Decisions needed from the owner
 
@@ -104,3 +107,7 @@ It should have its own issue and branch, separate from HM-60. Until then Enrichm
 | 5 | How long can a candidate wait? | 30 days |
 | 6 | Who moderates? | Only `ADMIN`; organizations later |
 | 7 | Which issue owns the change in Reports? | A new one |
+
+New question, created by the deduplication stage: **who sends the candidate to Reports?** #210 says that Deduplication makes no write to Reports, and #198
+says that Enrichment delivers through the official API. Recommendation: Enrichment waits for the result of Deduplication and then sends it. Both
+issues stay true and only one service has the credential.

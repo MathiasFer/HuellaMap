@@ -3,12 +3,13 @@ import json
 import pytest
 
 from enrichment.application import Limits
-from enrichment.domain import Animal, Attributed, EnrichedPost, Source
+from enrichment.domain import Animal, Attributed, EnrichedPost, Status
 from enrichment.ports import PermanentFailure, TransientFailure
-from support import POSTS, Provider, Reports, World, body, event, fixture_event
+from support import POSTS, Provider, Publisher, World, body, event, fixture_event
 
 GOOD = POSTS[1]["textReply"]
-DOG = {**dict.fromkeys(Animal.model_fields), "relevant": True,
+DOG = {**dict.fromkeys(Animal.model_fields), "relevant": True, "relevanceConfidence": 0.95,
+       "type": {"value": "LOST", "confidence": 0.9, "evidence": "perdido"},
        "species": {"value": "DOG", "confidence": 0.9, "evidence": "Perro"}}
 
 
@@ -21,12 +22,12 @@ def test_each_fixture(row):
     world = process(row)
     if row["outcome"] == "dead_letter":
         assert len(world.queue.dead_letters) == 1
-        assert not world.posts.posts and not world.reports.calls  # an invalid answer leaves nothing
+        assert not world.posts.posts and not world.publisher.calls  # an invalid answer leaves nothing
         return
     assert world.queue.done == [row["outcome"]]
     [post] = world.posts.posts.values()
-    if row["outcome"] == "not_relevant":
-        assert post.animal is None and not world.reports.calls
+    if row["outcome"] == "irrelevant":
+        assert post.animal is None and not world.publisher.calls
         return
     animal = post.animal.model_dump(mode="json")
     assert {name: animal[name]["value"] for name in row["expected"]} == row["expected"]
@@ -40,43 +41,126 @@ def test_at_least_ninety_percent_of_twenty_posts_give_a_valid_record():
     assert len(records) / len(POSTS) >= 0.9
 
 
-def test_every_delivered_field_has_provenance_and_confidence():
+def test_every_published_field_has_provenance_confidence_and_evidence():
     for row in POSTS:
-        for _, post in process(row).reports.reports.values():
-            record = post.model_dump(mode="json")
-            assert set(record["animal"]) == {"type", "species", "sex", "size", "colors", "ageRange", "location"}
-            for field in (*record["animal"].values(), record["sourceUrl"], record["postedAt"]):
-                assert set(field) == {"value", "source", "confidence"}
-                assert (field["value"] is None) == (field["source"] == "NONE")
-                assert field["confidence"] == 0 if field["value"] is None else 0 <= field["confidence"] <= 1
+        for sent in process(row).publisher.events.values():
+            animal = sent["payload"]["animal"]
+            assert set(animal) == {"type", "species", "sex", "size", "colors", "ageRange", "location", "description"}
+            for field in animal.values():
+                assert set(field) == {"value", "source", "confidence", "evidence"}
+                if field["value"] is None:
+                    assert (field["source"], field["confidence"], field["evidence"]) == ("NONE", 0, None)
+                else:
+                    assert field["source"] == "AI" and 0 <= field["confidence"] <= 1
+                    assert field["evidence"]["kind"] == "IMAGE" or field["evidence"]["quote"].casefold() in row["text"].casefold()
 
 
 @pytest.mark.parametrize("field", [
     {"value": None, "source": "AI", "confidence": 0}, {"value": None, "source": "NONE", "confidence": 0.5},
     {"value": "x", "source": "NONE", "confidence": 0}, {"value": "x", "source": "AI", "confidence": 1.1},
-    {"value": "x", "source": "AI"}])
+    {"value": "x", "source": "AI"},
+    {"value": "x", "source": "AI", "confidence": 1}, {"value": "x", "source": "SOURCE", "confidence": 1, "evidence": {"kind": "IMAGE"}},
+    {"value": "x", "source": "AI", "confidence": 1, "evidence": {"kind": "TEXT"}}])
 def test_a_field_without_coherent_provenance_is_rejected(field):
     with pytest.raises(ValueError):
         Attributed[str].model_validate(field)
 
 
-def test_the_record_does_not_keep_the_text_of_the_post():
+def test_the_record_keeps_the_quotes_and_not_the_whole_text():
     row = POSTS[0]
     [post] = process(row).posts.posts.values()
-    assert row["text"] not in post.model_dump_json() and "evidence" not in post.model_dump_json()
+    assert row["text"] not in post.model_dump_json() and post.animal.species.evidence.quote == "perrita"
 
 
-def test_the_same_message_twice_gives_one_record_and_one_delivery():
+def reviewed(**changes):
+    photo = changes.pop("photo", None)
+    world = World(Provider([DOG | changes], [photo])).send(event("doubt", photo=photo is not None))
+    [post] = world.posts.posts.values()
+    return post, world
+
+
+def test_a_clear_post_is_ready():
+    post, _ = reviewed()
+    assert (post.status, post.reviewReasons) == (Status.READY, ())
+
+
+CAT_PHOTO = {"animalPresent": True, "species": {"value": "CAT", "confidence": 0.9}, "size": None, "colors": None}
+
+
+@pytest.mark.parametrize("changes, reasons", [
+    ({"type": None}, ["unknown_type"]), ({"species": None}, ["unknown_species"]),
+    ({"type": DOG["type"] | {"confidence": 0.69}}, ["uncertain_type"]), ({"species": DOG["species"] | {"confidence": 0.1}}, ["uncertain_species"]),
+    ({"type": DOG["type"] | {"evidence": "nobody wrote this"}}, ["unknown_type"]), ({"relevanceConfidence": 0.5}, ["uncertain_relevance"]),
+    ({"relevant": False, "relevanceConfidence": 0.5}, ["uncertain_relevance"]), ({"photo": CAT_PHOTO}, ["species_conflict", "unknown_species"])],
+    ids=str)
+def test_a_doubt_goes_to_review_with_its_reason(changes, reasons):
+    post, world = reviewed(**changes)
+    assert post.status is Status.NEEDS_REVIEW and list(post.reviewReasons) == reasons
+    assert len(world.publisher.events) == 1
+
+
+def test_a_photo_without_text_nor_animal_is_not_rejected():
+    photo = {"animalPresent": False, "species": None, "size": None, "colors": None}
+    [post] = World(Provider([], [photo])).send(event("only photo", "", photo=True)).posts.posts.values()
+    assert post.status is Status.NEEDS_REVIEW and post.reviewReasons == ("uncertain_relevance", "unknown_type", "unknown_species")
+
+
+def test_a_cut_text_goes_to_review():
+    message = event("long")
+    message["payload"]["textTruncated"] = True
+    [post] = World(Provider([DOG])).send(message).posts.posts.values()
+    assert post.reviewReasons == ("text_truncated",)
+
+
+def test_a_clear_irrelevant_post_keeps_no_animal_and_goes_nowhere():
+    post, world = reviewed(relevant=False)
+    assert post.status is Status.IRRELEVANT and post.animal is None and not world.publisher.calls
+
+
+@pytest.mark.parametrize("description, kept", [
+    ("Perro perdido.", True), ("Un perro está perdido. Se busca.", True), ("Perro perdido en Quito.", False), ("Perro de 3 años.", False),
+    ("Perro de [NOMBRE_ELIMINADO].", False)])
+def test_a_description_cannot_add_facts(description, kept):
+    post, _ = reviewed(description={"value": description, "confidence": 0.9, "evidence": "Perro perdido"})
+    assert (post.animal.description.value == description) is kept
+
+
+def test_the_same_content_in_other_posts_does_not_pay_again():
+    photo = {"animalPresent": True, "species": None, "size": None, "colors": {"value": ["negro"], "confidence": 0.8}}
+    world = World(Provider([DOG], [photo]), limits=Limits(daily_calls=2))
+    world.send(event("one", photo=True), event("two", "Perro   perdido.", photo=True), event("three", photo=True))
+    assert world.queue.done == ["published"] * 3 and world.provider.calls == ["text", "image"]
+    assert len(world.posts.posts) == len(world.publisher.events) == 3
+
+
+def test_another_text_or_model_is_analysed_again():
+    world = World(Provider([DOG])).send(event("one"), event("two", "Perro perdido ayer."))
+    world.provider.name = "mock-model-2"
+    world.send(event("three"))
+    assert world.provider.calls == ["text"] * 3
+
+
+def test_an_invalid_answer_is_never_reused():
+    world = World(Provider(["not json", DOG])).send(event("one"))
+    assert world.queue.done == ["published"] and list(world.posts.analyses.values()) == [json.dumps(DOG)]
+
+
+def test_an_unexpected_error_is_retried_without_showing_the_content():
+    world = World(Provider([RuntimeError("Ana Perez 0991234567")])).send(event("bug"))
+    assert world.queue.dead_letters[0][1] == "unexpected_RuntimeError after 5 attempts"
+
+
+def test_the_same_message_twice_gives_one_record_and_one_event():
     message = event("twice")
     world = World(Provider([DOG])).send(message, message)
-    assert world.queue.done == ["delivered", "duplicate"]
-    assert (len(world.posts.posts), len(world.reports.calls), world.provider.calls) == (1, 1, ["text"])
+    assert world.queue.done == ["published", "duplicate"]
+    assert (len(world.posts.posts), len(world.publisher.calls), world.provider.calls) == (1, 1, ["text"])
 
 
 def test_an_irrelevant_post_is_not_analysed_twice():
     message = event("bicycle", "Vendo bicicleta.")
-    world = World(Provider([{**DOG, "relevant": False, "species": None}])).send(message, message)
-    assert world.queue.done == ["not_relevant", "duplicate"] and world.provider.calls == ["text"]
+    world = World(Provider([{**DOG, "relevant": False, "species": None, "type": None}])).send(message, message)
+    assert world.queue.done == ["irrelevant", "duplicate"] and world.provider.calls == ["text"]
 
 
 def test_an_irrelevant_text_does_not_pay_for_the_photo():
@@ -91,12 +175,12 @@ def test_a_provider_that_always_fails_ends_in_the_dead_letter_queue(failure):
     assert world.queue.delays == [10, 20, 40, 80]
     [(_, reason)] = world.queue.dead_letters
     assert reason.endswith("after 5 attempts")
-    assert len(world.provider.calls) == 5 and not world.posts.posts and not world.reports.calls
+    assert len(world.provider.calls) == 5 and not world.posts.posts and not world.publisher.calls
 
 
 def test_a_provider_that_recovers_delivers_once():
     world = World(Provider([TransientFailure("timeout"), "not json", DOG])).send(event("recovers"))
-    assert world.queue.done == ["delivered"] and len(world.reports.calls) == 1
+    assert world.queue.done == ["published"] and len(world.publisher.calls) == 1
 
 
 def test_the_wait_of_the_provider_is_respected_up_to_a_maximum():
@@ -109,27 +193,27 @@ def test_a_permanent_rejection_is_not_retried():
     assert world.queue.delays == [] and world.queue.dead_letters[0][1] == "provider_rejected"
 
 
-def test_a_failed_delivery_does_not_pay_for_the_model_again():
-    world = World(Provider([DOG]), Reports([TransientFailure("503"), TransientFailure("503")])).send(event("slow reports"))
-    assert world.queue.done == ["delivered"] and world.provider.calls == ["text"]
+def test_a_failed_publication_does_not_pay_for_the_model_again():
+    world = World(Provider([DOG]), Publisher([TransientFailure("503"), TransientFailure("503")])).send(event("slow reports"))
+    assert world.queue.done == ["published"] and world.provider.calls == ["text"]
 
 
-def test_a_timeout_after_reports_saved_gives_one_report():
+def test_a_timeout_after_the_broker_saved_gives_one_event():
     lost = TransientFailure("timeout")
     lost.after_saving = True
-    world = World(Provider([DOG]), Reports([lost])).send(event("lost answer"))
-    assert world.queue.done == ["delivered"]
-    assert len(world.reports.calls) == 2 and len(set(world.reports.calls)) == 1 and len(world.reports.reports) == 1
+    world = World(Provider([DOG]), Publisher([lost])).send(event("lost answer"))
+    assert world.queue.done == ["published"]
+    assert len(world.publisher.calls) == 2 and len(set(world.publisher.calls)) == 1 and len(world.publisher.events) == 1
 
 
 def test_the_daily_limit_waits_for_the_next_day_without_using_attempts():
-    world = World(Provider([DOG]), limits=Limits(daily_calls=1)).send(event("first"), event("second"))
-    assert world.queue.done == ["delivered"] and not world.queue.dead_letters
+    world = World(Provider([DOG]), limits=Limits(daily_calls=1)).send(event("first"), event("second", "Perro perdido ayer."))
+    assert world.queue.done == ["published"] and not world.queue.dead_letters
     [(message, reason, delay)] = world.queue.waiting
     assert (reason, delay) == ("daily_limit", 2 * 3600)
     world.clock.advance(delay)
     world.send(message)
-    assert world.queue.done == ["delivered", "delivered"]
+    assert world.queue.done == ["published", "published"]
 
 
 def test_an_image_that_changed_is_rejected_before_the_model():

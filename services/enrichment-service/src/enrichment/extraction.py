@@ -5,11 +5,14 @@ from typing import Annotated, Generic, TypeVar
 
 from pydantic import Field, StrictBool, ValidationError
 
-from .domain import Animal, Attributed, Colors, Frozen, Location, ReportType, Sex, ShortText, Source, Species
+from .domain import (Animal, Attributed, Colors, Description, Evidence, EvidenceKind, Frozen, Location, Relevance, ReportType, Sex,
+                     ShortText, Source, Species, Status)
 from .ports import TransientFailure
 from .privacy import has_contact_data
 
 T = TypeVar("T")
+PLACEHOLDER = re.compile(r"\[[A-ZÁÉÍÓÚÑ]+_ELIMINAD[OA]\]")
+REVIEW_BELOW = 0.7
 Confidence = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
 
@@ -27,6 +30,7 @@ class Seen(Frozen, Generic[T]):
 
 class TextAnswer(Frozen):
     relevant: StrictBool
+    relevanceConfidence: Confidence
     type: Quoted[ReportType] | None
     species: Quoted[Species] | None
     sex: Quoted[Sex] | None
@@ -34,6 +38,7 @@ class TextAnswer(Frozen):
     colors: Quoted[Colors] | None
     ageRange: Quoted[ShortText] | None
     location: Quoted[Location] | None
+    description: Quoted[Description] | None
 
 
 class ImageAnswer(Frozen):
@@ -77,28 +82,63 @@ def _says(post: str, quote: str) -> bool:
 def _quoted(field: Quoted | None, post: str) -> Attributed:
     if field is None or not _says(post, field.evidence):
         return Attributed.unknown()
-    return Attributed(value=field.value, source=Source.AI, confidence=field.confidence)
+    return Attributed(value=field.value, source=Source.AI, confidence=field.confidence,
+                      evidence=Evidence(kind=EvidenceKind.TEXT, quote=field.evidence))
 
 
 def _seen(field: Seen | None) -> Attributed:
-    return Attributed.unknown() if field is None else Attributed(value=field.value, source=Source.AI, confidence=field.confidence)
+    if field is None:
+        return Attributed.unknown()
+    return Attributed(value=field.value, source=Source.AI, confidence=field.confidence, evidence=Evidence(kind=EvidenceKind.IMAGE))
 
 
-def combine(post: str, text: TextAnswer | None, image: ImageAnswer | None) -> Animal | None:
+def _invents(description: str, post: str) -> bool:
+    """A number or a proper name that the post does not have. The first word of a sentence is not a name."""
+    known = set(_plain(post).split())
+    names = re.findall(r"(?<![.!?] )(?<!^)\b[A-ZÁÉÍÓÚÑ]\w+", description)
+    numbers = re.findall(r"\d+", description)
+    return bool(PLACEHOLDER.search(description)) or any(_plain(word) not in known for word in names + numbers)
+
+
+def combine(post: str, text: TextAnswer | None, image: ImageAnswer | None) -> tuple[Animal, list[str]]:
     """The text wins, because its author knows the animal. The photo only fills what the text does not say."""
-    if text is not None and not text.relevant:
-        return None
     seen = image if image is not None and image.animalPresent else None
-    if text is None and seen is None:
-        return None
     said = {name: _quoted(getattr(text, name), post) if text else Attributed.unknown() for name in Animal.model_fields}
     # A place is a fact: it must be in the post with its own words, not only be supported by other words.
     if said["location"].value is not None and not _says(post, said["location"].value):
         said["location"] = Attributed.unknown()
+    if said["description"].value is not None and _invents(said["description"].value, post):
+        said["description"] = Attributed.unknown()
     shown = {name: _seen(getattr(seen, name)) if seen else Attributed.unknown() for name in ("species", "size", "colors")}
     conflict = None not in (said["species"].value, shown["species"].value) and said["species"].value != shown["species"].value
     result = {name: field if field.value is not None or name not in shown else shown[name] for name, field in said.items()}
     if conflict:
         # Nobody knows which one is right, or whether the photo shows the animal of the post.
         result.update(species=Attributed.unknown(), size=said["size"], colors=said["colors"])
-    return Animal.model_validate({name: field.model_dump() for name, field in result.items()})
+    return Animal.model_validate({name: field.model_dump() for name, field in result.items()}), ["species_conflict"] if conflict else []
+
+
+def relevance(text: TextAnswer | None, image: ImageAnswer | None) -> Relevance:
+    if text is not None:
+        return Relevance(relevant=text.relevant, confidence=text.relevanceConfidence)
+    if image is not None and image.animalPresent:
+        return Relevance(relevant=True, confidence=image.species.confidence if image.species else 0)
+    return Relevance(relevant=False, confidence=0)  # a photo without a visible animal does not prove that the post is irrelevant
+
+
+def classify(judged: Relevance, animal: Animal, doubts: list[str], truncated: bool) -> tuple[Status, tuple[str, ...]]:
+    """Only a clear answer rejects a post. Every doubt goes to a person."""
+    if not judged.relevant and judged.confidence >= REVIEW_BELOW:
+        return Status.IRRELEVANT, ()
+    reasons = list(doubts)
+    if not judged.relevant or judged.confidence < REVIEW_BELOW:
+        reasons.append("uncertain_relevance")
+    for name in ("type", "species"):
+        field = getattr(animal, name)
+        if field.value is None:
+            reasons.append(f"unknown_{name}")
+        elif field.confidence < REVIEW_BELOW:
+            reasons.append(f"uncertain_{name}")
+    if truncated:
+        reasons.append("text_truncated")
+    return (Status.NEEDS_REVIEW, tuple(reasons)) if reasons else (Status.READY, ())

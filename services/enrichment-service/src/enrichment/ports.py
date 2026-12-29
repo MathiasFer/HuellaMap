@@ -19,7 +19,7 @@ class PermanentFailure(Exception):
 
 class ModelProvider(Protocol):
     """Returns the raw JSON of the model. The core validates it, so no adapter can skip that."""
-    name: str
+    name: str  # changes with the model or the prompt, because it is part of the key of a stored analysis
 
     def read_text(self, text: str, timeout: float) -> str: ...
 
@@ -36,14 +36,22 @@ class PostStore(Protocol):
     def add(self, post: EnrichedPost) -> EnrichedPost:
         """Store it unless the post exists. Returns the stored one, atomically."""
 
-    def is_delivered(self, post_id: UUID) -> bool: ...
+    def is_published(self, post_id: UUID) -> bool: ...
 
-    def mark_delivered(self, post_id: UUID, report_reference: str) -> None: ...
+    def mark_published(self, post_id: UUID) -> None: ...
 
 
-class ReportsDelivery(Protocol):
-    def deliver(self, post: EnrichedPost, idempotency_key: str) -> str:
-        """The same key must always give the same reference and one effect."""
+class AnalysisStore(Protocol):
+    """Valid answers of the models by content. This is exact reuse: similar posts belong to HM-72."""
+
+    def get_analysis(self, key: str) -> str | None: ...
+
+    def put_analysis(self, key: str, answer: str) -> None: ...
+
+
+class EnrichedPublisher(Protocol):
+    def publish(self, event: dict) -> None:
+        """Gives the post to the next stage, deduplication. Returns only when the broker has it."""
 
 
 class UsageCounter(Protocol):

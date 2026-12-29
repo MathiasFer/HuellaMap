@@ -1,36 +1,52 @@
-# Enrichment Service (HM-60, in progress)
+# Enrichment Service (HM-60)
 
-Turns a sanitized post into a record with type, species, sex, size, colors, age and place. Each field has a value, a source
-(`SOURCE`, `AI` or `NONE`) and a confidence. What the post does not say stays unknown.
+Turns a collected post into a record with type, species, sex, size, colors, age, place and description. Each field has a value, a source, a
+confidence and its evidence. What the post does not say stays unknown.
 
-## State
-
-| Part | State |
-|---|---|
-| Validation of the message, extraction, merge, retries, daily limit and idempotency | Done, with mocks |
-| FastAPI and OpenAPI, RabbitMQ (HM-53), MongoDB, S3, model provider, Docker and Compose | Pending |
-| Delivery to Reports | Waits for a decision: [proposal](../../docs/hm-60-reports-integration-proposal.md) |
-| CI | Pending. HM-58 adds the pipelines of the new services |
-
-The input is a [provisional contract](../../contracts/events/scraper/README.md).
+Input: [`post.collected`](../../contracts/events/scraper/README.md). Output: [`post.enriched`](../../contracts/events/enrichment/README.md). Both are drafts.
+It does not write to Reports: deduplication (HM-72) and the review of a person come first. It does not create embeddings.
 
 ## Rules
 
-- The text model must quote the words of the post that support each value. Without a real quote the value becomes unknown. A place must be written in the post.
-- A photo only gives species, size and colors, and only when the text does not say them. If the species disagree, the species is unknown and the photo is not used.
-- An invalid answer of a model is retried and stores nothing. After five attempts the message goes to the dead-letter queue.
-- The record is stored before the delivery, so a failed delivery does not pay for the model again. The delivery always uses the post id as its idempotency key.
-- When the daily limit is reached the message waits for the next UTC day, without using an attempt.
-- The text of the post is not stored. A text with a phone, an email or a link is rejected before it reaches the model.
+- **Relevance:** only a clear "not about an animal" (confidence of 0.7 or more) rejects a post. A doubt goes to review.
+- **Review:** a post is `NEEDS_REVIEW` when its type or species are unknown or below 0.7, when the photo contradicts the text, when its relevance is
+  doubtful or when its text was cut. The reasons are stored.
+- **Evidence:** the text model must quote the post. Without a real quote the value becomes unknown. A place must be written in the post. A description cannot
+  add numbers or proper names.
+- **Photos** only give species, size and colors, and only when the text does not say them.
+- **Same content, same model, same instructions:** the stored analysis is reused, for 90 days. Only exact content: similar posts belong to HM-72.
+- **Failures:** an invalid answer stores nothing. Five attempts, then the dead-letter queue. The daily limit waits for the next UTC day without using an attempt.
+- **Idempotency:** one record and one event for each post, also when a worker dies in the middle.
+- A text with a phone, an email or a link is rejected before it reaches the model. The whole text is not stored, only the quotes.
 
-The core returns `Done`, `Retry` or `DeadLetter`; the RabbitMQ consumer will only follow that decision.
+## Run
+
+```
+docker compose up -d --build        # worker, API in http://localhost:8100/docs, MongoDB, RabbitMQ and S3
+```
+
+It starts with `local-rules`, which knows a few words and sends everything to review. It is not a model. For Groq set `ENRICHMENT_MODEL_PROVIDER=groq` and
+`LOCAL_GROQ_API_KEY` in the environment: **the sanitized texts and photos are then sent to that company.**
+
+| Variable | Use |
+|---|---|
+| `MODEL_PROVIDER` | `groq` or `local-rules`. No default |
+| `GROQ_API_KEY`, `GROQ_TEXT_MODEL`, `GROQ_VISION_MODEL` | The models are by default the one of Reports |
+| `DAILY_MODEL_CALLS`, `MAX_ATTEMPTS`, `MODEL_TIMEOUT_SECONDS` | 200, 5 and 20 |
+| `MONGODB_URL`, `MONGODB_DATABASE`, `S3_BUCKET`, `S3_ENDPOINT_URL` | Storage |
+| `RABBITMQ_URL`, `ENRICHMENT_QUEUE`, `*_ROUTE` | No default: see the [handoff](../../docs/hm-59-hm-60-messaging-handoff.md) |
+| `OIDC_ISSUER_URI`, `OIDC_JWKS_URI`, `OIDC_AUDIENCE` | Session of the API. Only `ADMIN` reads the records. The audience `enrichment-service` does not exist in Keycloak yet |
 
 ## Tests
 
 ```
 python -m venv .venv
 .venv/Scripts/python -m pip install -e ".[test]"
-.venv/Scripts/python -m pytest
+.venv/Scripts/python -m pytest                        # without network or services
+
+docker compose up -d --wait database broker storage
+ENRICHMENT_INTEGRATION=1 .venv/Scripts/python -m pytest tests/test_integration.py
 ```
 
-They need no network, broker or database. The 20 fixtures use a mocked model: they prove the rules above, **not how well a real model reads posts**.
+The model is always a mock: the tests prove the rules above, **not how well a real model reads posts, and no call to Groq has been made yet**. CI does not run
+them until HM-58.

@@ -1,0 +1,91 @@
+# Local development. The credentials are only for this computer, and the queues are not those of HM-53.
+name: huellamap-enrichment
+x-enrichment: &enrichment
+  build: .
+  image: huellamap/enrichment:local
+  environment: &environment
+    MONGODB_URL: mongodb://enrichment:enrichment-local-only@database:27017/?authSource=admin
+    RABBITMQ_URL: amqp://enrichment:enrichment-local-only@broker:5672/
+    ENRICHMENT_QUEUE: local.work
+    RETRY_ROUTE: local:retry
+    WAIT_ROUTE: local:wait
+    DEAD_LETTER_ROUTE: local:dead
+    ENRICHED_ROUTE: local:enriched
+    MODEL_PROVIDER: ${ENRICHMENT_MODEL_PROVIDER:-local-rules}
+    GROQ_API_KEY: ${LOCAL_GROQ_API_KEY:-}
+    S3_BUCKET: huellamap-raw-posts
+    S3_ENDPOINT_URL: ${ENRICHMENT_S3_URL:-http://storage:5000}
+    AWS_ACCESS_KEY_ID: huellamap-local
+    AWS_SECRET_ACCESS_KEY: huellamap-local-storage-only
+    AWS_DEFAULT_REGION: us-east-1
+    OIDC_ISSUER_URI: ${OIDC_ISSUER_URI:-http://localhost:8180/auth/realms/huellamap}
+    OIDC_JWKS_URI: ${OIDC_JWKS_URI:-}
+
+services:
+  database:
+    image: mongo:8.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: enrichment
+      MONGO_INITDB_ROOT_PASSWORD: enrichment-local-only
+    ports:
+      - "127.0.0.1:${ENRICHMENT_DATABASE_PORT:-27059}:27017"
+    volumes:
+      - enrichment-database:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  broker:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: enrichment
+      RABBITMQ_DEFAULT_PASS: enrichment-local-only
+    ports:
+      - "127.0.0.1:${ENRICHMENT_BROKER_PORT:-5689}:5672"
+      - "127.0.0.1:${ENRICHMENT_BROKER_UI_PORT:-15689}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  storage:
+    image: chrislusf/seaweedfs:4.22
+    command: ["mini", "-dir=/data", "-s3.port=5000"]
+    environment:
+      AWS_ACCESS_KEY_ID: huellamap-local
+      AWS_SECRET_ACCESS_KEY: huellamap-local-storage-only
+    ports:
+      - "127.0.0.1:${ENRICHMENT_STORAGE_PORT:-8369}:5000"
+
+  topology:
+    <<: *enrichment
+    command: ["python", "/dev-tools/topology.py"]
+    volumes:
+      - ./dev:/dev-tools:ro
+    depends_on:
+      broker:
+        condition: service_healthy
+
+  worker:
+    <<: *enrichment
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+      topology:
+        condition: service_completed_successfully
+
+  api:
+    <<: *enrichment
+    command: ["uvicorn", "enrichment.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:${ENRICHMENT_API_PORT:-8100}:8080"
+    depends_on:
+      database:
+        condition: service_healthy
+
+volumes:
+  enrichment-database:

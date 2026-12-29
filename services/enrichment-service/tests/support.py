@@ -12,15 +12,18 @@ PHOTO = b"synthetic photo"
 
 
 def event(name, text="Perro perdido.", photo=False):
-    """What the mock Scraper sends."""
-    url = "https://example.org/posts/" + name.replace(" ", "-").replace(",", "")
-    post = str(uuid5(NAMESPACE_URL, url))
-    images = [{"objectKey": f"raw-posts/{post}/1.jpg", "contentType": "image/jpeg", "sizeBytes": len(PHOTO),
-               "sha256": hashlib.sha256(PHOTO).hexdigest()}] if photo else []
-    return {"eventId": str(uuid5(NAMESPACE_URL, url + "/event")), "eventType": "RawPostScraped", "aggregateId": post,
+    """What the Scraper sends."""
+    url = "https://www.facebook.com/groups/1/posts/" + name.replace(" ", "-").replace(",", "")
+    post, sha = str(uuid5(NAMESPACE_URL, url)), hashlib.sha256(PHOTO).hexdigest()
+    images = [{"objectKey": f"raw-posts/{sha}.jpg", "contentType": "image/jpeg", "sizeBytes": len(PHOTO), "sha256": sha}] if photo else []
+    return {"eventId": str(uuid5(NAMESPACE_URL, url + "/event")), "eventType": "post.collected", "aggregateId": post,
             "occurredAt": "2026-12-28T15:00:00Z",
             "payload": {"schemaVersion": 1, "postId": post, "correlationId": str(uuid5(NAMESPACE_URL, url + "/run")),
-                        "source": "synthetic-page", "sourceUrl": url, "text": text, "images": images, "sanitizerVersion": "1"}}
+                        "source": {"platform": "FACEBOOK", "type": "GROUP", "monitored": True, "name": "Mascotas de ejemplo"},
+                        "sourceUrl": url, "postedAt": "2026-12-28T14:30:00Z", "collectedAt": "2026-12-28T14:40:00Z",
+                        "sharedIn": [{"name": "Otro grupo", "url": url + "/shared", "sharedAt": "2026-12-28T14:35:00Z"}],
+                        "text": text, "textTruncated": False, "images": images, "imageCount": len(images),
+                        "sanitizer": {"version": "2", "redacted": []}}}
 
 
 def body(event):
@@ -61,21 +64,19 @@ class Images:
         return self.content
 
 
-class Reports:
-    """Mock of the proposed contract: the same key gives the same report."""
+class Publisher:
+    """Mock of the next stage: the same event has one effect."""
 
     def __init__(self, failures=()):
-        self.failures, self.calls, self.reports = list(failures), [], {}
+        self.failures, self.calls, self.events = list(failures), [], {}
 
-    def deliver(self, post, idempotency_key):
-        self.calls.append(idempotency_key)
+    def publish(self, event):
+        self.calls.append(event["eventId"])
         failure = self.failures.pop(0) if self.failures else None
-        if failure is not None and not getattr(failure, "after_saving", False):
-            raise failure
-        reference = self.reports.setdefault(idempotency_key, (f"report-{len(self.reports) + 1}", post))[0]
+        if failure is None or getattr(failure, "after_saving", False):
+            self.events.setdefault(event["eventId"], event)
         if failure is not None:
             raise failure
-        return reference
 
 
 class Clock:
@@ -90,10 +91,10 @@ class Clock:
 
 
 class World:
-    def __init__(self, provider, reports=None, limits=Limits()):
-        self.provider, self.reports, self.clock = provider, reports or Reports(), Clock()
+    def __init__(self, provider, publisher=None, limits=Limits()):
+        self.provider, self.publisher, self.clock = provider, publisher or Publisher(), Clock()
         self.posts, self.images = MemoryPosts(), Images()
-        self.queue = MemoryQueue(EnrichPost(provider, self.images, self.posts, self.reports, MemoryUsage(), self.clock, limits))
+        self.queue = MemoryQueue(EnrichPost(provider, self.images, self.posts, self.posts, self.publisher, MemoryUsage(), self.clock, limits))
 
     def send(self, *events):
         for item in events:

@@ -6,7 +6,7 @@ from ..application import DeadLetter, Done, EnrichPost, Retry
 
 class MemoryPosts:
     def __init__(self):
-        self.posts, self.delivered = {}, {}
+        self.posts, self.published, self.analyses = {}, set(), {}
 
     def get(self, post_id):
         return self.posts.get(post_id)
@@ -14,11 +14,17 @@ class MemoryPosts:
     def add(self, post):
         return self.posts.setdefault(post.postId, post)
 
-    def is_delivered(self, post_id):
-        return post_id in self.delivered
+    def is_published(self, post_id):
+        return post_id in self.published
 
-    def mark_delivered(self, post_id, report_reference):
-        self.delivered[post_id] = report_reference
+    def mark_published(self, post_id):
+        self.published.add(post_id)
+
+    def get_analysis(self, key):
+        return self.analyses.get(key)
+
+    def put_analysis(self, key, answer):
+        self.analyses.setdefault(key, answer)
 
 
 class MemoryUsage:
