@@ -6,7 +6,7 @@ from datetime import UTC, datetime, time, timedelta
 from .contract import InvalidMessage, PostImage, RawPost, parse
 from .domain import Attributed, EnrichedPost, Status
 from .events import post_enriched
-from .extraction import REVIEW_BELOW, classify, combine, read_image_answer, read_text_answer, relevance
+from .extraction import REVIEW_BELOW, classify, combine, read_image_answer, read_text_answer, relevance, text_hash
 from .ports import (AnalysisStore, Clock, EnrichedPublisher, ImageStore, ModelProvider, PermanentFailure, PostStore, TransientFailure,
                     UsageCounter)
 
@@ -95,7 +95,7 @@ class EnrichPost:
         return EnrichedPost(
             postId=raw.postId, correlationId=raw.correlationId, source=raw.source, sourceUrl=Attributed.stated(raw.sourceUrl),
             sharedIn=raw.sharedIn, postedAt=Attributed.stated(raw.postedAt), status=status, reviewReasons=reasons, relevance=judged,
-            animal=None if status is Status.IRRELEVANT else animal, images=raw.images, models=(self.provider.name,),
+            animal=None if status is Status.IRRELEVANT else animal, images=raw.images, textHash=text_hash(raw.text), models=(self.provider.name,),
             enrichedAt=self.clock.now())
 
     def _analyse(self, kind: str, content: str, read, ask):

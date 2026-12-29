@@ -57,7 +57,8 @@ class Queues:
 
     def send(self, *messages):
         for message in messages:
-            self.channel.basic_publish(self.prefix, "work", message if isinstance(message, bytes) else body(message))
+            self.channel.basic_publish(self.prefix, "work", message if isinstance(message, bytes) else body(message),
+                                       pika.BasicProperties(message_id="m-1", correlation_id="c-1", headers={"idempotency-key": "k-1"}))
 
     def read(self, name):
         found = []
@@ -107,8 +108,11 @@ def test_after_the_last_attempt_the_reason_goes_to_the_dead_letter_queue(queues,
     message = event("fails")
     queues.send(message, b"not an event")
     work(queues, store, images, Provider([TransientFailure("provider_503")]), max_attempts=3)
-    dead = {sent: properties.headers for properties, sent in queues.read("dead")}
-    assert dead[body(message)] == {"x-attempt": 3, "x-failure-reason": "provider_503 after 3 attempts"}
+    letters = queues.read("dead")
+    # The replay of HM-53 finds a dead letter by its message id and its idempotency key.
+    assert {(properties.message_id, properties.correlation_id) for properties, _ in letters} == {("m-1", "c-1")}
+    dead = {sent: properties.headers for properties, sent in letters}
+    assert dead[body(message)] == {"idempotency-key": "k-1", "x-attempt": 3, "x-failure-reason": "provider_503 after 3 attempts"}
     assert dead[b"not an event"]["x-failure-reason"].startswith("invalid_message") and store.page(None, 10, 0) == ([], 0)
 
 
@@ -116,7 +120,7 @@ def test_the_daily_limit_does_not_hold_the_retries(queues, store, images):
     queues.send(event("one"), event("two", "Perro perdido ayer."))
     work(queues, store, images, Provider([DOG]), daily_calls=1)
     [(properties, _)] = queues.read("wait")
-    assert properties.headers == {"x-attempt": 1, "x-failure-reason": "daily_limit"} and int(properties.expiration) == 7200_000
+    assert properties.headers == {"idempotency-key": "k-1", "x-attempt": 1, "x-failure-reason": "daily_limit"} and int(properties.expiration) == 7200_000
     assert len(queues.read("enriched")) == 1
 
 
