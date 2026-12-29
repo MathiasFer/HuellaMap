@@ -3,6 +3,7 @@
 The second class checks the generated Terraform input with a mocked provider. It needs an initialized clean-platform
 stack and only runs with CLEAN_ACCOUNT_TERRAFORM=1.
 """
+import base64
 import contextlib
 import copy
 import datetime
@@ -67,6 +68,7 @@ class World:
     """AWS accounts, Docker, Terraform and gpg as seen from their command lines."""
 
     def __init__(self):
+        self.backup_versions, self.composite_backups = {}, set()
         self.ignored = {}
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
@@ -333,7 +335,9 @@ class World:
                 host["LaunchTime"] = clean_account.now().isoformat()
         elif operation == "describe-clusters":
             answer = {"clusters": [{"clusterName": name, "status": "ACTIVE"} for name in rest[rest.index("--clusters") + 1:]]
-                      if here["reports"] is not None else []}
+                      if here["reports"] is not None else [],
+                      "failures": [{"arn": name, "reason": "MISSING"} for name in rest[rest.index("--clusters") + 1:]]
+                      if here["reports"] is None else []}
         elif operation == "list-services":
             answer = {"serviceArns": ["huellamap-qa-identity"] if here["reports"] is not None else []}
         elif operation == "update-service":
@@ -368,8 +372,19 @@ class World:
         elif operation == "get-parameters-by-path":
             answer = {"Parameters": [{"Name": name, "Type": "SecureString", "Value": value, "Version": 1}
                                      for name, value in here["parameters"].items() if name.startswith(option["--path"])]}
-        elif operation == "head-object":
-            answer = {"ContentType": buckets[bucket][option["--key"]][1]}
+        elif operation in ("head-object", "get-object"):
+            entry = buckets[bucket].get(option["--key"])
+            if entry is None:
+                return b"Backup object missing", 1
+            contents, content_type = entry
+            answer = {"ContentType": content_type}
+            if "--checksum-mode" in rest:
+                answer["VersionId"] = self.backup_versions.get(option["--key"], "v1")
+                if option["--key"] not in self.composite_backups:
+                    answer.update(ChecksumType="FULL_OBJECT",
+                                  ChecksumSHA256=base64.b64encode(hashlib.sha256(contents).digest()).decode())
+            if operation == "get-object":
+                Path(rest[-1]).write_bytes(contents)
         elif operation == "get-public-access-block":
             answer = {"PublicAccessBlockConfiguration": dict.fromkeys("abcd", True)}
         elif operation == "get-bucket-encryption":
@@ -440,7 +455,7 @@ class World:
             answer = {"tasks": [{"taskArn": name}], "failures": []}
         elif operation == "describe-tasks":
             names = ("fetch", "bootstrap", "dump", "upload", "rds-ca", "reconcile")
-            answer = {"tasks": [{"lastStatus": "RUNNING" if task in here["running"] else "DEACTIVATING" if task == "draining" else "STOPPED",
+            answer = {"tasks": [{"taskArn": task, "lastStatus": "RUNNING" if task in here["running"] else "DEACTIVATING" if task == "draining" and here["stopping"] else "STOPPED",
                                  "containers": [{"name": name, "exitCode": 0} for name in names]}
                                 for task in rest[rest.index("--tasks") + 1:]]}
             here["stopping"] = max(0, here["stopping"] - 1)
@@ -708,12 +723,15 @@ class CleanAccountTest(unittest.TestCase):
         here = self.world.accounts[FIRST]
         applied, here["running"] = len(self.world.applied), ["task"]
         folder = self.root / "one"
+        with self.assertRaisesRegex(SystemExit, "Shutdown is unconfirmed"):
+            self.run_main("backup", FIRST, "--output", folder)
+        self.assertFalse(folder.exists())
+        here["running"] = []
         self.run_main("backup", FIRST, "--output", folder)
         self.assertEqual(len(self.world.applied), applied)
         self.assertEqual(here["power"], [], "a running database is not stopped")
-        self.assertIn("WARNING: 2 service tasks", self.output)
         manifest = json.loads((folder / "backup.json").read_text(encoding="utf-8"))
-        self.assertEqual((manifest["release"], manifest["quiesced"]), ("qa-sealed", False))
+        self.assertEqual((manifest["release"], manifest["quiesced"]), ("qa-sealed", True))
         stored = {key.split("/", 1)[1]: data for key, (data, _) in here["buckets"][f"huellamap-backups-qa-{FIRST}"].items()}
         self.assertEqual(stored, {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()})
         self.assertEqual({name for name in stored if name.startswith("tfstate/")}, {
@@ -953,6 +971,124 @@ class DisposableTest(CleanAccountTest):
             self.down()
         self.assertEqual((len(here["snapshots"]), self.world.destroyed), (snapshots, destroyed))
 
+    def test_task_shutdown_requires_explicit_stopped_status_after_partial_responses(self):
+        account = clean_account.Account("qa", FIRST)
+        cluster = f"{account.names}-reports"
+        reply = {"tasks": [], "failures": []}
+        listed = ["task"]
+
+        def aws(_service, operation, *args):
+            if operation == "describe-clusters":
+                return {"clusters": [{"clusterName": cluster}],
+                        "failures": [{"arn": name, "reason": "MISSING"} for name in args[1:] if name != cluster]}
+            if operation == "list-tasks":
+                return {"taskArns": listed if args[-1] == "RUNNING" else []}
+            self.assertEqual(args[-1], "task")
+            return reply
+
+        with patch.object(account, "aws", side_effect=aws):
+            self.assertEqual(account.running_tasks(), 1)
+            listed.clear()
+            reply["failures"] = [{"arn": "task", "reason": "MISSING"}]
+            self.assertEqual(account.running_tasks(), 1)
+            reply["tasks"] = [{"taskArn": "task", "lastStatus": "STOPPED"}]
+            self.assertEqual(account.running_tasks(), 1)
+            reply["failures"].clear()
+            self.assertEqual(account.running_tasks(), 0)
+
+    def test_teardown_rechecks_checksum_and_version_after_confirmation(self):
+        for change, error in (("checksum", "checksum mismatch"), ("version", "version changed"),
+                              ("multipart", "checksum or version mismatch")):
+            with self.subTest(change=change):
+                self.install()
+                original = clean_account.Account.confirm
+
+                def confirm(account, message):
+                    original(account, message)
+                    if message != "Destroy them?":
+                        return
+                    key = f"{account.state['recovery']['stamp']}/db/reports.dump.gpg"
+                    bucket = self.here["buckets"][account.backups]
+                    if change == "version":
+                        self.world.backup_versions[key] = "v2"
+                    else:
+                        contents, kind = bucket[key]
+                        bucket[key] = (bytes([contents[0] ^ 1]) + contents[1:], kind)
+                        if change == "multipart":
+                            self.world.composite_backups.add(key)
+
+                with patch.object(clean_account.Account, "confirm", confirm):
+                    self.refused(error)
+                self.assertFalse(self.progress().get("destroying"))
+                self.world.backup_versions.clear()
+                self.world.composite_backups.clear()
+                self.run_main("up", FIRST)
+
+    def test_teardown_accepts_legacy_recovery_without_recorded_versions(self):
+        self.install()
+        confirm = clean_account.Account.confirm
+
+        def use_legacy_recovery(account, message):
+            confirm(account, message)
+            if message == "Destroy them?":
+                recovery = account.state["recovery"]
+                recovery.pop("versions")
+                for name in ("backup.json", "db/reports.dump.gpg"):
+                    key = f"{recovery['stamp']}/{name}"
+                    self.world.backup_versions[key] = None
+                    self.world.composite_backups.add(key)
+
+        with patch.object(clean_account.Account, "confirm", use_legacy_recovery):
+            self.assertEqual(self.down(), 0)
+        self.assertEqual(self.world.destroyed, 1)
+
+    def test_interruption_during_final_backup_verification_preserves_deletion_protection(self):
+        self.install()
+        approved = False
+        confirm = clean_account.Account.confirm
+        verify = clean_account.Account.verify_backup_object
+
+        def approve(account, message):
+            nonlocal approved
+            confirm(account, message)
+            approved = approved or message == "Destroy them?"
+
+        def interrupt(account, stamp, name, *args, **kwargs):
+            if approved and name == "db/reports.dump.gpg":
+                raise Interrupted
+            return verify(account, stamp, name, *args, **kwargs)
+
+        with (patch.object(clean_account.Account, "confirm", approve),
+              patch.object(clean_account.Account, "verify_backup_object", interrupt),
+              self.assertRaises(Interrupted)):
+            self.down()
+        self.assertTrue(approved)
+        self.assertEqual(self.world.destroyed, 0)
+        self.assertTrue(self.final(FIRST)["postgres_rds"].get("deletion_protection", True))
+        self.assertFalse(self.progress().get("destroying"))
+        stamp = self.progress()["recovery"]["stamp"]
+        self.assertEqual(self.down(), 0)
+        self.assertEqual(self.progress()["recovery"]["stamp"], stamp)
+        self.assertEqual(self.world.destroyed, 1)
+
+    def test_photo_keys_round_trip_without_collisions_and_legacy_restore_still_works(self):
+        folder = self.backup()
+        source = self.world.accounts[SECOND]["buckets"][f"huellamap-photos-qa-{SECOND}"]
+        objects = {"reports/a__b.jpg": (b"flat", "image/jpeg"),
+                   "reports/a/b.jpg": (b"nested", "image/png"),
+                   "reports/á.metadata.json": (b"suffix", "image/jpeg")}
+        self.world.active = SECOND
+        source.update(objects)
+        folder = folder.parent / "colliding-photos"
+        self.run_main("backup", SECOND, "--output", folder)
+        source.clear()
+        vault = clean_account.Vault(folder)
+        vault.write("s3-reports/reports__legacy.jpg", b"legacy")
+        vault.write("s3-reports/reports__legacy.jpg.metadata.json", b'{"ContentType":"image/jpeg"}')
+        clean_account.Account("qa", SECOND).restore_photos(vault)
+        self.assertEqual(source, {**objects, "reports/legacy.jpg": (b"legacy", "image/jpeg"),
+                                  "reports/1/photo.jpg": (b"photo", "image/jpeg")})
+
     def test_the_organization_role_uses_the_realm_task(self):
         self.install()
         here = self.world.accounts[FIRST]
@@ -1053,13 +1189,14 @@ class DisposableTest(CleanAccountTest):
         upload = clean_account.Account.upload_backup
 
         def lost(account, folder, stamp):
-            upload(account, folder, stamp)
+            versions = upload(account, folder, stamp)
             self.here["buckets"][account.backups].pop(f"{stamp}/db/reports.dump.gpg")
+            return versions
         with patch.object(clean_account.Account, "upload_backup", lost):
-            self.refused("in S3 is not complete")
+            self.refused("aws --region .* failed")
         # A writer that starts during the backup.
         with patch.object(clean_account.Account, "quiesce", lambda account: self.here["running"].append("task")):
-            self.refused("service started during the backup")
+            self.refused("Shutdown is unconfirmed")
         # The logs could not be saved.
         self.here["running"] = []
         with patch.object(clean_account.Account, "preserve_evidence", side_effect=SystemExit("no logs")):
