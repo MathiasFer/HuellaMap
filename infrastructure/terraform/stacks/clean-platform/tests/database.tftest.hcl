@@ -88,3 +88,49 @@ run "bootstrap_task_uses_the_secrets_of_its_environment" {
     error_message = "The task definition is too large."
   }
 }
+
+run "search_role_pilot_uses_separate_qa_secret_references" {
+  command = plan
+  variables {
+    environment = "qa"
+    database_bootstrap = {
+      execution_role_arn    = "arn:aws:iam::222222222222:role/Bootstrap"
+      rds_ca_sha256         = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      search_role_isolation = true
+    }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "222222222222" }
+  }
+
+  assert {
+    condition = {
+      for entry in jsondecode(aws_ecs_task_definition.database_bootstrap["task"].container_definitions)[1].secrets :
+      entry.name => entry.valueFrom if startswith(entry.name, "PASSWORD_SEARCH")
+      } == {
+      PASSWORD_SEARCH_RUNTIME  = "arn:aws:ssm:us-east-1:222222222222:parameter/huellamap/qa/search/db-password"
+      PASSWORD_SEARCH_MIGRATOR = "arn:aws:ssm:us-east-1:222222222222:parameter/huellamap/qa/search/migrator-password"
+    }
+    error_message = "Only the split Search credentials must be injected for the Search pilot."
+  }
+}
+
+run "search_role_pilot_rejects_prod" {
+  command = plan
+  variables {
+    database_bootstrap = {
+      execution_role_arn    = "arn:aws:iam::222222222222:role/Bootstrap"
+      rds_ca_sha256         = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      search_role_isolation = true
+    }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "222222222222" }
+  }
+
+  expect_failures = [aws_security_group.database_bootstrap]
+}

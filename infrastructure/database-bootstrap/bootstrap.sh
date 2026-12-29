@@ -13,6 +13,12 @@ export PGOPTIONS='-c client_min_messages=warning'
 WORK="${WORK:-/work}"
 DATABASES=(keycloak reports search analytics n8n)
 LOGINS=("${DATABASES[@]}" automation_workflow)
+SEARCH_ROLE_ISOLATION="${SEARCH_ROLE_ISOLATION:-0}"
+case "$SEARCH_ROLE_ISOLATION" in
+  0) ;;
+  1) LOGINS=(keycloak reports search_runtime search_migrator analytics n8n automation_workflow) ;;
+  *) echo "Invalid SEARCH_ROLE_ISOLATION" >&2; exit 1 ;;
+esac
 
 fail() { echo "ERROR: $1" >&2; exit 1; }
 admin() { psql -XqAt -v ON_ERROR_STOP=1 -d "$1" "${@:2}"; }
@@ -24,6 +30,7 @@ tables() {
 }
 
 for role in "${LOGINS[@]}"; do password "$role" >/dev/null; done
+[[ "${PGSSLMODE:-}" == verify-full ]] || fail "verify-full is required"
 [[ "$(admin postgres -c 'SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()')" == t ]] || fail "TLS is required"
 
 # The restore writes its checksum in the same transaction, so an interrupted run can be repeated.
@@ -43,8 +50,11 @@ done
 admin postgres -c "GRANT CONNECT ON DATABASE postgres TO CURRENT_USER" \
   -c "REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC"
 
-for role in "${LOGINS[@]}" automation_owner; do
-  login=LOGIN; [[ "$role" != automation_owner ]] || login=NOLOGIN
+ROLE_NAMES=("${LOGINS[@]}" automation_owner)
+if [[ "$SEARCH_ROLE_ISOLATION" == 1 ]]; then ROLE_NAMES+=(search); fi
+for role in "${ROLE_NAMES[@]}"; do
+  login=LOGIN
+  if [[ "$role" == automation_owner || ( "$role" == search && "$SEARCH_ROLE_ISOLATION" == 1 ) ]]; then login=NOLOGIN; fi
   admin postgres <<SQL
 SELECT 'CREATE ROLE $role $login NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION'
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$role') \gexec
@@ -65,6 +75,16 @@ REVOKE CONNECT ON DATABASE $db FROM PUBLIC;
 GRANT CONNECT ON DATABASE $db TO $db;
 SQL
 done
+if [[ "$SEARCH_ROLE_ISOLATION" == 1 ]]; then
+  admin postgres --single-transaction <<'SQL'
+ALTER ROLE search NOLOGIN;
+ALTER ROLE search_runtime LOGIN;
+ALTER ROLE search_migrator LOGIN;
+GRANT CONNECT ON DATABASE search TO search_runtime, search_migrator;
+GRANT search TO search_migrator WITH INHERIT FALSE, SET TRUE;
+ALTER ROLE search_migrator IN DATABASE search SET role TO search;
+SQL
+fi
 admin reports -c "CREATE EXTENSION IF NOT EXISTS postgis"
 admin postgres -c "GRANT CONNECT ON DATABASE n8n TO automation_workflow" -c "GRANT CREATE ON DATABASE n8n TO automation_owner"
 
@@ -84,16 +104,71 @@ done
 base64 -d <<<"${AUTOMATION_SCHEMA:?}" | gzip -d | admin n8n >/dev/null
 admin postgres -c "REVOKE CREATE ON DATABASE n8n FROM automation_owner"
 
+if [[ "$SEARCH_ROLE_ISOLATION" == 1 ]]; then
+  # Existing and new dumps retain the search owner. Run this after restore and after controlled Flyway migrations.
+  admin search --single-transaction <<'SQL'
+REVOKE ALL ON DATABASE search FROM PUBLIC;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO search_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE search REVOKE ALL ON TABLES FROM search_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE search REVOKE ALL ON SEQUENCES FROM search_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE search REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE search REVOKE USAGE ON TYPES FROM PUBLIC;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM search_runtime;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM search_runtime;
+SELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO search_runtime', to_regclass('public.' || name))
+FROM unnest(ARRAY['projection_state','processed_event','index_operation','index_generation',
+                  'generation_barrier','generation_lock','dead_letter_event']) AS names(name)
+WHERE to_regclass('public.' || name) IS NOT NULL \gexec
+SELECT format('GRANT USAGE ON SEQUENCE %s TO search_runtime', seq)
+FROM (
+  SELECT DISTINCT pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) AS seq
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+  WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+    AND has_table_privilege('search_runtime', c.oid, 'INSERT')
+) AS owned_sequences WHERE seq IS NOT NULL \gexec
+SQL
+  [[ "$(admin search -c "SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname <> 'search_runtime'
+      AND pg_has_role('search_runtime', oid, 'MEMBER'))
+    AND NOT has_schema_privilege('search_runtime', 'public', 'CREATE')
+    AND NOT has_database_privilege('search_runtime', 'search', 'TEMP')")" == t ]] || fail "Search runtime has owner privileges"
+fi
+
 # Every application role reaches its own database over TLS, and no other.
 for role in "${LOGINS[@]}"; do
-  own="$role"; [[ "$role" != automation_workflow ]] || own=n8n
+  own="$role"
+  case "$role" in
+    automation_workflow) own=n8n ;;
+    search_runtime|search_migrator) own=search ;;
+  esac
   export PGUSER_APP="$role" PGPASSWORD_APP; PGPASSWORD_APP="$(password "$role")"
   app() { PGUSER="$PGUSER_APP" PGPASSWORD="$PGPASSWORD_APP" psql -XqAt -v ON_ERROR_STOP=1 -d "$own" -c "$1"; }
-  [[ "$(app "SELECT s.ssl AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication)
-    FROM pg_stat_ssl s, pg_roles r WHERE s.pid = pg_backend_pid() AND r.rolname = current_user")" == t ]] || fail "$role has an unexpected session"
+  [[ "$(app "SET ROLE NONE; SELECT s.ssl AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+    FROM pg_stat_ssl s, pg_roles r WHERE s.pid = pg_backend_pid() AND r.rolname = session_user")" == t ]] || fail "$role has an unexpected session"
   reachable="$(app "SELECT string_agg(datname, ',') FROM pg_database
-    WHERE datallowconn AND has_database_privilege(current_user, datname, 'CONNECT')")"
+    WHERE datallowconn AND has_database_privilege(session_user, datname, 'CONNECT')")"
   [[ "$reachable" == "$own" ]] || fail "$role can connect to: $reachable"
+  if [[ "$SEARCH_ROLE_ISOLATION" == 1 ]]; then
+    denied=""
+    case "$role" in
+      keycloak) denied=reports ;;
+      reports) denied=keycloak ;;
+      search_runtime) denied=analytics ;;
+    esac
+    if [[ -n "$denied" ]]; then
+      if result="$(PGUSER="$role" PGPASSWORD="$PGPASSWORD_APP" psql -XqAt -d "$denied" -c 'SELECT 1' 2>&1)"; then
+        fail "Cross-database login unexpectedly succeeded for $role"
+      fi
+      [[ "$result" == *"permission denied for database"* ]] || fail "Cross-database denial could not be verified for $role"
+    fi
+    if [[ "$role" == search_runtime ]]; then
+      if result="$(PGSSLMODE=disable PGUSER="$role" PGPASSWORD="$PGPASSWORD_APP" psql -XqAt -d search -c 'SELECT 1' 2>&1)"; then
+        fail "Search accepted a plaintext connection"
+      fi
+      [[ "$result" == *"no encryption"* || "$result" == *"SSL off"* ]] || fail "Plaintext rejection could not be verified"
+    fi
+  fi
 done
 [[ "$(admin n8n -c "SELECT has_function_privilege('automation_workflow', 'automation.claim_event(uuid,uuid,text,integer,timestamptz)', 'EXECUTE')
   AND NOT has_table_privilege('automation_workflow', 'automation.event_receipt', 'SELECT')")" == t ]] || fail "n8n automation permissions are wrong"
