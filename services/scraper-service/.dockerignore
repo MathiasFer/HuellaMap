@@ -1,0 +1,6 @@
+*
+!pyproject.toml
+!groups.json
+!src
+**/__pycache__
+**/*.egg-info

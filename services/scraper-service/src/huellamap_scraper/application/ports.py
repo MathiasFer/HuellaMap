@@ -1,0 +1,56 @@
+"""Puertos: lo que el caso de uso necesita del exterior."""
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Protocol
+
+from ..domain.models import Post
+
+
+@dataclass
+class GroupFeed:
+    group_id: str
+    group_name: str
+    newest_at: datetime
+    complete: bool  # False = pudo quedar un hueco sin leer
+    discarded: int = 0  # reels, vacías y compartidos cuyo original ya no existe
+    posts: list[Post] = field(default_factory=list)
+
+
+class FeedSource(Protocol):
+    async def read_group(
+        self, group_key: str, monitored: set[str], cutoff_for: Callable[[str], datetime]
+    ) -> GroupFeed:
+        """Lee un grupo hasta la fecha que `cutoff_for` indique para su ID."""
+
+
+class PostRepository(Protocol):
+    def add_new(self, posts: list[Post]) -> int:
+        """Guarda los que no existan (por `Post.identity`) y devuelve cuántos fueron.
+
+        De los que ya existen solo se agregan las veces nuevas que se compartieron.
+        """
+
+    def with_pending_images(self, since: datetime) -> list[Post]:
+        """Recolectados desde `since` y con alguna imagen sin guardar."""
+
+    def update(self, posts: list[Post]) -> None: ...
+
+
+class CheckpointRepository(Protocol):
+    def group_ids(self) -> set[str]: ...
+
+    def last_published_at(self, group_id: str, start_at: datetime) -> datetime | None:
+        """None si el grupo nunca se completó o si se completó con otra fecha inicial."""
+
+    def save(self, group_id: str, start_at: datetime, last_published_at: datetime) -> None: ...
+
+
+class ImageDownloader(Protocol):
+    def download(self, url: str) -> bytes: ...
+
+
+class ImageStorage(Protocol):
+    def exists(self, key: str) -> bool: ...
+
+    def save(self, key: str, content: bytes) -> None: ...

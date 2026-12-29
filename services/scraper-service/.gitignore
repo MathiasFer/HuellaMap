@@ -1,0 +1,9 @@
+# Sesión de Facebook: nunca subir
+cookies.json
+
+data/
+debug_dumps/
+venv/
+__pycache__/
+*.egg-info/
+.vscode/
