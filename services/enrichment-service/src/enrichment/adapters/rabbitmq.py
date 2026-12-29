@@ -36,20 +36,24 @@ class RabbitBroker:
         self._channel.basic_publish(route[0], route[1], body, properties, mandatory=True)
 
     @staticmethod
-    def _properties(attempt: int, reason: str, **options):
-        return pika.BasicProperties(content_type="application/json", delivery_mode=2,
-                                    headers={"x-attempt": attempt, "x-failure-reason": reason[:200]}, **options)
+    def _properties(message, attempt: int, reason: str, **options):
+        """The identity stays: a reviewed dead letter is replayed by its message id and idempotency key."""
+        old = message.properties or pika.BasicProperties()
+        headers = {name: value for name, value in (old.headers or {}).items() if not name.startswith("x-")}  # those are of the broker
+        headers |= {"x-attempt": attempt, "x-failure-reason": reason[:200]}
+        return pika.BasicProperties(content_type="application/json", delivery_mode=2, message_id=old.message_id, type=old.type,
+                                    correlation_id=old.correlation_id, headers=headers, **options)
 
     def acknowledge(self, message):
         self._channel.basic_ack(message.tag)
 
     def retry(self, message, delay, next_attempt, reason, long_wait):
-        properties = self._properties(next_attempt, reason, expiration=str(int(delay * 1000)))
+        properties = self._properties(message, next_attempt, reason, expiration=str(int(delay * 1000)))
         self._send(self._routes.wait if long_wait else self._routes.retry, message.body, properties)
         self.acknowledge(message)  # a crash before this repeats the message, and the post id makes that harmless
 
     def dead_letter(self, message, reason):
-        self._send(self._routes.dead_letter, message.body, self._properties(message.attempt, reason))
+        self._send(self._routes.dead_letter, message.body, self._properties(message, message.attempt, reason))
         self.acknowledge(message)
 
     def publish(self, event):
@@ -63,7 +67,7 @@ class RabbitBroker:
             if method is None:
                 break
             attempt = (properties.headers or {}).get("x-attempt", 1)
-            consume(handler, self, Message(body, attempt if isinstance(attempt, int) and attempt > 0 else 1, method.delivery_tag))
+            consume(handler, self, Message(body, attempt if isinstance(attempt, int) and attempt > 0 else 1, method.delivery_tag, properties))
         self._channel.cancel()
 
     def stop(self) -> None:

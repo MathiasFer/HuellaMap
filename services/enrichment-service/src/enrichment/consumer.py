@@ -13,6 +13,7 @@ class Message:
     body: bytes
     attempt: int
     tag: object
+    properties: object = None  # of the broker, to keep the identity of the message when it moves to another queue
 
 
 class Broker(Protocol):
