@@ -1,113 +1,71 @@
-# Proposal: deliver enriched posts to Reports
+# External reports: from a post to Reports
 
-**Draft of 2026-12-29 for the owner. Nothing of it is implemented and Reports has not changed.** Issue: HM-60 (#198).
+**Decisions of the owner, 2026-12-29. The scope of the change in Reports is still a proposal and nothing of it is implemented.** It needs its own issue.
+This replaces the draft of 2026-12-28, where every post needed the approval of a person.
 
-## Recommendation
+## Decided
 
-Reports receives each post as a **candidate**, in its own table, and never as a report. An administrator reviews it. Only an approval creates a
-normal report.
-
-This keeps the required columns, the v2 events, Search and Analytics as they are, because a candidate is not a report and produces no event.
-
-| Alternative | Why not |
+| Topic | Decision |
 |---|---|
-| `POST /api/reports` as it is | Publishes at once, records every field as `USER`, loses the confidence, forces values that nobody knows, and a retry can duplicate |
-| A new `PENDING` status in `reports` | Needs optional columns and touches every query, the events and both projections. One forgotten filter would publish unreviewed data |
-| Enrichment keeps the candidates and calls Reports after the approval | Moves moderation of reports outside the service that owns them |
+| Automatic publication | A valid, confidently classified and non-duplicate post is published without a person, **once the policy is validated and enabled. It is disabled by default** |
+| Moderation by `ADMIN` | Only exceptions: uncertain classification, suspected duplicate, contradictory data, privacy concern and other special cases |
+| Processing table | Reports keeps every candidate with its result: automatic approval, manual review or rejection |
+| Photographs | Stored and shown through controlled S3 delivery, only when they are authorized and their privacy was reviewed |
+| Attribution | The report shows Facebook as its source, with the link to the original publication |
+| Contact | HuellaMap shows no contact data. It sends the reader to the original publication |
+| Unknown data | An explicit unknown value. Nothing is invented |
 
 ## Flow
 
-1. Enrichment publishes `post.enriched`. Deduplication (HM-72) looks for similar posts and reports, and publishes its result.
-2. The candidate, with its possible duplicates, reaches Reports with `PUT /api/reports/candidates/{postId}` and a service token. **Who sends it is an open
-   question**: see the end.
-3. Reports validates it and stores it as `PENDING`.
-4. An administrator lists the candidates, opens the original link, corrects or completes the fields, and approves or rejects.
-5. The approval creates the report, its provenance, its history and its `ReportCreated` event in one transaction.
+1. Scraper → `post.collected` → Enrichment → `post.enriched` → Deduplication (HM-72) → `post.assessed`, by RabbitMQ.
+2. Reports receives the candidate with its assessment and stores it. The key is `postId`.
+3. Reports applies the publication policy. Its result is one of these:
 
-| Endpoint | Role |
+| Result | When |
 |---|---|
-| `PUT /api/reports/candidates/{postId}` | New role `ENRICHMENT`, only for the service. It gives access to nothing else |
-| `GET /api/reports/candidates`, `GET /api/reports/candidates/{postId}` | `ADMIN` |
-| `POST /api/reports/candidates/{postId}/approve` and `/reject` | `ADMIN` |
+| Published | Every condition of the policy is true and the policy is enabled |
+| Added as a source of an existing report | Confirmed duplicate. No second report is created |
+| Pending review | Any exception, or the policy is disabled |
+| Rejected | By a moderator, with a reason from a closed list |
 
-`SecurityConfig` only recognizes USER, ADMIN and ORGANIZATION today, and any authenticated user can reach an endpoint without its own rule. The new
-paths need explicit rules and negative tests.
+4. A publication creates the report, its provenance, its history and its `ReportCreated` event in one transaction. Kafka and its consumers do not change.
 
-## Decisions by topic
+A FOUND or SIGHTED post that matches a LOST report is a **related incident**. It is published or reviewed as its own report, never discarded.
 
-### Source attribution
+## Conditions for automatic publication
 
-- The candidate keeps the source name, the original link and the date of the post. The approved report keeps a reference to its candidate.
-- The public report shows "Publicación externa" with the link, so nobody thinks that a user of HuellaMap wrote it. This adds one optional object to
-  the public response, whose schema rejects unknown fields today: the OpenAPI document and the web change together.
-- The owner of the report is the service account. The moderator is the actor in the history. The author of the post is never recorded.
-- The event does not change at first. Search and Analytics would see a normal report.
+All of them: policy enabled; `READY` from Enrichment; the assessment is new or related, without uncertain matches; type, species, date and a place that can be put on the map;
+no contact data in any text; a source with a valid authorization. A photo that is not approved does not stop the report: the report is published without it.
 
-### Field confidence
+Before enabling it, on labelled data that was not used to choose the thresholds:
 
-- Each field arrives as `{value, source, confidence, evidence}`, where the evidence is a short quote of the sanitized post or "photo", and the candidate keeps it unchanged.
-- On approval, `report_field_provenance` receives `AI_SUGGESTION` for the values accepted and `USER` for those that the moderator wrote. Both already
-  exist in its constraint. Only an optional `confidence` column is new.
-- Confidence is shown to the moderator, never to the public. **It is what the model says about itself, not a measured probability**, so it cannot approve anything.
-
-### Unknown values
-
-- In a candidate, unknown is `null` with the source `NONE`. It is never `OTHER`, a guess or an empty text.
-- `type` and `species` are required to approve. If the moderator cannot tell, the candidate is rejected.
-- `sex` becomes the existing `UNKNOWN`. For `size`, `ageRange` and `colors` the moderator can choose "Sin especificar", stored with the source `SYSTEM`.
-- The place fills `locality` only. No coordinates are calculated from a text; the moderator can set them.
-- Enrichment proposes a short description and drops it when it adds a number or a proper name that the post does not have. The moderator edits it, or
-  writes it when it is unknown.
-
-### Idempotency
-
-| Case | Response |
+| Criterion | Proposed minimum |
 |---|---|
-| New `postId` | 201 |
-| Same `postId` and same content, in any state | 200 with the current state. Nothing changes |
-| Same `postId` and different content | 409. The first one stays |
+| Labelled real posts, sanitized and reviewed by a person | 200, with at least 30 of each type |
+| Type and species both correct, among those that would be published | 97% |
+| Published posts that are not about a real case | 1% or less |
+| Duplicates that would be published as a second report | 2% or less |
+| Reports with personal data | 0 |
 
-- The primary key is `postId`, and the comparison uses a checksum of the canonical content, which survives the deletion of the content. A retry after
-  a lost answer is therefore safe.
-- Approval changes `PENDING` in the same transaction that creates the report. A second click finds it approved and returns the same report.
-- Two different posts about one animal are the work of HM-72 (#210). Its result is information for the moderator and never merges anything.
+Then a trial period where the policy only records what it would do, and a person compares. The thresholds and the minimums are a proposal.
 
-### Personal data
+## Work in Reports, if the scope is approved
 
-- Reports rejects unknown fields, and phones, emails or links in any text except the source link, although Scraper and Enrichment already check it.
-- The whole text of the post is not sent, only the quotes. The moderator reads it at the original link, which may itself show who wrote it.
-- Rejected or expired candidates lose their content and link. Only `postId`, the checksum, the state and the date remain, so the same post does not come back.
-- Proposed retention: 30 days pending, then expired. An administrator can delete a candidate and its report when someone asks for it.
+- **Data:** table `external_candidate` (state, content checksum, assessment, policy version, reasons, moderator); table `report_source` with one or more links per
+  report; optional `confidence` in the provenance. Only additions.
+- **Unknown values:** `size`, `age_range`, `colors` and `location` are required today, and events v2 and the clients depend on it. They need explicit unknown values without
+  breaking the consumers. This is the largest risk of the change.
+- **Place:** Enrichment gives a place in words. A report needs coordinates: use the geocoding that Reports already has, with an accuracy that matches the place, and review when it is ambiguous.
+- **Repetition:** same `postId` and content: same answer. Same `postId` and other content: 409. Two attempts at once create one report.
+- **Owner:** a service account. The author of the post is never stored.
+- **Photographs:** a copy in the bucket of Reports, with the signed delivery that already exists. **Nothing today checks faces, plates or phone numbers inside a photo**, so until that
+  exists each photo needs a person.
+- **Removal:** when someone asks, delete the report, its photos and its candidate, and keep only `postId` so that it does not return.
+- **Access:** the queue or the service that delivers has its own role. Every new path needs an explicit rule, because today any user reaches a path without one.
+- **Clients:** source label, "Ver publicación original" instead of the contact, and the review screen.
 
-### Moderation
+## Still open
 
-- Nothing is published automatically, whatever its confidence. Rejections need a reason from a closed list: not relevant, wrong data, personal data,
-  duplicated or source removed.
-- States: `PENDING` to `APPROVED`, `REJECTED` or `EXPIRED`. No state goes back.
-- **Photos are not copied in the first version**: their author has not agreed to publish them here. The moderator sees them at the link.
-
-## Work in Reports, if approved
-
-1. Migration V9: table `report_candidate`, optional `candidate_id` in `reports`, optional `confidence` in `report_field_provenance`. Only additions.
-2. Role `ENRICHMENT` and a Keycloak service client with the audience of Reports. It is a new credential, so it needs its own authorization.
-3. Endpoints, OpenAPI and tests: each role, repeated and concurrent deliveries, double approval, unknown values, contact data, and that a candidate never
-   appears in the public list, the events or the projections.
-4. A screen to moderate in the web, in Spanish. Without it approval works only through the API.
-
-It should have its own issue and branch, separate from HM-60. Until then the chain ends in `post.enriched`.
-
-## Decisions needed from the owner
-
-| # | Question | Recommendation |
-|---|---|---|
-| 1 | A separate table of candidates? | Yes |
-| 2 | Can anything be published without a person? | No |
-| 3 | Copy photos? | No, only the link |
-| 4 | "Sin especificar" for size, age and colors? | Yes. Type and species stay required |
-| 5 | How long can a candidate wait? | 30 days |
-| 6 | Who moderates? | Only `ADMIN`; organizations later |
-| 7 | Which issue owns the change in Reports? | A new one |
-
-New question, created by the deduplication stage: **who sends the candidate to Reports?** #210 says that Deduplication makes no write to Reports, and #198
-says that Enrichment delivers through the official API. Recommendation: Enrichment waits for the result of Deduplication and then sends it. Both
-issues stay true and only one service has the credential.
+1. Who delivers the candidate. HM-72 must not write to Reports. Recommendation: Reports consumes `post.assessed` from RabbitMQ, so no service needs a credential of Reports.
+2. What "authorized" means for a photo. A public post does not give permission to copy its photos. Recommendation: the authorization of each source must say it.
+3. The original link of a **profile** names a person, so the Scraper keeps the link of the group where it was shared. The reader still arrives at the publication.

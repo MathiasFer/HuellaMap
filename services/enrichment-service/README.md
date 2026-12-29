@@ -4,7 +4,7 @@ Turns a collected post into a record with type, species, sex, size, colors, age,
 confidence and its evidence. What the post does not say stays unknown.
 
 Input: [`post.collected`](../../contracts/events/scraper/README.md). Output: [`post.enriched`](../../contracts/events/enrichment/README.md). Both are drafts.
-It does not write to Reports: deduplication (HM-72) and the review of a person come first. It does not create embeddings.
+It does not write to Reports: deduplication (HM-72) and the publication policy of Reports come first. It does not create embeddings.
 
 ## Rules
 

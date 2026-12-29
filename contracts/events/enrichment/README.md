@@ -13,4 +13,4 @@
 
 - The confidence is what the model says about itself, not a measured probability.
 - There are no embeddings. **#210 still expects them from Enrichment; the decision of 2026-12-29 gives them to HM-72**, which builds them from this event.
-- Nothing enters Reports from this event. First come deduplication and the review of a person.
+- Nothing enters Reports from this event. Deduplication comes first, and then the publication policy of Reports, which is disabled by default.

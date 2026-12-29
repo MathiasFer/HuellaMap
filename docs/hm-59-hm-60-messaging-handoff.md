@@ -5,7 +5,7 @@ routing key from the environment, has no default for them and never declares the
 
 ## Flow
 
-Scraper → `post.collected` → Enrichment → `post.enriched` → Deduplication (HM-72) → review by a person → Reports. All of it by RabbitMQ. Kafka stays only for
+Scraper → `post.collected` → Enrichment → `post.enriched` → Deduplication (HM-72) → `post.assessed` → Reports. All of it by RabbitMQ. Kafka stays only for
 the domain events of Reports.
 
 ## For HM-54
