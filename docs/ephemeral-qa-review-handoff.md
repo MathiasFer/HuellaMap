@@ -1,6 +1,7 @@
 # Independent review of the ephemeral QA lifecycle (HM-50, HM-51, HM-55, HM-57)
 
-For OpenCode. The implementer wrote this document, so treat each statement as a claim to verify. **Nothing here is a sign-off.**
+For the independent technical reviewer, with any tool, as long as the reviewer did not implement the work. The implementer wrote this
+document, so treat each statement as a claim to verify. **The review is pending and nothing here is a sign-off.**
 
 ## Rules
 
@@ -16,7 +17,7 @@ For OpenCode. The implementer wrote this document, so treat each statement as a 
 | HM-50 (#188) | Closed | #217 | `fdbd257` |
 | HM-51 (#189) | Closed | #218 | `680e5ac` |
 | HM-55 (#193) | Closed | #219 | `2ff30af` |
-| HM-57 (#195) | Open | #220, #221, #222, and #223 (review its last commit) | `627f05d`, `37d99bc`, `a88b88f` |
+| HM-57 (#195) | Open | #220, #221, #222, #223 | `627f05d`, `37d99bc`, `a88b88f`, `ad76a7d` |
 
 Code: `scripts/clean_account.py`, `disposable.py`, `academy_session.py`, `validate_reconstruction.py`, `qa-deployment-freeze.py`, `dynv6.py`;
 `infrastructure/database-bootstrap/`, `infrastructure/realm/`; the stacks `clean-persistent` and `clean-platform`.

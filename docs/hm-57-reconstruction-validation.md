@@ -161,7 +161,7 @@ With the first two, `up` would take about 30 to 33 minutes. The criterion does n
 This is the list at the end of session B. The owner [revised the criteria](hm-57-acceptance-criteria.md) afterwards, without changing these results.
 
 - Two consecutive cycles of 30 minutes or less.
-- Bastion access, the university name, a real rollback, and the review of the evidence by OpenCode.
+- Bastion access, the university name, a real rollback, and an independent technical review of the evidence.
 - An interrupted teardown in AWS (optional).
 
 **Costs, all estimated.** Between 1.1 and 1.7 USD for the three hours of the session, and about 0.30 USD per day with QA down.

@@ -16,7 +16,7 @@
 | Dominio universitario | En #195 | [Issue propio (#224)](#traslados) | **Sin validar**, espera autorización externa |
 | Bastión | En #195 | [HM-56 (#194)](#traslados) | **Sin validar**, no existe |
 | Rollback real | Pedido por el propietario, sin constar en el issue | Criterio explícito | Pendiente: faltan dos versiones selladas compatibles |
-| Revisión de OpenCode | Sí | Sin cambios | Pendiente |
+| Revisión de la evidencia | De OpenCode | [Revisión técnica independiente](ephemeral-qa-review-handoff.md), con cualquier herramienta y por alguien distinto de quien implementó (cambio aprobado el 2026-12-28) | Pendiente |
 
 **Motivo de los tiempos.** Restaurar RDS ocupa por sí solo entre 10.6 y 12.5 minutos, y esperar al apagado real añade unos 6 a `down`. Ese
 tiempo protege los datos. El margen es poco para dos muestras: 12 % sobre `up` 3 y 11 % sobre `down` 3.
