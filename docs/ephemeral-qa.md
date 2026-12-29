@@ -74,20 +74,25 @@ The storage broker hosts keep the address of their load balancer, so a new load 
 1. Accepts only the QA account of `targets.json`. Takes the lock and refuses if a deployment is running or waits for an approval.
 2. Plans the destruction first. A plan that is refused stops nothing and costs no backup.
 3. Stops the services and the data host, so the databases, Kafka and the photos agree with each other. It waits until AWS says that every
-   task is STOPPED, which takes about 5 minutes more while the load balancers drain: until then they can still write.
+   observed task is STOPPED, which takes about 5 minutes more while the load balancers drain: until then they can still write.
+   A missing task description does not confirm shutdown. Standalone `backup` also refuses while any observed task remains unconfirmed.
 4. Refuses to continue if any other session is open in the databases, before and after reading them. Only then it creates the snapshots.
    Makes a backup, restores its dumps in a local container, compares every row, and checks the S3 copy and both snapshots.
 5. Saves the evidence that nothing can rebuild: every CloudWatch log group of the state, the ECS services with their events and task
    definitions, the state and the list of resources to destroy. It is encrypted in `evidence-<time>` and copied to `evidence/<time>` in
    the backup bucket. If this fails, nothing is destroyed.
-6. Switches off the deletion protection of RDS, in a plan that may change nothing else.
-7. Plans the destruction again, checks it, asks, and applies exactly that plan. Slow network interfaces are retried.
+6. Asks for confirmation, then rechecks the encrypted snapshots and the current S3 checksums and recorded version IDs before
+   switching off RDS deletion protection. That plan may change nothing else.
+7. Plans the destruction again, rechecks the backup, and applies exactly that plan. Slow network interfaces are retried.
 8. Checks that nothing billable is left and that every persistent resource still exists.
 
 The plan is refused if it contains a persistent resource, a type that is not in the list of `scripts/disposable.py`, another
 account or environment, or anything that is not a deletion. A new resource type must be classified there; a test requires it.
 
 RDS no longer has `prevent_destroy` in QA. These checks and its deletion protection replace it. In PROD the module still blocks it.
+
+New photo archives store the exact S3 key in encrypted metadata alongside the ciphertext, using the SHA-256 of the key as the
+archive filename. Restore also accepts legacy photo archives. Older archives retain the limitations of their original filename encoding.
 
 ## When something fails
 
