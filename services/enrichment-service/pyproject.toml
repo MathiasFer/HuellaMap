@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enrichment-service"
+version = "0.1.0"
+description = "Turns sanitized public posts into structured records for Reports"
+requires-python = ">=3.12"
+dependencies = ["pydantic==2.12.5"]
+
+[project.optional-dependencies]
+test = ["jsonschema[format]==4.26.0", "pytest==9.2.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

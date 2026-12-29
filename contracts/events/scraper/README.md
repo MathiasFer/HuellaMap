@@ -1,6 +1,6 @@
 # RawPostScraped: input of the Enrichment Service
 
-**Draft of 2026-12-28 for HM-54 (#192), HM-59 (#197) and HM-60 (#198). Not approved: nobody should merge code that depends on it yet.**
+**Draft of 2026-12-28 for HM-54 (#192), HM-59 (#197) and HM-60 (#198). Not approved: nobody should merge code that depends on it yet.** Published for discussion in #192 and #197.
 It uses the envelope of [Reports](../reports/README.md). HM-54 owns the final schema and its tests in CI.
 
 ## Rules
@@ -23,15 +23,9 @@ It uses the envelope of [Reports](../reports/README.md). HM-54 owns the final sc
 2. Who deletes the images, and when. They must outlive the retries and the dead-letter queue.
 3. Exchange, queue and routing key names, which belong to HM-53 (#191).
 4. A shared fixture of 20 sanitized posts, including posts without images, without text and unrelated to animals.
+5. Sources whose links only work with a query string. The draft rejects them.
+6. What the dead-letter queue keeps, and for how long, when a message fails because of personal data.
 
-## Output gaps in Reports
+## Output to Reports
 
-`POST /api/reports` cannot meet the criteria of HM-60 today. These need a decision by the owner before the delivery is written:
-
-| Gap | Effect |
-|---|---|
-| `size`, `ageRange`, `colors` and `description` are required, and `species` has no unknown value | Contradicts "unknown stays unknown" |
-| Every field is stored with the source `USER`, and there is no confidence | Provenance and confidence would be lost |
-| There is no idempotency key | A timeout after Reports saves can create a second report |
-| A report is published at once | An AI error would be public without review |
-| There is no reference to the source post | The report could not link to the original |
+Reports cannot receive this data yet. See the [proposal](../../../docs/hm-60-reports-integration-proposal.md).
