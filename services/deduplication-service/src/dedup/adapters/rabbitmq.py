@@ -62,15 +62,18 @@ class RabbitWorker:
             attempt = (properties.headers or {}).get("x-attempt", 1)
             attempt = attempt if isinstance(attempt, int) and attempt > 0 else 1
             outcome = handler.handle(body, attempt)
-            headers = {"x-attempt": attempt, "x-failure-reason": getattr(outcome, "reason", "")[:200]}
+            headers = {name: value for name, value in (properties.headers or {}).items() if not name.startswith("x-")}  # those are of the broker
+            headers |= {"x-attempt": attempt, "x-failure-reason": getattr(outcome, "reason", "")[:200]}
+            # The identity stays: a reviewed dead letter is replayed by its message id and idempotency key.
+            identity = {"message_id": properties.message_id, "correlation_id": properties.correlation_id, "type": properties.type}
             match outcome:
                 case Retry(_, delay):
                     _send(self._channel, self._retry, body, pika.BasicProperties(
-                        content_type="application/json", delivery_mode=2, headers=headers | {"x-attempt": attempt + 1},
+                        content_type="application/json", delivery_mode=2, headers=headers | {"x-attempt": attempt + 1}, **identity,
                         expiration=str(int(delay * 1000))))
                 case DeadLetter():
                     _send(self._channel, self._dead_letter, body, pika.BasicProperties(
-                        content_type="application/json", delivery_mode=2, headers=headers))
+                        content_type="application/json", delivery_mode=2, headers=headers, **identity))
                 case Done():
                     pass
             self._channel.basic_ack(method.delivery_tag)  # last: a crash repeats the message, and the post id makes that harmless

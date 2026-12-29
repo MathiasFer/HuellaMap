@@ -292,6 +292,25 @@ def test_from_queue_to_queue(world):
     connection.close()
 
 
+def test_a_failed_message_keeps_its_identity(world):
+    connection = pika.BlockingConnection(pika.URLParameters(RABBIT))
+    channel, prefix = connection.channel(), f"test-{uuid4().hex}"
+    declare(channel, prefix)
+    sent = pika.BasicProperties(message_id="m-1", correlation_id="c-1", type="post.enriched", headers={"idempotency-key": "k-1"})
+    channel.basic_publish(prefix, "work", enriched_event(post("one")), sent)
+    worker = RabbitWorker(RABBIT, f"{prefix}.work", (prefix, "retry"), (prefix, "dead"))
+    worker.run(PostHandler(world.open, Publisher(TransientFailure("broker_down")), max_attempts=2, first_delay=0.2), idle=2)
+    worker.close()
+    _, dead, _ = channel.basic_get(f"{prefix}.dead", auto_ack=True)
+    assert (dead.message_id, dead.correlation_id, dead.type, dead.headers["idempotency-key"], dead.headers["x-attempt"]) == (
+        "m-1", "c-1", "post.enriched", "k-1", 2)
+    assert "x-death" not in dead.headers
+    for name in ("work", "retry", "dead", "assessed"):
+        channel.queue_delete(f"{prefix}.{name}")
+    channel.exchange_delete(prefix)
+    connection.close()
+
+
 def test_the_first_index_and_the_changes_come_from_kafka(world):
     topic, admin = f"test-{uuid4().hex}", AdminClient({"bootstrap.servers": KAFKA})
     admin.create_topics([NewTopic(topic, 1, 1)])[topic].result(10)
