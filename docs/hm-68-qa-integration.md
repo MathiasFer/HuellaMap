@@ -124,11 +124,29 @@ have counts and dates. The broker and a monitor are two small containers of the 
 | MongoDB, RabbitMQ, and the passwords of both and of MQTT | Snapshot of the data volume | The same users and passwords. Tested locally |
 | `raw-posts/`, `batches/`, `exports/` | Photo backup | They stay in the bucket |
 | `incoming/`, `platform/` | **Not saved**: originals with metadata that expire in one day, and files that Terraform writes again | |
-| Supabase | **Not covered by `down`**. It is outside AWS, so a teardown does not touch it | |
+| Supabase | **Not covered by `down`**. It is outside AWS, so a teardown does not touch it. See below | Nothing to restore |
 
-Supabase on the free plan has no automatic backups and pauses a project after about 7 days with little activity. Before a risky change, save the schema by hand:
-`pg_dump -Fc -n dedup "<session pooler address>" > dedup.dump`, and store it encrypted. This command was not tested with a real project. The assessments and vectors
-of the reports can be built again from Kafka and the backfill; the ones of the imported posts need their messages.
+### Supabase
+
+The free plan has no automatic backups and pauses a project after about 7 days with little activity. `scripts/supabase-backup.py` saves the schema `dedup` in the
+encrypted format of the other backups (gpg, AES-256, the same passphrase). It needs Docker and gpg.
+
+```bash
+export DEDUP_BACKUP_CA=<CA file of Supabase>
+read -rs DEDUP_BACKUP_URL && export DEDUP_BACKUP_URL       # session pooler or direct address, port 5432, without options
+python3 scripts/supabase-backup.py backup  <new folder>
+python3 scripts/supabase-backup.py verify  <folder>
+python3 scripts/supabase-backup.py restore <folder>        # with the address of a project without the schema dedup
+```
+
+1. **When:** before a migration, before `down`, and before the project may be paused.
+2. Stop Deduplication first (`desired_count` 0, or QA already down). The backup is refused if the data changes meanwhile.
+3. **Restore** only in a project without the schema. It is one transaction, and then it compares the rows and the hash of each table and checks that the HTTP API of
+   Supabase cannot read the schema. Afterwards point the secret of the database to the new project and start Deduplication: its migration finds the schema up to date.
+4. If the passphrase is lost, the reports can be built again from Kafka and the backfill. The imported posts need their messages.
+
+The photos are not in Supabase: the photo backup has them. **Tested** by `tests/cicd/test-supabase-backup.sh` with PostgreSQL 17, pgvector and the roles of Supabase.
+**Not tested** with the real project.
 
 **Rollback of a service:** `down`, `integration --set <service>=off`, `up`. Its database, files and registry stay, and turning it on again uses them. The previous
 services do not depend on the new ones. **Rollback of an image:** the sealed release decides it, as before.
@@ -143,6 +161,7 @@ services do not depend on the new ones. **Rollback of an image:** the sealed rel
 | `tests/cicd/test-clean-account.py` | Turn on, backup, reconstruction and turn off, and the generated inputs with the real Terraform |
 | `tests/cicd/test-data-messaging.sh` | RabbitMQ, MongoDB, MQTT with its alert, and S3 credentials: TLS, refused clients, restart with the same data |
 | `tests/cicd/test-database-bootstrap.sh` | Real migrations of the three services, isolation, PostGIS, backup and restore |
+| `tests/cicd/test-supabase-backup.sh` | Encrypted backup of Deduplication, refused cases, restore with the same content and protection |
 | `tests/cicd/test-realm-reconcile.sh` | Audiences, and the service account of Organization |
 
 The images of Organization, Reports, Enrichment, Deduplication (posts and API) and Scraper (migration and publication) also ran by hand against those brokers, with the
