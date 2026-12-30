@@ -8,7 +8,7 @@ import tempfile
 from xml.etree import ElementTree
 
 PYTHON_SETUP = {
-    "scraper-service": ("SCRAPER_INTEGRATION", ("database", "storage", "test-broker")),
+    "scraper-service": ("SCRAPER_INTEGRATION", ("database", "storage", "test-broker", "test-telemetry")),
     "enrichment-service": ("ENRICHMENT_INTEGRATION", ("database", "broker", "storage")),
     "deduplication-service": ("DEDUPLICATION_INTEGRATION", ("database", "pooler", "broker", "kafka")),
 }

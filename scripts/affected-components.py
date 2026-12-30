@@ -13,6 +13,7 @@ SERVICES = CORE_SERVICES | NEW_SERVICES
 EVENT_DEPENDENTS = {
     "reports": {"reports-service", "search-service", "analytics-service", "map-service", "deduplication-service"},
     "scraper": {"scraper-service", "enrichment-service"},
+    "scraper-telemetry": {"scraper-service"},
     "enrichment": {"enrichment-service", "deduplication-service"},
     "deduplication": {"deduplication-service", "reports-service"},
     "organization": {"organization-service"},

@@ -69,7 +69,8 @@ def main():
                 raise ValueError(f"Aggregate identity mismatch: {fixture.name}")
             for field in ("author", "email", "phone", "comments"):
                 invalid = deepcopy(event)
-                invalid["payload"][field] = "synthetic-private-field"
+                # The telemetry has no envelope.
+                invalid.get("payload", invalid)[field] = "synthetic-private-field"
                 if validator.is_valid(invalid):
                     raise ValueError(f"Private field accepted: {relative}/{field}")
             if relative.parts[0] == "deduplication" and event["eventType"] == "post.assessed":

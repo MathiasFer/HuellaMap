@@ -100,6 +100,26 @@ services:
       interval: 5s
       retries: 20
 
+  # The configuration of the data host, without TLS and only on this computer.
+  test-telemetry:
+    image: eclipse-mosquitto:2.0.22
+    profiles: ["test"]
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        printf 'scraper:scraper-local-only\nmonitor:monitor-local-only\n' > /tmp/passwords
+        mosquitto_passwd -U /tmp/passwords
+        printf 'user scraper\ntopic write local/scraper/telemetry/#\nuser monitor\ntopic read local/scraper/telemetry/#\n' > /tmp/acl
+        printf 'listener 1883\nallow_anonymous false\npassword_file /tmp/passwords\nacl_file /tmp/acl\n' > /tmp/mosquitto.conf
+        chown mosquitto /tmp/passwords /tmp/acl; chmod 400 /tmp/passwords /tmp/acl
+        exec mosquitto -c /tmp/mosquitto.conf
+    ports:
+      - "127.0.0.1:${SCRAPER_TELEMETRY_PORT:-1889}:1883"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 1883"]
+      interval: 3s
+      retries: 20
+
 volumes:
   scraper-database:
   scraper-images:

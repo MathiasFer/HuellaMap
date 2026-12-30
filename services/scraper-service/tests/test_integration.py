@@ -7,12 +7,14 @@ from datetime import timedelta
 from uuid import uuid4
 
 import boto3
+import paho.mqtt.client as mqtt
 import pika
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
 from huellamap_scraper.adapters.http_images import CleanImageDownloader
+from huellamap_scraper.adapters.mqtt import MqttTelemetry
 from huellamap_scraper.adapters.postgres import connect, migrate
 from huellamap_scraper.adapters.postgres.repositories import PostgresCheckpoints, PostgresOutbox, PostgresPosts, single_run, status
 from huellamap_scraper.adapters.rabbitmq import RabbitPublisher
@@ -26,6 +28,8 @@ pytestmark = pytest.mark.skipif(os.environ.get("SCRAPER_INTEGRATION") != "1", re
 ADMIN = os.environ.get("TEST_DATABASE_URL", "postgresql://scraper:scraper-local-only@127.0.0.1:5459/scraper")
 S3 = os.environ.get("TEST_S3_URL", "http://127.0.0.1:8359")
 RABBIT = os.environ.get("TEST_RABBITMQ_URL", "amqp://guest:guest@127.0.0.1:5679/")
+
+TELEMETRY = os.environ.get("TEST_MQTT_URL", "127.0.0.1:1889")
 
 
 @pytest.fixture
@@ -201,3 +205,77 @@ def test_the_api_gives_state_and_no_posts(db, dsn, bucket, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:secret-value@127.0.0.1:1/none")
     answer = client.get("/health/ready")
     assert answer.status_code == 503 and "secret-value" not in answer.text
+
+
+def subscriber(user, password):
+    """The answers of the broker to the connection and to the subscription, and the messages that arrive."""
+    answers, received, ready = [], [], threading.Event()
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+    client.username_pw_set(user, password) if user else None
+    client.on_message = lambda _c, _d, message: None if message.retain else received.append((message.topic, json.loads(message.payload)))
+
+    def connected(_client, _data, _flags, reason, _properties):
+        answers.append(str(reason))
+        if reason.is_failure:
+            ready.set()
+        else:
+            client.subscribe("local/scraper/telemetry/#", qos=1)
+
+    client.on_connect = connected
+    client.on_subscribe = lambda _c, _d, _m, reasons, _p: (answers.append(str(reasons[0])), ready.set())
+    host, port = TELEMETRY.split(":")
+    client.connect(host, int(port))
+    client.loop_start()
+    assert ready.wait(10)
+    return client, answers, received
+
+
+def test_a_subscriber_sees_the_whole_run_and_a_failure(db, bucket):
+    client, _, received = subscriber("monitor", "monitor-local-only")
+    try:
+        for source in (Source(fifty()), None):  # the second run dies before its first source
+            run, posts = uuid4(), PostgresPosts(db)
+            try:
+                with MqttTelemetry(f"mqtt://scraper:scraper-local-only@{TELEMETRY}/local/scraper/telemetry", run, 0.1) as telemetry:
+                    if source is None:
+                        raise ValueError("synthetic")
+                    asyncio.run(CollectPosts(source, posts, PostgresCheckpoints(db), CleanImageDownloader(Downloader()),
+                                             S3ImageStorage(*bucket, posts.find_photo), START, posts, run, telemetry).run([GROUP], {GROUP}))
+            except ValueError:
+                pass
+            mine = [m for m in received if m[1]["runId"] == str(run)]
+            states = [m for topic, m in mine if topic.endswith("/run")]
+            assert [m["type"] for m in states] == (["FINISHED"] if source is None else ["STARTED", "PROGRESS", "FINISHED"])
+            assert (states[-1]["postsStored"], states[-1]["outcome"]) == ((0, "FAILED") if source is None else (50, "COMPLETED"))
+            assert any(topic.endswith("/heartbeat") for topic, _ in mine)
+    finally:
+        client.disconnect()
+
+
+@pytest.mark.parametrize(("user", "password"), [(None, None), ("monitor", "wrong")])
+def test_a_client_without_a_valid_password_is_refused(user, password):
+    client, answers, _ = subscriber(user, password)
+    client.disconnect()
+    assert answers == ["Not authorized"]
+
+
+def test_the_scraper_does_not_receive_the_telemetry():
+    """The broker accepts its subscription, but the ACL never delivers a message to it."""
+    (scraper, _, nothing), (monitor, _, received) = subscriber("scraper", "scraper-local-only"), subscriber("monitor", "monitor-local-only")
+    with MqttTelemetry(f"mqtt://scraper:scraper-local-only@{TELEMETRY}/local/scraper/telemetry", uuid4(), 0.1):
+        threading.Event().wait(1)
+    scraper.disconnect(), monitor.disconnect()
+    assert received and nothing == []
+
+
+def test_the_monitor_cannot_publish():
+    client, _, received = subscriber("monitor", "monitor-local-only")
+    reasons = []
+    client.on_publish = lambda _c, _d, _m, reason, _p: reasons.append(str(reason))
+    client.publish("local/scraper/telemetry/run", "{}", qos=1)
+    for _ in range(50):
+        if reasons:
+            break
+        threading.Event().wait(0.1)
+    client.disconnect()
+    assert reasons == ["Not authorized"] and received == []

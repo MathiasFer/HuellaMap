@@ -3,6 +3,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def _env(name: str) -> str | None:
@@ -21,6 +22,7 @@ class Settings:
     rabbitmq_url: str | None
     event_exchange: str | None
     event_routing_key: str | None
+    mqtt_url: str | None  # mqtts://usuario:clave@host:puerto/tema
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -37,9 +39,12 @@ class Settings:
             start_at=start_at,
             database_url=_env("DATABASE_URL"), s3_bucket=_env("S3_BUCKET"), s3_endpoint=_env("S3_ENDPOINT_URL"),
             rabbitmq_url=_env("RABBITMQ_URL"), event_exchange=_env("EVENT_EXCHANGE"), event_routing_key=_env("EVENT_ROUTING_KEY"),
+            mqtt_url=_env("MQTT_URL"),
         )
         if bool(settings.database_url) != bool(settings.s3_bucket):
             raise ValueError("DATABASE_URL y S3_BUCKET van juntas")
         if len({bool(v) for v in (settings.rabbitmq_url, settings.event_exchange, settings.event_routing_key)}) > 1:
             raise ValueError("RABBITMQ_URL, EVENT_EXCHANGE y EVENT_ROUTING_KEY van juntas")
+        if settings.mqtt_url and not (urlsplit(settings.mqtt_url).scheme in ("mqtt", "mqtts") and urlsplit(settings.mqtt_url).path.strip("/")):
+            raise ValueError("MQTT_URL necesita el esquema mqtt o mqtts, y el tema como ruta")
         return settings

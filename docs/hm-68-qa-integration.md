@@ -18,7 +18,7 @@ inputs, QA is the same as before. PROD refuses these services.
 | Reports | Existing task, with `external_reports` on | Its existing database | `/api/reports/admin/external-posts`, only `ADMIN` |
 | Image Lambda | Optional, off | `incoming/` to `raw-posts/` | None |
 
-RabbitMQ and MongoDB run on the existing data host, and their data is in its existing volume. No new RDS, load balancer, API or host is created.
+RabbitMQ, MongoDB and the MQTT broker run on the existing data host, and their data is in its existing volume. No new RDS, load balancer, API or host is created.
 
 - **Passwords:** each service has its own login in RDS, RabbitMQ and MongoDB. In RabbitMQ it only reads its queue, and it cannot create or delete anything.
 - **Private traffic:** RDS, Kafka, RabbitMQ, MongoDB and Supabase use TLS with a verified certificate. A security group rule exists only for each pair that talks.
@@ -38,7 +38,7 @@ RabbitMQ and MongoDB run on the existing data host, and their data is in its exi
 | Atlas M0 | Free, 512 MB | Rejected: a second external account, and a task has another public address in each run, so its access list would have to be open |
 | Amazon DocumentDB | About USD 0.08 per hour for the smallest instance (2022 price), plus storage | Rejected: more cost, another managed service, and Enrichment was not tested with it |
 
-Limit: 640 MB of memory. RabbitMQ has 512 MB. In local tests they used about 310 and 175 MB. With Kafka and Elasticsearch the `t3.large` has little memory
+Limit: 640 MB of memory. RabbitMQ has 512 MB. In local tests they used about 310 and 175 MB. MQTT and its monitor have limits of 40 and 16 MB and used about 2 MB each. With Kafka and Elasticsearch the `t3.large` has little memory
 left, so its use must be measured in the first run.
 
 ## Cost
@@ -103,12 +103,25 @@ python scripts/clean_account.py events --environment qa --account <id> --set out
 - `external_reports` and `organization_batches` are events too. Turn each one on after its service works.
 - Suggested order: Map, Organization, Enrichment and Deduplication, and the scraper last.
 
+## Scraper telemetry
+
+HM-70. While it collects, the Scraper sends its state and a heartbeat every 30 seconds over MQTT ([messages](../contracts/events/scraper-telemetry/README.md)). They only
+have counts and dates. The broker and a monitor are two small containers of the data host, on the private port 8883 with TLS. No route leads to them.
+
+- **Permissions:** the Scraper can only publish its telemetry, and the monitor can only read it. Nobody enters without a password.
+- **Last state:** `docker exec huellamap-mqtt-monitor cat /tmp/run`, in a Session Manager session of the data host.
+- **Alert:** if an open run sends nothing for 120 seconds, the monitor writes `SCRAPER_HEARTBEAT_ALERT` in its log, and `SCRAPER_HEARTBEAT_RECOVERED` when it returns or
+  ends. `HEARTBEAT_LIMIT_SECONDS` changes the time. Between runs there is no alert, because the Scraper is a task that stops.
+- **Limit:** the alert is only a log line of the host. Nobody receives a message, like the alert of the outbox (HM-69).
+- **Rebuild:** the passwords and the certificate stay in the volume. The last state does not: the next run writes it.
+- A broker that fails never stops a collection.
+
 ## Backup, reconstruction and rollback
 
 | Data | Backup | After `up` |
 |---|---|---|
 | `map`, `organizations`, `scraper` | RDS snapshot and encrypted dump, like the other databases | Compared row by row |
-| MongoDB, RabbitMQ, their passwords | Snapshot of the data volume | The same users and passwords. Tested locally |
+| MongoDB, RabbitMQ, and the passwords of both and of MQTT | Snapshot of the data volume | The same users and passwords. Tested locally |
 | `raw-posts/`, `batches/`, `exports/` | Photo backup | They stay in the bucket |
 | `incoming/`, `platform/` | **Not saved**: originals with metadata that expire in one day, and files that Terraform writes again | |
 | Supabase | **Not covered by `down`**. It is outside AWS, so a teardown does not touch it | |
@@ -128,7 +141,7 @@ services do not depend on the new ones. **Rollback of an image:** the sealed rel
 |---|---|
 | `terraform test` in `clean-platform` and `clean-persistent` | Resources, permissions, and that each service is independent |
 | `tests/cicd/test-clean-account.py` | Turn on, backup, reconstruction and turn off, and the generated inputs with the real Terraform |
-| `tests/cicd/test-data-messaging.sh` | RabbitMQ, MongoDB and S3 credentials: TLS, refused clients, restart with the same data |
+| `tests/cicd/test-data-messaging.sh` | RabbitMQ, MongoDB, MQTT with its alert, and S3 credentials: TLS, refused clients, restart with the same data |
 | `tests/cicd/test-database-bootstrap.sh` | Real migrations of the three services, isolation, PostGIS, backup and restore |
 | `tests/cicd/test-realm-reconcile.sh` | Audiences, and the service account of Organization |
 
@@ -142,5 +155,5 @@ variables of Terraform. That run found that the candidate image of Organization 
 - [ ] Real S3 access with the limited sessions. The local test only checks the policy and that each SDK receives its credentials.
 - [ ] Supabase, the model provider and the scraper with real sources.
 - [ ] `up` and `down` inside their time with all the services.
-- [ ] MQTT (HM-70), which Codex adds to `messaging.yaml`.
+- [ ] MQTT with a real collection, and after a rebuild.
 - [ ] Stretch: automatic scaling and a rehearsal of the rollback of the routes.

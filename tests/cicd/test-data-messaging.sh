@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RabbitMQ, MongoDB and the temporary S3 credentials of the data host (HM-68), with a simulated SSM and STS, and the way in
+# RabbitMQ, MongoDB, MQTT (HM-70) and the temporary S3 credentials of the data host (HM-68), with a simulated SSM and STS, and the way in
 # which a task reaches them (modules/service-ecs). It leaves out Kafka, Elasticsearch and n8n, which test-data-host.sh
 # starts, so it needs about 1.5 GB of memory.
 set -euo pipefail
@@ -35,6 +35,7 @@ N8N_IMAGE=unused
 N8N_DB_HOST=unused
 N8N_DB_CA_SHA256=$(sha256sum < rds-ca.pem | cut -d' ' -f1)
 MESSAGING=1
+HEARTBEAT_LIMIT_SECONDS=8
 STORAGE_BUCKET=photos
 STORAGE_ROLE_ARN=arn:aws:iam::111111111111:role/LabRole
 ENV
@@ -65,7 +66,7 @@ issue proxy n8n-proxy "extendedKeyUsage=serverAuth
 subjectAltName=IP:$PRIVATE_IP"
 for name in "${CLIENTS[@]}"; do issue "clients/$name" "huellamap-qa-$name" "extendedKeyUsage=clientAuth"; done
 messaging_files
-compose up --detach --quiet-pull --wait --wait-timeout 300 rabbitmq mongodb proxy
+compose up --detach --quiet-pull --wait --wait-timeout 300 rabbitmq mongodb mqtt mqtt-monitor proxy
 messaging
 RUN
 SETUP
@@ -80,9 +81,21 @@ inside -c 'for file in /ssm/policy-*; do python3 -m json.tool "$file" >/dev/null
   ! grep -q "Put\|Delete" /ssm/policy-huellamap-qa-enrichment' || fail "storage policies"
 pass "each session only has the files and actions of its service"
 
+inside -c '. /opt/huellamap/functions.sh
+  state() { mqtt_client scraper mosquitto_pub -r -t "qa/scraper/telemetry/$1" -m "$2"; }
+  logged() { for _ in $(seq 1 30); do if docker logs huellamap-mqtt-monitor 2>&1 | grep -q "$1"; then return; fi; sleep 1; done; docker logs huellamap-mqtt-monitor; echo "missing: $1"; exit 1; }
+  sleep 10; ! docker logs huellamap-mqtt-monitor 2>&1 | grep ALERT
+  state run "{\"type\":\"STARTED\"}"; logged "SCRAPER_RUN {\"type\":\"STARTED\"}"; logged SCRAPER_HEARTBEAT_ALERT
+  state heartbeat "{\"type\":\"HEARTBEAT\"}"; logged SCRAPER_HEARTBEAT_RECOVERED
+  state run "{\"type\":\"FINISHED\"}"; logged FINISHED; sleep 10
+  [[ $(docker logs huellamap-mqtt-monitor 2>&1 | grep -c ALERT) == 1 && "$(docker exec huellamap-mqtt-monitor cat /tmp/run)" == *FINISHED* ]]
+  [[ "$(mqtt_client monitor mosquitto_sub -W 4 -t "qa/#")" == *FINISHED* && "$(mqtt_client scraper mosquitto_sub -W 4 -t "qa/#")" != *type* ]]
+  ! docker inspect huellamap-mqtt-monitor huellamap-mqtt | grep -q "$(stored mqtt-monitor)"' || fail "telemetry"
+pass "the monitor shows the state, warns about missing heartbeats only during a run, and recovers"
+
 inside -c 'sha256sum /ssm/_* /data/passwords/* > /tmp/before
   docker exec huellamap-rabbitmq rabbitmqctl -q eval "rabbit_basic:publish(rabbit_misc:r(<<\"/\">>, exchange, <<\"qa.work\">>), <<\"post.collected\">>, #{delivery_mode => 2}, <<\"kept\">>)." >/dev/null 2>&1 || :
-  docker rm -f huellamap-rabbitmq huellamap-mongodb huellamap-proxy >/dev/null; rm -rf /run/huellamap
+  docker rm -f huellamap-mqtt-monitor huellamap-mqtt huellamap-rabbitmq huellamap-mongodb huellamap-proxy >/dev/null; rm -rf /run/huellamap
   bash /opt/huellamap/messaging-only.sh > /tmp/again 2>&1 || { cat /tmp/again; exit 1; }
   ! grep -E "^(issued|published)" /tmp/again
   sha256sum -c --quiet /tmp/before

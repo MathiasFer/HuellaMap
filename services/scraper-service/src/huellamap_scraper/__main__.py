@@ -5,6 +5,7 @@ import logging
 import sys
 from contextlib import ExitStack
 from datetime import date
+from uuid import uuid4
 
 from .adapters.http_images import CleanImageDownloader, HttpImageDownloader
 from .adapters.source_file import load
@@ -54,12 +55,17 @@ async def collect(args, settings: Settings) -> int:
     selected = [k for k in keys if args.only in (None, k)]
     if not selected:
         raise SystemExit("No hay fuentes autorizadas para leer")
+    run_id = uuid4()
     with ExitStack() as context:
         adapters = stores(settings, context)
+        if settings.mqtt_url:
+            from .adapters.mqtt import MqttTelemetry
+
+            adapters["telemetry"] = context.enter_context(MqttTelemetry(settings.mqtt_url, run_id))
         async with FacebookFeedSource(settings.cookies_file, args.headless, args.max_scrolls) as source:
             return refused + await CollectPosts(
                 source=PatientFeedSource(source), downloader=CleanImageDownloader(HttpImageDownloader()),
-                start_at=settings.start_at, **adapters,
+                start_at=settings.start_at, run_id=run_id, **adapters,
             ).run(selected, set(keys))
 
 

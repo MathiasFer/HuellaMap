@@ -18,6 +18,22 @@ class GroupFeed:
     posts: list[Post] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class RunProgress:
+    """Solo cantidades: ni nombres de fuentes ni datos de publicaciones."""
+
+    sources_total: int = 0
+    sources_done: int = 0
+    posts_found: int = 0
+    posts_stored: int = 0
+    failures: int = 0
+
+
+class Telemetry(Protocol):
+    def report(self, stage: str, progress: RunProgress, outcome: str | None = None) -> None:
+        """Etapas: STARTED, PROGRESS y FINISHED, esta con COMPLETED o FAILED. Nunca lanza por un broker caído."""
+
+
 class FeedSource(Protocol):
     async def read_group(
         self, group_key: str, monitored: set[str], cutoff_for: Callable[[str], datetime]
