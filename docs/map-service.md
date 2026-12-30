@@ -76,7 +76,7 @@ Clients ask again every 15 s while the page is visible, and receive an empty `30
 | --- | --- | --- |
 | **Location confidence** | Report events carry no accuracy or confidence; Reports excludes it on purpose. Only reports without a location are left out. | A versioned field in the Reports contract, then exclusion below an agreed threshold. |
 | **Source filter** | Events carry no reliable provenance. The column and the query exist, the value is always null and `source` is rejected with `SOURCE_UNAVAILABLE`. | Provenance in Reports events (its strict consumers must accept it first), reading it in the translator, a backfill, then `MAP_SOURCE_FILTER_ENABLED=true` and the control in the web. |
-| **Push updates** | The HTTP API gateway does not carry WebSocket or SSE. | A decision in HM-68. |
+| **Push updates** | The HTTP API gateway does not carry WebSocket or SSE. | Decided in [ADR 0011](adr/0011-map-push-channel.md). Not implemented. |
 
 ## Configuration
 
