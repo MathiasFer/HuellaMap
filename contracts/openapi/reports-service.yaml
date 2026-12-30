@@ -312,7 +312,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '413': {description: Upload exceeds a configured size limit.}
         '429': {description: Analysis rate limit exceeded.}
-        '503': {description: Analysis disabled, provider failed, service busy, or circuit open. Reports can still be created manually.}
+        '503': {description: "Analysis disabled, provider failed, service busy, or circuit open. Reports can still be created manually."}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -327,10 +327,10 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/PrivateReport'}
-    BadRequest: {description: Invalid identifier, parameter, upload or request body. Service validation errors may include Problem Details.}
+    BadRequest: {description: "Invalid identifier, parameter, upload or request body. Service validation errors may include Problem Details."}
     Unauthorized: {description: Required bearer token is missing or the supplied token is invalid.}
     Forbidden: {description: Access denied by report ownership or role rules.}
-    NotFound: {description: Unknown report or image, mismatched IDs, or image ineligible for public access.}
+    NotFound: {description: "Unknown report or image, mismatched IDs, or image ineligible for public access."}
     Conflict: {description: Report cannot be changed in its current state.}
   schemas:
     ReportType: {type: string, enum: [LOST, SIGHTED, FOUND, ADOPTION]}

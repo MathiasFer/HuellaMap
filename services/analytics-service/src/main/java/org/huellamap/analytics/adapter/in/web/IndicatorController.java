@@ -31,7 +31,7 @@ import java.time.ZoneId;
 @RestController
 @RequestMapping("/api/analytics/reports")
 @Tag(name = "Indicators", description = "Descriptive indicators of the reports collected by HuellaMap. "
-        + "Requires role ADMIN or ORGANIZATION. The same privacy protection applies to every role.")
+        + "Requires role USER, ORGANIZATION or ADMIN. The same privacy protection applies to every role.")
 @SecurityRequirement(name = "bearer")
 @ApiErrors.Common
 public class IndicatorController {
