@@ -133,7 +133,7 @@ paths:
       operationId: evaluateExternalPolicy
       description: Requires ADMIN. Compares what the policy would have done with what was decided.
       responses:
-        '200': {description: Posts for each policy version, action and state., content: {application/json: {schema: {type: array, items: {type: object}}}}}
+        '200': {description: "Posts for each policy version, action and state.", content: {application/json: {schema: {type: array, items: {type: object}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
   /api/reports/{reportId}:
@@ -402,7 +402,7 @@ components:
         reportId: {type: string, format: uuid}
         receivedAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
-        decisions: {type: array, items: {type: object}, description: Who decided, when and why. Only in the detail.}
+        decisions: {type: array, items: {type: object}, description: "Who decided, when and why. Only in the detail."}
     ExternalPostState: {type: string, enum: [PENDING, PUBLISHED, SOURCE_ADDED, REJECTED, WITHDRAWN]}
     ExternalDecision:
       type: object
