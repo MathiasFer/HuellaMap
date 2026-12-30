@@ -8,12 +8,18 @@ export MSYS_NO_PATHCONV=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && { pwd -W 2>/dev/null || pwd; })"
 set -a; . "${1:?candidate.env}"; set +a
 stack() { docker compose -p "${COMPOSE_PROJECT_NAME:-hm-candidate}" "$@"; }
-# Only what these measurements use. Analytics is measured alone, before.
-stack stop analytics-service dedup-posts dedup-reports enrichment-worker >/dev/null 2>&1
+# Only what these measurements use. The post pipeline starts later.
+stack stop dedup-posts dedup-reports enrichment-worker >/dev/null 2>&1
 stack start postgres elasticsearch s3mock rabbitmq mongo dedup-db pooler geocoder >/dev/null 2>&1
-stack start reports-service search-service map-service organization-service enrichment-service deduplication-service >/dev/null 2>&1
-# A container that starts again can have another address, and nginx reads the names only once.
+stack start analytics-service reports-service search-service map-service organization-service enrichment-service deduplication-service >/dev/null 2>&1
+# A container that starts again can have another address. nginx reads the names only once, and does not start if one is missing.
 stack restart gateway >/dev/null 2>&1
+# Analytics is measured alone, before.
+until curl -fsS --max-time 5 --cacert "$SSL_CERT_FILE" -o /dev/null "$CANDIDATE_ORIGIN/" 2>/dev/null; do
+  if ((SECONDS > 120)); then echo "::error::The gateway did not start"; stack logs --tail 5 gateway; exit 1; fi
+  sleep 2
+done
+stack stop analytics-service >/dev/null 2>&1
 
 # answers <what> <seconds> <command>
 answers() {
