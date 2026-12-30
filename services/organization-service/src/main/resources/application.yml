@@ -1,0 +1,111 @@
+# Local defaults. Every environment-specific value comes from an environment variable.
+spring:
+  application:
+    name: organization-service
+  datasource:
+    url: ${ORGANIZATION_DB_URL:jdbc:postgresql://localhost:5439/organizations}
+    username: ${ORGANIZATION_DB_USER:organizations}
+    password: ${ORGANIZATION_DB_PASSWORD:organizations-local-only}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      connection-timeout: 5000
+      data-source-properties:
+        # Otherwise PostgreSQL adds row values to the exceptions, which reach the logs.
+        logServerErrorDetail: false
+  jdbc:
+    template:
+      query-timeout: 10s
+  flyway:
+    locations: classpath:db/migration
+  rabbitmq:
+    addresses: ${RABBITMQ_URL:amqp://localhost:5693}
+    connection-timeout: 5s
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        prefetch: 1
+        # An invalid message goes to the dead-letter queue. Retries are scheduled in the database.
+        default-requeue-rejected: false
+        missing-queues-fatal: false
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 2100KB
+  task:
+    scheduling:
+      pool:
+        size: 4
+
+server:
+  port: ${PORT:8080}
+  forward-headers-strategy: framework
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  health:
+    # The broker is only needed for batches, and their requests wait in the database.
+    rabbit:
+      enabled: false
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+        liveness:
+          include: livenessState
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    enabled: ${ORGANIZATION_SWAGGER_UI_ENABLED:true}
+  paths-to-match: /api/**
+
+huellamap:
+  organizations:
+    batches:
+      # Off until Reports has the idempotent operation of its own issue (docs/organization-service.md).
+      enabled: ${BATCH_INGESTION_ENABLED:false}
+      # The names of the queues are a decision of HM-53 (#191).
+      exchange: ${BATCH_EXCHANGE:local.work}
+      routing-key: ${BATCH_ROUTING_KEY:organization.batch.requested}
+      queue: ${BATCH_QUEUE:local.organization.work}
+    quotas:
+      batches-per-day: ${QUOTA_BATCHES_PER_DAY:20}
+      rows-per-day: ${QUOTA_ROWS_PER_DAY:1000}
+      exports-per-day: ${QUOTA_EXPORTS_PER_DAY:20}
+    storage:
+      bucket: ${ORGANIZATION_S3_BUCKET:huellamap-organizations-local}
+      endpoint: ${ORGANIZATION_S3_ENDPOINT:}
+      region: ${AWS_REGION:us-east-1}
+    reports:
+      url: ${REPORTS_API_URL:}
+      token-url: ${SERVICE_TOKEN_URL:}
+      client-id: ${SERVICE_CLIENT_ID:}
+      client-secret: ${SERVICE_CLIENT_SECRET:}
+    search-url: ${SEARCH_API_URL:http://localhost:8080}
+    web-url: ${PUBLIC_WEB_URL:http://localhost:5173}
+    webhooks:
+      # Base64 of at least 32 random bytes. Without it, webhooks are not available.
+      master-key: ${WEBHOOK_MASTER_KEY:}
+    security:
+      issuer: ${OIDC_ISSUER_URI:http://localhost:8180/auth/realms/huellamap}
+      jwks-uri: ${OIDC_JWKS_URI:}
+      audiences: ${OIDC_AUDIENCES:organization-service}
+
+logging:
+  level:
+    root: INFO
