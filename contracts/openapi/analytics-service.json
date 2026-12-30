@@ -10,11 +10,11 @@
     "description" : "Generated server url"
   } ],
   "tags" : [ {
-    "name" : "Indicators",
-    "description" : "Descriptive indicators of the reports collected by HuellaMap. Requires role USER, ORGANIZATION or ADMIN. The same privacy protection applies to every role."
-  }, {
     "name" : "Quarantine",
     "description" : "Rejected events, without their content. Requires role ADMIN."
+  }, {
+    "name" : "Indicators",
+    "description" : "Descriptive indicators of the reports collected by HuellaMap. Requires role USER, ORGANIZATION or ADMIN. The same privacy protection applies to every role."
   } ],
   "paths" : {
     "/api/analytics/admin/quarantine/{id}/retry" : {

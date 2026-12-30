@@ -290,6 +290,23 @@
         "closedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "origin": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "EXTERNAL"
+            },
+            "postId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "kind",
+            "postId"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
