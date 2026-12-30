@@ -1,0 +1,88 @@
+{
+  "eventId": "68348009-7be0-5fe8-a6f4-8835fe6c8578",
+  "eventType": "post.enriched",
+  "aggregateId": "40000000-0000-4000-8000-000000000001",
+  "occurredAt": "2026-12-28T20:00:05Z",
+  "payload": {
+    "schemaVersion": 1,
+    "postId": "40000000-0000-4000-8000-000000000001",
+    "correlationId": "60000000-0000-4000-8000-000000000001",
+    "source": {
+      "platform": "FACEBOOK",
+      "type": "GROUP",
+      "monitored": false,
+      "name": "Mascotas de ejemplo"
+    },
+    "sourceUrl": "https://www.facebook.com/groups/789/posts/321/",
+    "sharedIn": [
+      {
+        "name": "Perros de ejemplo",
+        "url": "https://www.facebook.com/groups/456/posts/123/",
+        "sharedAt": "2026-12-28T16:00:00Z"
+      }
+    ],
+    "postedAt": "2026-12-28T15:00:00Z",
+    "status": "READY",
+    "reviewReasons": [],
+    "relevance": {
+      "relevant": true,
+      "confidence": 0.9
+    },
+    "animal": {
+      "type": {
+        "value": null,
+        "source": "NONE",
+        "confidence": 0,
+        "evidence": null
+      },
+      "species": {
+        "value": null,
+        "source": "NONE",
+        "confidence": 0,
+        "evidence": null
+      },
+      "sex": {
+        "value": null,
+        "source": "NONE",
+        "confidence": 0,
+        "evidence": null
+      },
+      "size": {
+        "value": null,
+        "source": "NONE",
+        "confidence": 0,
+        "evidence": null
+      },
+      "colors": {
+        "value": null,
+        "source": "NONE",
+        "confidence": 0,
+        "evidence": null
+      },
+      "ageRange": {
+        "value": null,
+        "source": "NONE",
+        "confidence": 0,
+        "evidence": null
+      },
+      "location": {
+        "value": null,
+        "source": "NONE",
+        "confidence": 0,
+        "evidence": null
+      },
+      "description": {
+        "value": null,
+        "source": "NONE",
+        "confidence": 0,
+        "evidence": null
+      }
+    },
+    "images": [],
+    "textHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "models": [
+      "synthetic-model"
+    ],
+    "enrichedAt": "2026-12-28T20:00:05Z"
+  }
+}

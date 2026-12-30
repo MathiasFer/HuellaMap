@@ -365,9 +365,23 @@ class ReportProjectionIT extends IntegrationTestSupport {
 
     @Test
     @Order(3)
+    void everyRoleReceivesTheSameFigures() throws Exception {
+        for (String path : List.of("summary", "trend", "dashboard")) {
+            JsonNode expected = indicatorAs("ADMIN", path);
+            assertThat(expected.at("/privacy/suppressed").asBoolean()).isFalse();
+            for (String role : List.of("USER", "ORGANIZATION")) {
+                JsonNode response = indicatorAs(role, path);
+                assertThat(response.get("data")).as(role + " " + path).isEqualTo(expected.get("data"));
+                assertThat(response.get("privacy")).isEqualTo(expected.get("privacy"));
+            }
+        }
+    }
+
+    @Test
+    @Order(3)
     void aSmallLocalityIsSuppressedForEveryRoleAndEveryEndpoint() throws Exception {
         assertThat(HISTORY.cohort(FROM, TO, ReportHistory.filter(null, null, "Tumbaco"))).hasSizeLessThan(K);
-        for (String role : List.of("ORGANIZATION", "ADMIN")) {
+        for (String role : List.of("USER", "ORGANIZATION", "ADMIN")) {
             for (String path : List.of("summary", "trend", "dashboard")) {
                 JsonNode response = indicatorAs(role, path, "locality", "tumbaco");
                 assertThat(response.at("/privacy/suppressed").asBoolean()).as(role + " " + path).isTrue();

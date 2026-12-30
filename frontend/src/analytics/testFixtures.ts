@@ -8,7 +8,9 @@ export function fakeToken(claims: Record<string, unknown>): string {
 
 export const ORGANIZATION_TOKEN = fakeToken({ aud: ['reports-service', 'analytics-service'], realm_access: { roles: ['USER', 'ORGANIZATION'] } })
 export const ADMIN_TOKEN = fakeToken({ aud: ['reports-service', 'analytics-service'], realm_access: { roles: ['ADMIN'] } })
-export const USER_TOKEN = fakeToken({ aud: 'reports-service', realm_access: { roles: ['USER'] } })
+export const USER_TOKEN = fakeToken({ aud: ['reports-service', 'analytics-service'], realm_access: { roles: ['USER'] } })
+export const USER_WITHOUT_AUDIENCE = fakeToken({ aud: 'reports-service', realm_access: { roles: ['USER'] } })
+export const TOKEN_WITHOUT_ROLE = fakeToken({ aud: ['reports-service', 'analytics-service'], realm_access: { roles: ['offline_access'] } })
 export const ORGANIZATION_WITHOUT_AUDIENCE = fakeToken({ aud: 'reports-service', realm_access: { roles: ['ORGANIZATION'] } })
 
 export const NOTICE = 'Las cifras describen los reportes registrados en HuellaMap. No son estadísticas oficiales.'

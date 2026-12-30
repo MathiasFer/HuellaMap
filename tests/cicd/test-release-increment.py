@@ -88,7 +88,10 @@ class IncrementTest(unittest.TestCase):
         self.touch("services/identity-service/Dockerfile")
         selected = affected.affected([".github/workflows/ci.yml"])
         self.assertEqual(affected.testable(selected, self.root), {"identity-service"})
-        self.assertEqual(affected.testable(selected, ROOT), selected)
+        absent = {service for service in affected.NEW_SERVICES
+                  if not (ROOT / "services" / service / "Dockerfile").is_file()}
+        self.assertEqual(affected.testable(selected, ROOT), selected - absent)
+        self.assertIn("scraper-service", affected.testable(selected, ROOT))
 
     def test_every_category_must_pass_in_the_increment_run(self):
         prefix = "Increment tests / "
