@@ -85,6 +85,18 @@ class IndicatorServiceTest {
     }
 
     @Test
+    void theStatusDistributionAndTheDashboardShowWithheldValues() {
+        // Closed 2 is withheld, and active is its complement.
+        reader.cohort(40, new CohortCounts(40, 38, 0, 0,
+                Map.of("REUNITED", 2L, "ADOPTED", 0L, "EXPIRED", 0L, "UNKNOWN", 0L), 0));
+
+        DistributionView status = service.distribution(QUERY, Dimension.STATUS).data();
+
+        assertThat(status.buckets()).extracting(BucketView::count).containsExactly(null, 0L, 0L, null);
+        assertThat(service.dashboard(QUERY, Granularity.WEEK).data().distributions()).contains(status);
+    }
+
+    @Test
     void reasonsAreWithheldWhenTheirClosedTotalIsWithheldAsAComplement() {
         // Expired 3 is withheld; closed 10 is its complement. Reasons 5 + 5 would give closed back,
         // and then expired = 63 - 50 - 10.
