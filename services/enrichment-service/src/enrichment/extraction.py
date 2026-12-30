@@ -1,4 +1,5 @@
 """Validates the answers of the models and keeps only what the post supports."""
+import hashlib
 import re
 import unicodedata
 from typing import Annotated, Generic, TypeVar
@@ -72,6 +73,12 @@ def read_image_answer(raw: str) -> ImageAnswer:
 def _plain(text: str) -> str:
     text = "".join(char for char in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(char))
     return " ".join(re.findall(r"\w+", text))
+
+
+def text_hash(text: str) -> str | None:
+    """Finds the same text in another post, whatever its accents, case, signs or hidden data. A short text proves nothing."""
+    plain = _plain(PLACEHOLDER.sub(" ", text))
+    return hashlib.sha256(plain.encode()).hexdigest() if len(plain) >= 40 else None
 
 
 def _says(post: str, quote: str) -> bool:

@@ -4,6 +4,7 @@ import pytest
 
 from enrichment.application import Limits
 from enrichment.domain import Animal, Attributed, EnrichedPost, Status
+from enrichment.extraction import text_hash
 from enrichment.ports import PermanentFailure, TransientFailure
 from support import POSTS, Provider, Publisher, World, body, event, fixture_event
 
@@ -103,6 +104,12 @@ def test_a_photo_without_text_nor_animal_is_not_rejected():
     photo = {"animalPresent": False, "species": None, "size": None, "colors": None}
     [post] = World(Provider([], [photo])).send(event("only photo", "", photo=True)).posts.posts.values()
     assert post.status is Status.NEEDS_REVIEW and post.reviewReasons == ("uncertain_relevance", "unknown_type", "unknown_species")
+
+
+def test_the_hash_finds_the_same_text_and_ignores_short_ones():
+    one = "Se perdió mi perrita café cerca del parque La Carolina. [TELEFONO_ELIMINADO]"
+    assert text_hash(one) == text_hash("SE PERDIO mi perrita cafe, cerca del parque La Carolina!! [NOMBRE_ELIMINADO]") is not None
+    assert text_hash(one) != text_hash(one.replace("Carolina", "Floresta")) and text_hash("Perro perdido. " + "[TELEFONO_ELIMINADO]" * 5) is None
 
 
 def test_a_cut_text_goes_to_review():

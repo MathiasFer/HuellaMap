@@ -32,6 +32,15 @@ spring:
       properties:
         enable.idempotence: true
         max.in.flight.requests.per.connection: 5
+  rabbitmq:
+    addresses: ${RABBITMQ_URL:amqp://localhost:5672}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        prefetch: 1
   security:
     oauth2:
       resourceserver:
@@ -44,6 +53,10 @@ server:
   shutdown: graceful
 
 management:
+  health:
+    # The load balancer reads the general health. Reports answers without the broker, which only brings external posts.
+    rabbit:
+      enabled: false
   endpoints:
     web:
       exposure:
@@ -60,6 +73,17 @@ huellamap:
     audience: ${OIDC_AUDIENCE:reports-service}
   reports:
     default-expiration-days: ${REPORT_DEFAULT_EXPIRATION_DAYS:30}
+  external:
+    # HM-53 owns the names of the queues, so there is no default. The routes are "exchange:key".
+    enabled: ${EXTERNAL_INGESTION_ENABLED:false}
+    queue: ${EXTERNAL_QUEUE:}
+    retry-route: ${EXTERNAL_RETRY_ROUTE:}
+    dead-letter-route: ${EXTERNAL_DEAD_LETTER_ROUTE:}
+    # The approval of the owner. Without it an administrator cannot turn on automatic publication.
+    auto-publish-allowed: ${EXTERNAL_AUTO_PUBLISH_ALLOWED:false}
+    minimum-confidence: ${EXTERNAL_MINIMUM_CONFIDENCE:0.85}
+    minimum-relevance: ${EXTERNAL_MINIMUM_RELEVANCE:0.9}
+    maximum-age: ${EXTERNAL_MAXIMUM_AGE:30d}
   geocoding:
     enabled: ${GEOCODING_ENABLED:true}
     base-url: ${GEOCODING_BASE_URL:https://photon.komoot.io}

@@ -7,7 +7,7 @@ HuellaMap is an academic platform for reporting lost, sighted, found and adoptab
 - **Reports**: create, edit and close reports with photos, location and pet attributes. Ownership rules apply, and administrators can moderate.
 - **AI-assisted reports**: optional photo analysis with Groq suggests species, colors and other fields. It is off unless an API key is configured.
 - **Search**: full-text search with filters, distance and radius, and sorting, backed by Elasticsearch.
-- **Analytics**: daily, weekly and monthly indicators for the `ADMIN` and `ORGANIZATION` roles. Groups with fewer than five reports are suppressed.
+- **Analytics**: daily, weekly and monthly indicators for every signed-in account. Groups with fewer than five reports are suppressed.
 - **Automation**: n8n workflows react to report events, for example notifications.
 - **Clients**: a React web application plus Android and desktop packages in `apps/`.
 
@@ -105,7 +105,7 @@ More commands: [Identity](services/identity-service/README.md) and [Reports](ser
 | Login and navigation | Validated | Pending |
 | Report creation with photos | Working after the storage broker fix; full manual validation pending | Pending |
 | Search: text, filters, sorting, distance and radius | Validated with synthetic demo data | Pending |
-| Analytics with k = 5 suppression | Data validated; dashboard access requires the `ADMIN` or `ORGANIZATION` role | Pending |
+| Analytics with k = 5 suppression | Data validated; dashboard access requires signing in | Pending |
 | Kafka events, consumers, outbox and administrative backfill | Validated: lag 0, no duplicates | Pending |
 | Groq photo analysis | Enabled; validation with a real photo pending | Pending |
 | n8n automation | Enabled; actions with a fresh event pending | Pending |
@@ -117,3 +117,5 @@ The QA demo seed is synthetic and must not be used for real metrics. See [QA dem
 ## Security
 
 Never commit credentials, tokens or environment-specific secrets. Local values live in `.env`, which Git ignores. Cloud secrets live in SSM Parameter Store and GitHub Environments. See the [secrets inventory](docs/secrets-inventory.md).
+
+OpenAPI contracts and the local Swagger UI are documented in [the API reference](docs/hm-62-api-reference.md).

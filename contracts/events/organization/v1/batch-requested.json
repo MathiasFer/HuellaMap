@@ -1,0 +1,13 @@
+{
+  "eventId": "71000000-0000-4000-8000-000000000001",
+  "eventType": "organization.batch.requested",
+  "aggregateId": "71000000-0000-4000-8000-000000000002",
+  "occurredAt": "2026-12-30T01:00:00Z",
+  "payload": {
+    "schemaVersion": 1,
+    "organizationId": "71000000-0000-4000-8000-000000000003",
+    "batchId": "71000000-0000-4000-8000-000000000002",
+    "delivery": 1,
+    "correlationId": "71000000-0000-4000-8000-000000000002"
+  }
+}

@@ -68,8 +68,8 @@ guarantee and may throttle or ban extensive use. For QA or production traffic, p
 
 Configure the exact environment's Keycloak issuer, JWKS endpoint, and `reports-service` audience.
 The resource server verifies the RSA/JWKS signature, issuer, expiration/not-before timestamps,
-UUID `sub`, and required audience. Only `USER`, `ADMIN`, and `ORGANIZATION` realm roles are mapped
-to Spring authorities. The public list contains only active, unexpired reports; user-specific
+UUID `sub`, and required audience. Only `USER`, `ADMIN`, `ORGANIZATION`, and `ORGANIZATION_SERVICE`
+realm roles are mapped to Spring authorities. The public list contains only active, unexpired reports; user-specific
 operations require a validated access token.
 
 In the deployed application Compose network, configure the issuer as the public Keycloak realm
@@ -77,6 +77,27 @@ URL (the value in the JWT `iss`) and the JWKS endpoint as
 `http://identity-service:8080/auth/realms/huellamap/protocol/openid-connect/certs`. Keeping JWKS
 retrieval on the existing internal Compose network avoids requiring outbound NAT from the
 application instance.
+
+## Reports of an organization batch
+
+`POST /api/reports/organization-reports` creates one report for each call of the Organization Service (HM-81). The normal
+`POST /api/reports` does not change.
+
+- **Access.** Only the realm role `ORGANIZATION_SERVICE`, which is for the service account and never for people. That account
+  can do nothing else here except read what is public. `ADMIN` also receives 403. Reports trusts the Organization Service for
+  the membership and the approval of the organization.
+- **Idempotency.** `Idempotency-Key` is a UUID, stable for each row. The key, the report and its event are stored together.
+  The same key and content return the original report (200, and 201 the first time), also after it was edited, closed or
+  expired. Another content with that key gives 409, and an invalid report (422) does not use the key.
+- **Attribution.** The member owns the report, with the usual rules. The organization is stored in `organization_report` and
+  is not in public answers, events or logs. The history says that the report came from a batch.
+- **Errors.** `{"code": …, "errors": [{"field": …, "code": …}]}`, never with the value.
+
+**The route is not public.** The nginx of the platform and the public load balancer answer 404, and the HTTP API does not list it.
+The role protects it also inside the network.
+
+Pending: the role and the service account in Keycloak with the `reports-service` audience, and the internal address that the
+Organization Service uses (HM-68). They are not in the realm file.
 
 ## Images and optional Groq vision
 
@@ -158,6 +179,11 @@ npx.cmd nx run reports-service:test --skip-nx-cache
 npx.cmd nx run-many -p frontend -t test lint build --skip-nx-cache
 py tests/e2e/test_optional_image_analysis_browser.py
 ```
+
+## External posts
+
+Reports can receive posts that Deduplication assessed. It is disabled by default. See
+[External reports](../../docs/external-reports.md).
 
 ## Kafka and n8n
 

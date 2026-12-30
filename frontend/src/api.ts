@@ -43,6 +43,14 @@ export interface PublicReport {
   createdAt: string
   updatedAt: string
   images: PublicReportImage[]
+  /** Only in the detail of a report with external sources. */
+  origin?: ReportOrigin
+}
+
+export interface ReportOrigin {
+  /** True when the report comes from an external post: approximate place and contact in the original. */
+  external: boolean
+  sources: { platform: string; url: string; name?: string; publishedAt: string }[]
 }
 
 export interface PrivateReport {
@@ -354,7 +362,7 @@ export interface AnalyticsDashboard {
 const UNREADABLE_RESPONSE = 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.'
 
 /**
- * Report indicators for ADMIN and ORGANIZATION users. The service authorizes every request; the
+ * Report indicators for every signed-in account. The service authorizes every request; the
  * caller's role check only decides what the interface offers.
  */
 export async function getAnalyticsDashboard(query: URLSearchParams, signal?: AbortSignal): Promise<AnalyticsDashboard> {

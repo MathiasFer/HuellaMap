@@ -119,6 +119,7 @@ class EnrichedPost(Frozen):
     relevance: Relevance
     animal: Animal | None
     images: tuple[PostImage, ...]
+    textHash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None
     models: tuple[str, ...]
     enrichedAt: datetime
 

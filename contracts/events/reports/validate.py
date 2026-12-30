@@ -44,18 +44,29 @@ def validate_negative_cases():
         event = load(ROOT / "v2" / "created.json")
         mutate(event["payload"])
         assert not validator.is_valid(event)
+    external = load(ROOT / "v2" / "created-external.json")
+    for origin in (None, {"kind": "EXTERNAL"}, {"kind": "NATIVE", "postId": external["aggregateId"]},
+                   {"kind": "EXTERNAL", "postId": "invalid"},
+                   {"kind": "EXTERNAL", "postId": external["aggregateId"], "email": "synthetic"}):
+        external["payload"]["origin"] = origin
+        assert not validator.is_valid(external)
     closure = load(ROOT / "v2" / "closed.json")
     closure["payload"].pop("closedAt")
     assert not validator.is_valid(closure)
 
 
-for directory in ("v1", "v2", "webhook"):
-    Draft202012Validator.check_schema(load(ROOT / directory / "schema.json"))
-    for fixture in sorted((ROOT / directory).glob("*.json")):
-        if fixture.name != "schema.json":
-            validate(load(fixture), directory)
-validate_negative_cases()
-for capture in sys.argv[1:]:
-    for line in Path(capture).read_text(encoding="utf-8").splitlines():
-        validate(json.loads(line), "v2")
-print("Canonical event schemas and examples validated.")
+def main(captures=()):
+    for directory in ("v1", "v2", "webhook"):
+        Draft202012Validator.check_schema(load(ROOT / directory / "schema.json"))
+        for fixture in sorted((ROOT / directory).glob("*.json")):
+            if fixture.name != "schema.json":
+                validate(load(fixture), directory)
+    validate_negative_cases()
+    for capture in captures:
+        for line in Path(capture).read_text(encoding="utf-8").splitlines():
+            validate(json.loads(line), "v2")
+    print("Canonical event schemas and examples validated.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
