@@ -1,0 +1,934 @@
+openapi: 3.0.3
+info:
+  title: HuellaMap Organization
+  version: 1.0.0
+  description: Requires a Keycloak access token for the Organization service audience.
+    Member, owner and administrator permissions are enforced by the service.
+security:
+- bearerAuth: []
+paths:
+  /api/organizations:
+    post:
+      summary: Submit an organization application
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema: &id001
+                $ref: '#/components/schemas/Organization'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '409':
+          description: Conflict with current resource state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Profile'
+  /api/organizations/mine:
+    get:
+      summary: List organizations of the caller
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: array
+                items: *id001
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+  /api/organizations/{id}:
+    get:
+      summary: Read organization profile
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: &id002
+          type: string
+          format: uuid
+    put:
+      summary: Update organization profile as its owner
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Profile'
+  /api/organizations/{id}/members:
+    get:
+      summary: List organization members
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Member'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id002
+  /api/organizations/{id}/members/{accountId}:
+    put:
+      summary: Change a member role
+      responses:
+        '204':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id002
+      - name: accountId
+        in: path
+        required: true
+        schema: *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: &id008
+                  type: string
+                  enum:
+                  - OWNER
+                  - MEMBER
+              required:
+              - role
+    delete:
+      summary: Remove a member
+      responses:
+        '204':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id002
+      - name: accountId
+        in: path
+        required: true
+        schema: *id002
+  /api/organizations/{id}/invitations:
+    post:
+      summary: Create an invitation
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: &id004
+                    type: string
+                  validDays: &id005
+                    type: integer
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id002
+  /api/organizations/invitations/accept:
+    post:
+      summary: Accept an invitation
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+              required:
+              - code
+  /api/organizations/admin:
+    get:
+      summary: List applications as ADMIN
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: array
+                items: *id001
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: &id003
+          - PENDING
+          - APPROVED
+          - REJECTED
+          - SUSPENDED
+          default: PENDING
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+  /api/organizations/admin/{id}/status:
+    put:
+      summary: Decide an application as ADMIN
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: &id007
+                  type: string
+                  enum: *id003
+                reason:
+                  type: string
+                  maxLength: 500
+              required:
+              - status
+  /api/organizations/{organizationId}/batches/{batchId}:
+    put:
+      summary: Submit an idempotent CSV batch of up to 500 reports
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Batch'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+        '409':
+          description: Conflict with current resource state
+        '429':
+          description: Quota exceeded
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      - name: batchId
+        in: path
+        required: true
+        schema: *id002
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+              required:
+              - file
+    get:
+      summary: Read batch status
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Batch'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      - name: batchId
+        in: path
+        required: true
+        schema: *id002
+  /api/organizations/{organizationId}/batches:
+    get:
+      summary: List batches
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Batch'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+  /api/organizations/{organizationId}/batches/{batchId}/rows:
+    get:
+      summary: List batch row outcomes
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Row'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      - name: batchId
+        in: path
+        required: true
+        schema: *id002
+      - name: status
+        in: query
+        required: false
+        schema: *id004
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+  /api/organizations/{organizationId}/exports:
+    post:
+      summary: Request a filtered export
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Export'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+        '429':
+          description: Quota exceeded
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportFilters'
+    get:
+      summary: List exports
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Export'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+  /api/organizations/{organizationId}/exports/{exportId}:
+    get:
+      summary: Read export status
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Export'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      - name: exportId
+        in: path
+        required: true
+        schema: *id002
+  /api/organizations/{organizationId}/exports/{exportId}/items:
+    get:
+      summary: Read exported report items
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ExportReport'
+                  page: *id005
+                  size: *id005
+                  totalItems: *id005
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+        '409':
+          description: Conflict with current resource state
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      - name: exportId
+        in: path
+        required: true
+        schema: *id002
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+  /api/organizations/{organizationId}/exports/{exportId}/file:
+    get:
+      summary: Download a completed export
+      responses:
+        '200':
+          description: Successful response
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+        '409':
+          description: Conflict with current resource state
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      - name: exportId
+        in: path
+        required: true
+        schema: *id002
+  /api/organizations/{organizationId}/quota:
+    get:
+      summary: Read current quota usage
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: object
+                  properties:
+                    used: *id005
+                    limit: *id005
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+  /api/organizations/{organizationId}/webhook:
+    put:
+      summary: Configure the webhook and receive its new secret once
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  secret: *id004
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                url:
+                  type: string
+                  maxLength: 500
+              required:
+              - url
+    delete:
+      summary: Remove the webhook
+      responses:
+        '204':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '403':
+          description: Insufficient permissions
+        '404':
+          description: Resource not found or inaccessible
+      parameters:
+      - name: organizationId
+        in: path
+        required: true
+        schema: *id002
+components:
+  schemas:
+    Profile:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        kind: &id006
+          type: string
+          enum:
+          - SHELTER
+          - RESCUE_GROUP
+          - VETERINARY
+          - PUBLIC_ENTITY
+          - OTHER
+        locality:
+          type: string
+          minLength: 1
+          maxLength: 100
+        website:
+          type: string
+          maxLength: 200
+          pattern: ^https?://
+        about:
+          type: string
+          maxLength: 1000
+      required:
+      - name
+      - kind
+      - locality
+      example:
+        name: Example Shelter
+        kind: SHELTER
+        locality: Quito
+    Organization:
+      type: object
+      properties:
+        id: *id002
+        name: *id004
+        kind: *id006
+        locality: *id004
+        website:
+          type: string
+          nullable: true
+        about:
+          type: string
+          nullable: true
+        status: *id007
+        webhookConfigured: &id011
+          type: boolean
+        createdAt: &id009
+          type: string
+          format: date-time
+    Member:
+      type: object
+      properties:
+        accountId: *id002
+        role: *id008
+        joinedAt: *id009
+    Batch:
+      type: object
+      properties:
+        id: *id002
+        status:
+          type: string
+          enum:
+          - QUEUED
+          - PROCESSING
+          - COMPLETED
+          - FAILED
+          - CANCELLED
+        submittedBy: *id002
+        total: *id005
+        created: *id005
+        rejected: *id005
+        pending: *id005
+        createdAt: *id009
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+    Row:
+      type: object
+      properties:
+        row: *id005
+        status: *id004
+        reportId:
+          type: string
+          format: uuid
+          nullable: true
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: *id004
+              code: *id004
+    ExportFilters:
+      type: object
+      properties:
+        types:
+          type: array
+          items: *id004
+        species:
+          type: array
+          items: *id004
+        locality:
+          type: string
+          maxLength: 100
+        publishedFrom: &id010
+          type: string
+          format: date
+        publishedTo: *id010
+    Export:
+      type: object
+      properties:
+        id: *id002
+        status:
+          type: string
+          enum:
+          - QUEUED
+          - READY
+          - FAILED
+          - CANCELLED
+          - EXPIRED
+        requestedBy: *id002
+        filters:
+          $ref: '#/components/schemas/ExportFilters'
+        items:
+          type: integer
+          nullable: true
+        truncated: *id011
+        createdAt: *id009
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+    ExportReport:
+      type: object
+      properties:
+        size:
+          type: string
+          nullable: true
+        ageRange:
+          type: string
+          nullable: true
+        breed:
+          type: string
+          nullable: true
+        locality:
+          type: string
+          nullable: true
+        type:
+          type: string
+        species:
+          type: string
+        sex:
+          type: string
+        url:
+          type: string
+        latitude:
+          type: number
+          nullable: true
+        longitude:
+          type: number
+          nullable: true
+        publishedAt:
+          type: string
+          format: date-time
+        validUntil:
+          type: string
+          format: date-time
+        id:
+          type: string
+          format: uuid
+        colors:
+          type: array
+          items:
+            type: string
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
