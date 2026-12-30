@@ -62,8 +62,13 @@ jobs:
             python3 scripts/candidate-evidence.py verify-archives "$RUNNER_TEMP/approved"
             reuse+=("$RUNNER_TEMP/approved")
           fi
-          kinds="$(python3 scripts/affected-components.py "$BASE_SHA" "$GITHUB_SHA" --qa |
-            sed -n 's/^change_kinds=//p')"
+          plan="$(python3 scripts/affected-components.py "$BASE_SHA" "$GITHUB_SHA" --qa)"
+          kinds="$(sed -n 's/^change_kinds=//p' <<<"$plan")"
+          builds="$(sed -n 's/^build_components=//p' <<<"$plan")"
+          if jq -e 'any(.[]; IN("scraper-service","enrichment-service","deduplication-service","map-service","organization-service"))' <<<"$builds" >/dev/null; then
+            echo "::error::Extended service Load and End-to-End evidence is not wired to protected candidates."
+            exit 1
+          fi
           # An increment has no earlier candidate to reuse: prod is not built from qa.
           if [[ "$GITHUB_BASE_REF" == qa ]] &&
             jq -e 'length > 0 and all(.[]; . == "ci" or . == "documentation")' <<<"$kinds" >/dev/null; then
@@ -141,7 +146,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install jsonschema
-          if [[ -f contracts/events/reports/validate.py ]]; then python3 contracts/events/reports/validate.py; fi
+          if [[ -f contracts/events/validate.py ]]; then
+            python3 contracts/events/validate.py
+          elif [[ -f contracts/events/reports/validate.py ]]; then
+            python3 contracts/events/reports/validate.py
+          fi
           java=$(for svc in reports-service search-service analytics-service; do
             if [[ -f "services/$svc/Dockerfile" ]]; then echo "$svc"; fi
           done | jq -Rsc 'split("\n") | map(select(length > 0))')

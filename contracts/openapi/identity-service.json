@@ -1,0 +1,129 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "HuellaMap Identity OIDC",
+    "version": "1.0.0",
+    "description": "Keycloak discovery and signing-key discovery. Clients use Authorization Code with PKCE S256. Use the discovered issuer and endpoints. Keycloak manages protocol and admin endpoints separately."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8181"
+    }
+  ],
+  "paths": {
+    "/auth/realms/huellamap/.well-known/openid-configuration": {
+      "get": {
+        "operationId": "discoverIdentity",
+        "summary": "discoverIdentity",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public OIDC metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "issuer",
+                    "authorization_endpoint",
+                    "token_endpoint",
+                    "jwks_uri"
+                  ],
+                  "properties": {
+                    "issuer": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "authorization_endpoint": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "token_endpoint": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "jwks_uri": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                },
+                "example": {
+                  "issuer": "http://127.0.0.1:8181/auth/realms/huellamap",
+                  "authorization_endpoint": "http://127.0.0.1:8181/auth/realms/huellamap/protocol/openid-connect/auth",
+                  "token_endpoint": "http://127.0.0.1:8181/auth/realms/huellamap/protocol/openid-connect/token",
+                  "jwks_uri": "http://127.0.0.1:8181/auth/realms/huellamap/protocol/openid-connect/certs"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown realm"
+          }
+        }
+      }
+    },
+    "/auth/realms/huellamap/protocol/openid-connect/certs": {
+      "get": {
+        "operationId": "discoverSigningKeys",
+        "summary": "discoverSigningKeys",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public OIDC metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "keys"
+                  ],
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "kid",
+                          "kty"
+                        ],
+                        "properties": {
+                          "kid": {
+                            "type": "string"
+                          },
+                          "kty": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "keys": [
+                    {
+                      "kid": "synthetic-key-id",
+                      "kty": "RSA"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown realm"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "keycloak": {
+        "type": "openIdConnect",
+        "openIdConnectUrl": "/auth/realms/huellamap/.well-known/openid-configuration",
+        "description": "Use Authorization Code with PKCE S256 and the service-specific audience."
+      }
+    }
+  }
+}

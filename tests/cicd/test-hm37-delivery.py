@@ -59,12 +59,26 @@ class DeliveryTest(unittest.TestCase):
             "infrastructure/database-bootstrap/backup.sh": {"identity-service", "reports-service", "search-service",
                                                             "analytics-service", "frontend", "n8n", "contracts", "tooling"},
             "apps/new-runtime/package.json": {"tooling", "unclassified"},
-            "contracts/events/reports/v2/schema.json": affected.PROJECTIONS | {"contracts"},
+            "contracts/events/reports/v2/schema.json": {"reports-service", "search-service", "analytics-service",
+                                                       "map-service", "deduplication-service", "contracts"},
+            "contracts/events/reports/v1/schema.json": {"reports-service", "search-service", "analytics-service", "contracts"},
+            "contracts/events/reports/webhook/schema.json": {"reports-service", "n8n", "contracts"},
+            "contracts/events/scraper/v1/schema.json": {"scraper-service", "enrichment-service", "contracts"},
+            "contracts/events/enrichment/v1/schema.json": {"enrichment-service", "deduplication-service", "contracts"},
+            "contracts/events/deduplication/v1/schema.json": {"deduplication-service", "reports-service", "contracts"},
+            "services/map-service/src/main/java/Example.java": {"map-service"},
+            "services/organization-service/src/main/java/Example.java": {"organization-service"},
+            "services/scraper-service/tests/test_events.py": {"scraper-service"},
             "automation/n8n/compose.yaml": {"n8n", "reports-service"},
         }
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(affected.affected([path]), expected)
+
+    def test_extended_test_paths_do_not_trigger_image_builds(self):
+        self.assertEqual(affected.deliverable(["services/enrichment-service/tests/test_contract.py"]), set())
+        self.assertEqual(affected.deliverable(["services/enrichment-service/src/enrichment/events.py"]),
+                         {"enrichment-service"})
 
     def test_native_dependencies_do_not_trigger_cloud_delivery(self):
         cases = {

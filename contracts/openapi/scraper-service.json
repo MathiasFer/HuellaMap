@@ -1,0 +1,87 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "HuellaMap Scraper",
+    "description": "Estado del recolector. No expone publicaciones.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/health/live": {
+      "get": {
+        "summary": "El proceso responde",
+        "operationId": "live_health_live_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Live Health Live Get"
+                },
+                "example": {
+                  "status": "UP"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "summary": "La base de datos responde y está migrada",
+        "operationId": "ready_health_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Ready Health Ready Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No disponible"
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/scraper/status": {
+      "get": {
+        "summary": "Cantidades y fechas del recolector",
+        "operationId": "scraper_status_api_scraper_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Scraper Status Api Scraper Status Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No disponible"
+          }
+        },
+        "security": []
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8099"
+    }
+  ]
+}
