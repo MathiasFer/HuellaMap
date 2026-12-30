@@ -50,7 +50,7 @@ function AccessDenied() {
       <h1 className="page-title">Estadísticas</h1>
       <div className="message message-warning" role="alert">
         <p>No tienes acceso a las estadísticas de reportes.</p>
-        <p>Están disponibles para cuentas de organizaciones y administradores de HuellaMap.</p>
+        <p>Tu cuenta no tiene el permiso necesario. Si crees que es un error, contacta con HuellaMap.</p>
       </div>
       <Link className="button button-light" to="/reports">Ver reportes</Link>
     </section>

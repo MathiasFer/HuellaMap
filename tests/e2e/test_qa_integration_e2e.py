@@ -10,7 +10,7 @@ its minimum group size of five), then checks:
 
 * Search is public and indexes exactly those five reports (Reports outbox -> Kafka -> Search);
 * two updates of one report leave one document with the newest version;
-* Analytics answers 401 without a token, 403 to a USER and the figures to an ORGANIZATION user,
+* Analytics answers 401 without a token and the same figures to a USER and to an ORGANIZATION user,
   and counts exactly five reports, also after twelve events for them (versions and redelivery
   must not inflate any figure), with no new quarantined event;
 * closing the reports removes them from Search and Analytics counts them as closed;
@@ -129,7 +129,7 @@ def summary(analytics_base, token, month, locality):
 
 def published_summary(analytics_base, token, month, locality):
     status, body = summary(analytics_base, token, month, locality)
-    reports_e2e.assert_status(status, 200, "ORGANIZATION Analytics summary")
+    reports_e2e.assert_status(status, 200, "Analytics summary")
     if body["privacy"]["suppressed"]:
         return None, body
     return body, body
@@ -165,8 +165,15 @@ def check_analytics_access(analytics_base, user_token, month, locality):
     status, _ = summary(analytics_base, None, month, locality)
     reports_e2e.assert_status(status, 401, "Anonymous Analytics request")
     status, _ = summary(analytics_base, user_token, month, locality)
-    reports_e2e.assert_status(status, 403, "USER Analytics request")
-    print("PASS: Analytics rejects anonymous (401) and USER (403) requests")
+    reports_e2e.assert_status(status, 200, "USER Analytics request")
+    print("PASS: Analytics rejects anonymous requests (401) and accepts a USER (200)")
+
+
+def check_same_figures(analytics_base, user_token, expected, month, locality):
+    body, _ = published_summary(analytics_base, user_token, month, locality)
+    if body is None or body["data"] != expected["data"] or body["privacy"] != expected["privacy"]:
+        raise AssertionError("A USER does not receive the same figures as an ORGANIZATION user.")
+    print("PASS: a USER receives the same figures and the same privacy protection")
 
 
 def check_analytics_counts(analytics_base, org_token, month, locality, closed):
@@ -263,7 +270,7 @@ def run():
         if "analytics-service" not in audiences:
             raise AssertionError(f"The {ANALYTICS_SCOPE} scope did not add the analytics-service audience.")
         if set(user_claims.get("realm_access", {}).get("roles", [])) & {"ORGANIZATION", "ADMIN"}:
-            raise AssertionError("QA_E2E_USER_B must hold only USER for the 403 check.")
+            raise AssertionError("QA_E2E_USER_B must hold only USER for the Analytics check.")
         print("PASS: USER and ORGANIZATION sign-in with the analytics audience scope")
         owner = owner_tokens["access_token"]
 
@@ -277,6 +284,7 @@ def run():
         observed = check_analytics_counts(analytics_base, org_tokens["access_token"], month, locality, closed=False)
         quarantine_before = observed["dataStatus"].get("openQuarantine") or 0
         print(f"PASS: Analytics counts exactly {COHORT} new reports for the ORGANIZATION user")
+        check_same_figures(analytics_base, user_tokens["access_token"], observed, month, locality)
 
         check_web(origin, nonce, month, locality, org)
         check_versions(origin, search_base, owner, ids[0], nonce)

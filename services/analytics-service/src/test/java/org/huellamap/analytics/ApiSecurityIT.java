@@ -77,17 +77,25 @@ class ApiSecurityIT extends IntegrationTestSupport {
     }
 
     @Test
-    void indicatorsRequireOrganizationOrAdminAndQuarantineRequiresAdmin() throws Exception {
+    void everyAccountReadsTheIndicatorsAndOnlyAdminOperates() throws Exception {
         mvc.perform(get("/api/analytics/reports/summary")).andExpect(status().isUnauthorized());
-        mvc.perform(as("USER", get("/api/analytics/reports/summary"))).andExpect(status().isForbidden());
-        mvc.perform(as("ORGANIZATION", get("/api/analytics/reports/summary"))).andExpect(status().isOk());
-        mvc.perform(as("ADMIN", get("/api/analytics/reports/dashboard"))).andExpect(status().isOk());
+        mvc.perform(as("offline_access", get("/api/analytics/reports/summary"))).andExpect(status().isForbidden());
+        for (String role : new String[]{"USER", "ORGANIZATION", "ADMIN"}) {
+            for (String path : new String[]{"summary", "distribution?dimension=SEX", "trend?granularity=DAY", "dashboard"}) {
+                mvc.perform(as(role, get("/api/analytics/reports/" + path))).andExpect(status().isOk());
+            }
+        }
 
-        mvc.perform(as("ORGANIZATION", get("/api/analytics/admin/quarantine"))).andExpect(status().isForbidden());
+        for (String role : new String[]{"USER", "ORGANIZATION"}) {
+            mvc.perform(as(role, get("/api/analytics/admin/quarantine"))).andExpect(status().isForbidden());
+            mvc.perform(as(role, post("/api/analytics/admin/quarantine/1/retry"))).andExpect(status().isForbidden());
+            mvc.perform(as(role, post("/api/analytics/admin/quarantine/1/discard"))).andExpect(status().isForbidden());
+            mvc.perform(as(role, get("/actuator/metrics"))).andExpect(status().isForbidden());
+            mvc.perform(as(role, get("/actuator/health/consumer"))).andExpect(status().isForbidden());
+            mvc.perform(as(role, get("/api/other"))).andExpect(status().isForbidden());
+        }
         mvc.perform(as("ADMIN", get("/api/analytics/admin/quarantine"))).andExpect(status().isOk());
-        mvc.perform(as("ORGANIZATION", post("/api/analytics/admin/quarantine/1/retry"))).andExpect(status().isForbidden());
         mvc.perform(as("ADMIN", get("/actuator/metrics"))).andExpect(status().isOk());
-        mvc.perform(as("ORGANIZATION", get("/actuator/metrics"))).andExpect(status().isForbidden());
         mvc.perform(as("ADMIN", post("/api/analytics/reports/summary"))).andExpect(status().isForbidden());
         mvc.perform(as("ADMIN", get("/api/other"))).andExpect(status().isForbidden());
     }
@@ -119,8 +127,8 @@ class ApiSecurityIT extends IntegrationTestSupport {
     }
 
     @Test
-    void anEmptyOrSmallCohortIsSuppressedForAdministratorsToo() throws Exception {
-        for (String role : new String[]{"ORGANIZATION", "ADMIN"}) {
+    void anEmptyOrSmallCohortIsSuppressedForEveryRole() throws Exception {
+        for (String role : new String[]{"USER", "ORGANIZATION", "ADMIN"}) {
             mvc.perform(as(role, get("/api/analytics/reports/summary").param("locality", "Tumbaco")))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.privacy.suppressed").value(true))
