@@ -108,7 +108,8 @@ node services/organization-service/scripts/maven.mjs test                       
 - [x] Reports: idempotent operation with organization attribution (HM-81). Batches stay off until Keycloak has the service account.
 - [ ] Keycloak: optional scope with the audience `organization-service`, and the service account for Reports. The realm is not changed here.
 - [ ] HM-53 and HM-54: final names of the queues and approval of the contract.
-- [ ] HM-58: build and tests of this service in CI. HM-68: AWS and gateway. HM-73: screens of the organizations.
+- [ ] HM-58: build and tests of this service in CI. HM-68: AWS and gateway.
+- [x] HM-73: screens of the organizations and of their approval.
 - [x] End to end with the real Reports, Search and Keycloak, on 2026-12-30 in a local stack with synthetic data. The audience, the role and
   the service account were created by hand there. In QA it is still pending.
 

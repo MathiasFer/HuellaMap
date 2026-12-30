@@ -8,6 +8,11 @@ import ReportDetailPage from './pages/ReportDetailPage'
 import ReportsPage from './pages/ReportsPage'
 import MapPage from './pages/MapPage'
 import AnalyticsPage from './pages/AnalyticsPage'
+import OrganizationsPage from './pages/OrganizationsPage'
+import OrganizationPage from './pages/OrganizationPage'
+import AdminOrganizationsPage from './pages/AdminOrganizationsPage'
+import AdminExternalPostsPage from './pages/AdminExternalPostsPage'
+import AdminExternalPostPage from './pages/AdminExternalPostPage'
 
 export const appRoutes: RouteObject[] = [
   { path: '/oidc/callback', element: <OidcCallbackPage /> },
@@ -21,6 +26,11 @@ export const appRoutes: RouteObject[] = [
       { path: 'login', element: <LoginPage /> },
       { path: 'dashboard', element: <RequireAuth><DashboardPage /></RequireAuth> },
       { path: 'analytics', element: <RequireAuth><AnalyticsPage /></RequireAuth> },
+      { path: 'organizations', element: <RequireAuth><OrganizationsPage /></RequireAuth> },
+      { path: 'organizations/:id', element: <RequireAuth><OrganizationPage /></RequireAuth> },
+      { path: 'admin/organizations', element: <RequireAuth><AdminOrganizationsPage /></RequireAuth> },
+      { path: 'admin/external-posts', element: <RequireAuth><AdminExternalPostsPage /></RequireAuth> },
+      { path: 'admin/external-posts/:postId', element: <RequireAuth><AdminExternalPostPage /></RequireAuth> },
       { path: '*', element: <NotFoundPage /> },
     ],
   },
