@@ -146,6 +146,20 @@ class ReportsServiceIntegrationTest {
         try {
             // History of an isolated aggregate. Keep the fixture count independent of the create endpoint.
             jdbc.update("DELETE FROM outbox_event WHERE aggregate_id = ?", aggregate);
+            // The other tests of this class leave real events. All of them must meet the contract, and none may
+            // stay pending: a publisher would take them instead of the fixture.
+            @SuppressWarnings("unchecked")
+            org.springframework.kafka.core.KafkaTemplate<String, String> online =
+                    org.mockito.Mockito.mock(org.springframework.kafka.core.KafkaTemplate.class);
+            when(online.send(anyString(), anyString(), anyString()))
+                    .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+            var drain = new org.huellamap.reports.application.OutboxPublisher(repository, online, json, "reports.events", 3);
+            while (drain.publishOne()) {
+                // One event for each call.
+            }
+            var quarantined = jdbc.queryForList(
+                    "SELECT event_type, payload::text FROM outbox_event WHERE last_error = 'INVALID_EVENT_CONTRACT'");
+            assertTrue(quarantined.isEmpty(), () -> "Real events were parked: " + quarantined);
             var ids = new java.util.ArrayList<UUID>();
             String payload = json.createObjectNode().put("reportId", aggregate.toString())
                     .put("reason", "REUNITED").toString();
