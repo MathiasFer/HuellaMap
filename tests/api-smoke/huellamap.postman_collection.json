@@ -1250,6 +1250,765 @@
           ]
         }
       ]
+    },
+    {
+      "name": "Map public",
+      "item": [
+        {
+          "name": "Viewport markers",
+          "request": {
+            "method": "GET",
+            "url": "{{MAP_BASE}}/api/map/reports?west=-78.52&south=-0.23&east=-78.48&north=-0.18&zoom=13",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Expected response shape\", () => pm.expect(Array.isArray(pm.response.json().groups)).to.equal(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Viewport density",
+          "request": {
+            "method": "GET",
+            "url": "{{MAP_BASE}}/api/map/density?west=-78.52&south=-0.23&east=-78.48&north=-0.18&zoom=13",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Expected response shape\", () => pm.expect(Array.isArray(pm.response.json().cells)).to.equal(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Missing viewport",
+          "request": {
+            "method": "GET",
+            "url": "{{MAP_BASE}}/api/map/reports",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invalid bearer token",
+          "request": {
+            "method": "GET",
+            "url": "{{MAP_BASE}}/api/map/reports?west=-78.52&south=-0.23&east=-78.48&north=-0.18&zoom=13",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{INVALID_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Organization anonymous",
+      "item": [
+        {
+          "name": "Anonymous memberships",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/mine",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous administration",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/admin",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous profile",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous members",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/members",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous invitations",
+          "request": {
+            "method": "POST",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/invitations",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous batches",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/batches",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous exports",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/exports",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous quota",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/quota",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous webhook",
+          "request": {
+            "method": "PUT",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/webhook",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Organization member",
+      "item": [
+        {
+          "name": "Own memberships",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/mine",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Expected response shape\", () => pm.expect(Array.isArray(pm.response.json())).to.equal(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Member cannot access administration",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/admin",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_USER_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Organization admin",
+      "item": [
+        {
+          "name": "Pending applications",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/admin?status=PENDING&page=0&size=1",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_ADMIN_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Expected response shape\", () => pm.expect(Array.isArray(pm.response.json())).to.equal(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invalid page size",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/admin?size=0",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_ADMIN_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Reports external moderation anonymous",
+      "item": [
+        {
+          "name": "Anonymous moderation",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous organization ingestion",
+          "request": {
+            "method": "POST",
+            "url": "{{REPORTS_BASE}}/api/reports/organization-reports",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Reports external moderation user denial",
+      "item": [
+        {
+          "name": "USER cannot moderate",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "USER cannot ingest organization reports",
+          "request": {
+            "method": "POST",
+            "url": "{{REPORTS_BASE}}/api/reports/organization-reports",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Reports external moderation admin",
+      "item": [
+        {
+          "name": "Pending external moderation",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts?size=1",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_ADMIN_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Expected response shape\", () => pm.expect(Array.isArray(pm.response.json())).to.equal(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "External settings",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/settings",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_ADMIN_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Expected response shape\", () => pm.expect(typeof pm.response.json().autoPublish === 'boolean').to.equal(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invalid moderation page size",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts?size=51",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_ADMIN_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
