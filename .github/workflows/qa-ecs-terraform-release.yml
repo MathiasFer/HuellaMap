@@ -203,7 +203,7 @@ jobs:
           manifest_validate "$manifest" "$RELEASE_ENVIRONMENT" >/dev/null
           entries="$(jq -er '(.services + (.projections // []) + (if .web then [.web] else [] end))[] | [.repository, .digest] | @tsv' "$manifest")"
           while IFS=$'\t' read -r repository digest; do
-            [[ "$repository" =~ ^huellamap/(identity-service|reports-service|search-service|analytics-service|web)$ ]]
+            [[ "$repository" =~ ^huellamap/(identity-service|reports-service|search-service|analytics-service|map-service|organization-service|scraper-service|enrichment-service|deduplication-service|web)$ ]]
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
             resolved="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageDigest=$digest" --query 'imageDetails[0].imageDigest' --output text)"
             [[ "$resolved" == "$digest" ]]
@@ -434,7 +434,11 @@ jobs:
             aws ecs wait services-stable --cluster huellamap-$RELEASE_ENVIRONMENT-reports --services reports
             if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then
               aws ecs wait services-stable --cluster huellamap-$RELEASE_ENVIRONMENT-identity-fargate --services huellamap-$RELEASE_ENVIRONMENT-web
-              aws ecs wait services-stable --cluster huellamap-$RELEASE_ENVIRONMENT-reports --services huellamap-$RELEASE_ENVIRONMENT-search huellamap-$RELEASE_ENVIRONMENT-analytics
+              # The scraper is a task without a service.
+              mapfile -t services < <(jq -r --arg prefix "huellamap-$RELEASE_ENVIRONMENT-" \
+                '.projections[].name | select(. != "scraper-service") | $prefix + rtrimstr("-service")' "$work/release.json")
+              (( ${#services[@]} >= 2 ))
+              aws ecs wait services-stable --cluster huellamap-$RELEASE_ENVIRONMENT-reports --services "${services[@]}"
             fi
             python3 scripts/verify-qa-runtime.py "$work/release.json" "$QA_ECS_BINDINGS"
           fi

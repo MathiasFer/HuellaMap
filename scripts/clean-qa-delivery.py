@@ -137,15 +137,17 @@ def stage(release, output):
         raise ValueError("Unexpected QA credentials")
     release = Path(release)
     candidate = clean_account.script("candidate-evidence").verify_archives(release)
-    if set(candidate["images"]) != set(clean_account.SERVICES) or not candidate["frontend"]:
-        raise ValueError("Live clean QA requires the four-service and web candidate; partial PROD tests are separate")
+    extended = sorted(f"{name}-service" for name in clean_account.INTEGRATION)
+    names = (*clean_account.SERVICES, *(extended if set(candidate["images"]) & set(extended) else ()))
+    if set(candidate["images"]) != set(names) or not candidate["frontend"]:
+        raise ValueError("Live clean QA requires the web and the four core services, or the nine services; partial PROD tests are separate")
     registry = f"{account.account}.dkr.ecr.{account.region}.amazonaws.com"
     frontend_sha = candidate["frontend"]["sha256"]
     web_key = hashlib.sha256(frontend_sha.encode() + b"".join(
         (web_image.SOURCE / name).read_bytes().replace(b"\r\n", b"\n")
         for name in ("Dockerfile", "default.conf.template"))).hexdigest()
     entries = {}
-    for name in (*clean_account.SERVICES, "web"):
+    for name in (*names, "web"):
         artifact = candidate["images"].get(name)
         tag = "release-" + (artifact["archive_sha256"] if artifact else web_key)[:24]
         repository = f"{account.project}/{name}"
@@ -177,7 +179,7 @@ def stage(release, output):
                 "deployment_target": target,
                 "terraform_inputs_sha256": inputs_hash(tf_inputs(target, os.environ["QA_CLEAN_TFVARS_JSON"])),
                 "services": [entries[name] for name in clean_account.SERVICES[:2]],
-                "projections": [entries[name] for name in clean_account.SERVICES[2:]],
+                "projections": [entries[name] for name in names[2:]],
                 "web": {**entries["web"], "bundle_sha256": frontend_sha}}
     Path(output).write_text(json.dumps(manifest), encoding="utf-8")
 

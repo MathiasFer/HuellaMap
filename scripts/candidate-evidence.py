@@ -7,7 +7,7 @@ Modes:
                                           candidate.json names this tree/head and the four required
                                           jobs succeeded in exactly that workflow attempt
   accounts <env-file>                     disposable Keycloak accounts in the ephemeral stack only
-  token <env-file>                        print a fresh ORGANIZATION token (analytics audience) for k6
+  token <env-file> [service]              print a fresh ORGANIZATION token for k6 (Analytics by default)
 """
 import hashlib
 import json
@@ -24,6 +24,10 @@ import urllib.request
 SERVICES = ("identity-service", "reports-service", "search-service", "analytics-service")
 EXTENDED = {"scraper-service", "enrichment-service", "deduplication-service", "map-service", "organization-service"}
 REQUIRED_JOBS = ("Unit Tests", "Functional Tests", "Load Tests", "End-to-End Tests")
+# The nine-service candidate also needs these, in the same attempt (HM-58). A step that is skipped is not evidence.
+EXTENDED_JOBS = tuple(f"New service tests ({category}, {service})" for service in sorted(EXTENDED) for category in ("unit", "functional"))
+EXTENDED_STEPS = {"Load Tests": "Load the Search, Map and Organization APIs and the post pipeline",
+                  "End-to-End Tests": "Direct, external and organization publication on the nine services"}
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -129,16 +133,20 @@ def verify_archives(directory):
 
 def verify_run(directory, pages, attempt, tree, head):
     candidate = verify_archives(directory)
-    if set(candidate["images"]) & EXTENDED:
-        raise ValueError("Extended service scope lacks protected Load and End-to-End evidence")
+    extended = set(candidate["images"]) & EXTENDED
+    if extended and set(candidate["images"]) != {*SERVICES, *EXTENDED}:
+        raise ValueError("A candidate with new services must hold the nine services")
     if candidate["tree"] != tree or candidate["head_sha"] != head:
         raise ValueError("Candidate evidence was produced for a different tree or pull request head")
     jobs = [job for page in pages for job in page["jobs"]]
-    for name in REQUIRED_JOBS:
+    for name in (*REQUIRED_JOBS, *(EXTENDED_JOBS if extended else ())):
         matches = [job for job in jobs if job["name"] == name]
         if len(matches) != 1 or any(job["status"] != "completed" or job["conclusion"] != "success"
                                     or str(job["run_attempt"]) != str(attempt) for job in matches):
             raise ValueError(f"Missing or unsuccessful pre-merge job in this attempt: {name}")
+        step = EXTENDED_STEPS.get(name) if extended else None
+        if step and [item["conclusion"] for item in matches[0].get("steps", []) if item["name"] == step] != ["success"]:
+            raise ValueError(f"{name} did not exercise the new services: {step}")
     return candidate
 
 
@@ -170,18 +178,29 @@ def accounts(env_file):
     web["attributes"]["post.logout.redirect.uris"] = "##".join(filter(None, [logout, f"{origin}/"]))
     call("PUT", f"{realm}/clients/{web['id']}", web, token=token)
     analytics = os.environ.get("CANDIDATE_ANALYTICS_ENABLED", "true") == "true"
+    client_secret = os.environ.get("CANDIDATE_ORGANIZATION_SECRET")  # Only with the new services.
     if analytics:
         # Load-test token client: disposable, direct grants, only in this stack.
         call("POST", f"{realm}/clients", {"clientId": "candidate-load", "publicClient": True, "directAccessGrantsEnabled": True,
                                           "standardFlowEnabled": False,
                                           # basic carries the UUID subject and roles the realm roles Analytics requires.
                                           "defaultClientScopes": ["basic", "roles"],
-                                          "optionalClientScopes": ["analytics-service-audience", "search-service-audience"]},
+                                          "optionalClientScopes": [f"{name}-service-audience" for name in (
+                                              "analytics", "search", *(("reports", "organization", "enrichment", "deduplication")
+                                                                       if client_secret else ()))]},
              token=token)
-        organization = call("GET", f"{realm}/roles/ORGANIZATION", token=token)
     env = {"E2E_API_BASE_URL": origin, "IDENTITY_ISSUER": f"{origin}/auth/realms/huellamap",
            "SSL_CERT_FILE": os.environ["CANDIDATE_CA"], "CANDIDATE_ORIGIN": origin}
-    for label in (("USER_A", "USER_B", "ORG") if analytics else ("USER_A", "USER_B")):
+    if client_secret:
+        # The identity of Organization Management. In QA the realm task does the same with the secret of SSM.
+        client = call("GET", f"{realm}/clients?clientId=organization-service", token=token)[0]
+        call("PUT", f"{realm}/clients/{client['id']}", {**client, "enabled": True, "secret": client_secret}, token=token)
+        service = call("GET", f"{realm}/clients/{client['id']}/service-account-user", token=token)
+        call("POST", f"{realm}/users/{service['id']}/role-mappings/realm",
+             [call("GET", f"{realm}/roles/ORGANIZATION_SERVICE", token=token)], token=token)
+    roles = {"ORG": "ORGANIZATION", "ORG_B": "ORGANIZATION", "ADMIN": "ADMIN"}
+    labels = ("USER_A", "USER_B", *(("ORG",) if analytics else ()), *(("ORG_B", "ADMIN") if client_secret else ()))
+    for label in labels:
         username = f"candidate-{label.lower().replace('_', '-')}-{secrets.token_hex(4)}"
         password = "Hm37!" + secrets.token_urlsafe(24)
         call("POST", f"{realm}/users", {"username": username, "email": f"{username}@candidate.invalid",
@@ -190,21 +209,22 @@ def accounts(env_file):
                                         "credentials": [{"type": "password", "value": password, "temporary": False}]},
              token=token)
         user = call("GET", f"{realm}/users?exact=true&username={username}", token=token)[0]
-        if label == "ORG":
-            call("POST", f"{realm}/users/{user['id']}/role-mappings/realm", [organization], token=token)
+        if label in roles:
+            call("POST", f"{realm}/users/{user['id']}/role-mappings/realm",
+                 [call("GET", f"{realm}/roles/{roles[label]}", token=token)], token=token)
         env[f"QA_E2E_{label}_USERNAME"], env[f"QA_E2E_{label}_PASSWORD"] = username, password
     Path(env_file).write_text("".join(f"{key}={value}\n" for key, value in env.items()), encoding="utf-8")
     os.chmod(env_file, 0o600)
-    print("disposable candidate accounts: 2 users" + (", 1 organization" if analytics else ""))
+    print(f"disposable candidate accounts: {', '.join(labels)}")
 
 
-def token(env_file):
+def token(env_file, service="analytics"):
     env = dict(line.rstrip("\n").partition("=")[::2] for line in Path(env_file).read_text(encoding="utf-8").splitlines())
     origin = env["CANDIDATE_ORIGIN"]
     if not origin.startswith("https://localhost:"):
         raise ValueError("Tokens are issued only by the local candidate stack")
     body = urllib.parse.urlencode({"grant_type": "password", "client_id": "candidate-load",
-                                   "scope": "openid analytics-service-audience",
+                                   "scope": f"openid {service}-service-audience",
                                    "username": env["QA_E2E_ORG_USERNAME"], "password": env["QA_E2E_ORG_PASSWORD"]}).encode()
     request = urllib.request.Request(f"{origin}/auth/realms/huellamap/protocol/openid-connect/token", data=body,
                                      headers={"Content-Type": "application/x-www-form-urlencoded"})
@@ -225,8 +245,8 @@ def main():
             verify_run(Path(args[0]), pages, args[2], args[3], args[4])
         elif mode == "accounts" and len(args) == 1:
             accounts(args[0])
-        elif mode == "token" and len(args) == 1:
-            token(args[0])
+        elif mode == "token" and len(args) in (1, 2):
+            token(*args)
         else:
             raise SystemExit(__doc__)
     except (OSError, KeyError, ValueError, TypeError, tarfile.TarError) as error:
