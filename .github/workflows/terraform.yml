@@ -16,6 +16,8 @@ on:
       - "infrastructure/data-host/**"
       - "automation/n8n/compose.yaml"
       - "tests/cicd/test-data-host.sh"
+      - "tests/cicd/test-data-messaging.sh"
+      - "infrastructure/rabbitmq/**"
   workflow_dispatch:
     inputs:
       environment:
@@ -165,3 +167,5 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Start, verify and restart the data host in a disposable machine
         run: bash tests/cicd/test-data-host.sh
+      - name: Start RabbitMQ, MongoDB and the temporary storage credentials
+        run: bash tests/cicd/test-data-messaging.sh

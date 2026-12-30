@@ -23,34 +23,46 @@ subjectAltName=IP:$PRIVATE_IP,DNS:localhost" name
   chmod 644 "$ROOT/rabbitmq.conf" "$ROOT/storage.conf"
 }
 
-rabbit() { docker exec -i huellamap-rabbitmq rabbitmqctl -q "$@"; }
+rabbit() { docker exec huellamap-rabbitmq timeout 60 rabbitmqctl -q "$@"; }
+
+# Adds the users to the topology. Each service reads only its work queue, and nobody can create or delete anything. Only the
+# hash of each password reaches the container.
+broker_definitions() {
+  python3 "$ROOT/topology.py" --namespace "$ENVIRONMENT" | python3 -c '
+import base64, hashlib, json, os, pathlib, sys
+space, folder = sys.argv[1], pathlib.Path(sys.argv[2])
+definitions, work = json.load(sys.stdin), rf"^{space}\.work$"
+writes = {"scraper": work, "organization": work, "reports": rf"^{space}\.(delay|dead)$"}
+definitions["users"], definitions["permissions"] = [], []
+for name in sys.argv[3:]:
+    salt, password = os.urandom(4), (folder / f"rabbitmq-{name}").read_text().strip()
+    definitions["users"].append({"name": name, "tags": [], "hashing_algorithm": "rabbit_password_hashing_sha256",
+        "password_hash": base64.b64encode(salt + hashlib.sha256(salt + password.encode()).digest()).decode()})
+    definitions["permissions"].append({"user": name, "vhost": "/", "configure": "^$",
+        "write": writes.get(name, rf"^{space}\.(work|delay|dead)$"),
+        "read": "^$" if name == "scraper" else rf"^{space}\.{name}\.work$"})
+json.dump(definitions, sys.stdout)' "$ENVIRONMENT" "$DATA_DIR/passwords" "${QUEUE_SERVICES[@]}"
+}
 
 messaging() {
-  local name password users read write space="$ENVIRONMENT"
-  python3 "$ROOT/topology.py" --namespace "$space" | rabbit import_definitions --format json >/dev/null
-  users="$(rabbit list_users --no-table-headers | cut -f1)"
+  local name password
+  for name in "${QUEUE_SERVICES[@]}"; do stored "rabbitmq-$name" >/dev/null; done
+  # rabbitmqctl waits forever when it reads from its input, so the definitions go through a file of the container.
+  broker_definitions | docker exec -i huellamap-rabbitmq sh -ec 'umask 077; cat > /tmp/definitions.json
+    timeout 60 rabbitmqctl -q import_definitions /tmp/definitions.json; rm -f /tmp/definitions.json' >/dev/null || fail "RabbitMQ definitions"
+  if [[ "$(rabbit list_users --no-table-headers)" == *guest* ]]; then rabbit delete_user guest >/dev/null; fi
   for name in "${QUEUE_SERVICES[@]}"; do
-    password="$(stored "rabbitmq-$name")"
-    if grep -qx "$name" <<<"$users"; then rabbit change_password "$name" <<<"$password" >/dev/null
-    else rabbit add_user "$name" <<<"$password" >/dev/null; fi
-    # Each service reads only its work queue. Nobody can create or delete anything.
-    read="^$space\\.$name\\.work\$"; write="^$space\\.(work|delay|dead)\$"
-    case "$name" in
-      scraper) read='^$'; write="^$space\\.work\$" ;;
-      organization) write="^$space\\.work\$" ;;
-      reports) write="^$space\\.(delay|dead)\$" ;;
-    esac
-    rabbit set_permissions "$name" '^$' "$write" "$read" >/dev/null
-    printf 'amqps://%s:%s@%s:5671' "$name" "$password" "$PRIVATE_IP" > "$RUNTIME/url"
+    printf 'amqps://%s:%s@%s:5671' "$name" "$(stored "rabbitmq-$name")" "$PRIVATE_IP" > "$RUNTIME/url"
     publish "rabbitmq/$name/url" SecureString "$RUNTIME/url"
   done
-  if grep -qx guest <<<"$users"; then rabbit delete_user guest >/dev/null; fi
 
   password="$(stored mongodb-enrichment)"
   mongo <<JS >/dev/null || fail "MongoDB users"
 const admin = db.getSiblingDB("admin"), data = db.getSiblingDB("enrichment"), root = "$(stored mongodb-root)", password = "$password";
 // Without users MongoDB accepts the first one from its own container. After that, only with the password.
-if (!admin.runCommand({usersInfo: 1}).ok || !admin.auth("root", root)) { admin.createUser({user: "root", pwd: root, roles: ["root"]}); admin.auth("root", root); }
+let signedIn = false;
+try { signedIn = Boolean(admin.auth("root", root)); } catch (error) { }
+if (!signedIn) { admin.createUser({user: "root", pwd: root, roles: ["root"]}); admin.auth("root", root); }
 const roles = [{role: "readWrite", db: "enrichment"}];
 if (data.getUser("enrichment")) data.updateUser("enrichment", {pwd: password, roles}); else data.createUser({user: "enrichment", pwd: password, roles});
 JS

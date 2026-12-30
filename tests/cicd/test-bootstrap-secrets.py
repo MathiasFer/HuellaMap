@@ -1,4 +1,5 @@
 """Offline tests for scripts/bootstrap-secrets.py."""
+import base64
 import contextlib
 import importlib.util
 import io
@@ -53,6 +54,13 @@ class BootstrapSecretsTest(unittest.TestCase):
         output += self.run_main("--apply")
         self.assertEqual(self.store, before)
         self.assertFalse(any(value in output for value in values))
+
+    def test_the_new_services_are_opt_in(self):
+        output = self.run_main("--apply", "--integration")
+        self.assertEqual(set(self.store), {f"/huellamap/qa/{name}" for name in (*bootstrap.GENERATED, *bootstrap.INTEGRATION)})
+        self.assertEqual(len(base64.b64decode(self.store["/huellamap/qa/" + bootstrap.WEBHOOK_KEY][1], validate=True)), 32)
+        for name in bootstrap.INTEGRATION_EXTERNAL:
+            self.assertIn(f"external /huellamap/qa/{name}", output)
 
     def test_environments_do_not_share_parameters(self):
         self.run_main("--apply", environment="prod")

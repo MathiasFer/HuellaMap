@@ -15,7 +15,7 @@ import web_image  # noqa: E402
 
 NAME = "hm-web-image-test"
 PROXY = "nginx:1.27.3-alpine@sha256:814a8e88df978ade80e584cc5b333144b9372a8e3c98872d07137dbf3b44d0e4"
-API = """server { listen 443 ssl; server_name api.test;
+API = """server { listen 443 ssl; server_name api.test; client_max_body_size 0;
 ssl_certificate /tls/api.pem; ssl_certificate_key /tls/api.key;
 location / { default_type text/plain; return 200 "$host|$request_uri|$http_authorization|$http_cookie"; } }"""
 
@@ -85,8 +85,18 @@ class WebImageTest(unittest.TestCase):
         status, body = self.get("/api/analytics/reports/summary?a=b%20c", "-H", "Authorization: Bearer t", "-H", "Cookie: session=1")
         self.assertEqual((status, body), ("200", "api.test|/stage/api/analytics/reports/summary?a=b%20c|Bearer t|"))
 
+    def test_map_and_organizations_go_to_the_api(self):
+        for path in ("/api/map/density?zoom=5", "/api/organizations", "/api/organizations/mine"):
+            self.assertEqual(self.get(path), ("200", f"api.test|/stage{path}||"), path)
+
+    def test_a_batch_is_accepted_and_a_larger_body_is_not(self):
+        for size, expected in ((2_500_000, "200"), (3_500_000, "413")):
+            status = docker("exec", NAME, "sh", "-c", f"head -c {size} /dev/zero | curl -s -o /dev/null -w '%{{http_code}}' "
+                            "-X PUT --data-binary @- http://127.0.0.1:8080/api/organizations/1/batches/2", check=False)
+            self.assertEqual(status, expected)
+
     def test_other_services_never_return_the_web_page(self):
-        for path in ("/api/reports", "/api/unknown", "/auth/realms"):
+        for path in ("/api/reports", "/api/unknown", "/api/organizationsx", "/api/enrichment/posts", "/auth/realms"):
             self.assertEqual(self.get(path)[0], "404", path)
 
     def test_a_changed_bundle_is_refused(self):

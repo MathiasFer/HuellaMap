@@ -9,6 +9,7 @@ for a restored one, never touches users or their passwords, and can be repeated.
   ENVIRONMENT   qa or prod. Only QA accepts the local development addresses.
   REALM         huellamap-realm.json, gzip and base64
   ADMIN_SECRET  password of the administrators
+  ORGANIZATION_CLIENT_SECRET  optional. Without it the service account of Organization stays disabled.
 """
 import base64
 import gzip
@@ -21,6 +22,8 @@ import urllib.request
 
 TEMPORARY = "huellamap-realm-bootstrap"
 ADMINISTRATOR = "huellamap-admin"
+# Service accounts: the variable with their secret, and the only role that they receive.
+SERVICES = {"organization-service": ("ORGANIZATION_CLIENT_SECRET", "ORGANIZATION_SERVICE")}
 LOCAL = ("http://localhost:", "http://127.0.0.1:")
 
 
@@ -79,6 +82,10 @@ def for_environment(realm, host, environment):
     web["redirectUris"] = [origin + "/oidc/callback" for origin in origins]
     web["webOrigins"] = origins
     web["attributes"]["post.logout.redirect.uris"] = "##".join(origin + "/" for origin in origins)
+    for client in realm["clients"]:
+        variable, _ = SERVICES.get(client["clientId"], (None, None))
+        if variable and os.environ.get(variable):
+            client.update(enabled=True, secret=os.environ[variable])
     return realm
 
 
@@ -134,6 +141,15 @@ def reconcile(api, realm):
         for kind, names in kinds.items():
             for scope in sorted(set(names) - assigned[kind]):
                 api.change(f"client {name}: {kind} scope {scope}", "PUT", f"{one}/{kind}-client-scopes/{scopes[scope]}")
+        if name in SERVICES:
+            service_role(api, path, one, name)
+
+
+def service_role(api, path, client, name):
+    user, wanted = api.call("GET", f"{client}/service-account-user")["id"], SERVICES[name][1]
+    assigned = f"{path}/users/{user}/role-mappings/realm"
+    if wanted not in {role["name"] for role in api.call("GET", assigned)}:
+        api.change(f"client {name}: role {wanted}", "POST", assigned, [api.call("GET", f"{path}/roles/{wanted}")])
 
 
 def scope_id(api, path, name):

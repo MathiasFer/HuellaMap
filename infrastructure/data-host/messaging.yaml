@@ -25,7 +25,7 @@ services:
     image: mongo:8.0.40@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
     container_name: huellamap-mongodb
     restart: unless-stopped
-    command: ["--auth", "--bind_ip_all", "--tlsMode", "requireTLS", "--tlsCertificateKeyFile", "/tls/mongo.pem", "--wiredTigerCacheSizeGB", "0.25"]
+    command: ["--auth", "--bind_ip_all", "--tlsMode", "requireTLS", "--tlsCertificateKeyFile", "/tls/mongo.pem", "--tlsCAFile", "/tls/ca.pem", "--tlsAllowConnectionsWithoutCertificates", "--wiredTigerCacheSizeGB", "0.25"]
     ports: ["${PRIVATE_IP}:27017:27017"]
     volumes:
       - ${DATA_DIR}/mongodb:/data/db
