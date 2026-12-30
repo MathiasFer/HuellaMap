@@ -35,7 +35,7 @@ model wait. Two models are never compared.
 
 ## Database
 
-PostgreSQL with pgvector, private schema `dedup`. For Supabase: `migrate` with the direct connection, and the services through the transaction pooler. There are no
+PostgreSQL with pgvector, private schema `dedup`. For Supabase: `migrate` with the session pooler or, with IPv6, the direct connection, and the services through the transaction pooler. There are no
 prepared statements or session locks, the extension lives in `extensions`, and the roles of the HTTP API have no access. This was tested with a local PostgreSQL,
 PgBouncer and equal roles, **not with a real Supabase project**.
 
@@ -57,7 +57,7 @@ docker compose up -d --build        # API in http://localhost:8101/docs
 | `KAFKA_BOOTSTRAP_SERVERS`, `REPORTS_KAFKA_TOPIC`, `KAFKA_GROUP_ID`, `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SSL_*_FILE` | The group is `deduplication-service` by default |
 | `REPORTS_API_URL`, `REPORTS_IMAGE_HOSTS`, `GEOCODING_CONTEXT` | Public photos and place search of Reports. Without the URL there are no report photos and every place is unknown |
 | `AUTO_PUBLICATION_ENABLED`, `EMBEDDING_MODEL` | `false`, and the model above |
-| `OIDC_ISSUER_URI`, `OIDC_JWKS_URI`, `OIDC_AUDIENCE` | Session of the API, only `ADMIN`. The audience `deduplication-service` does not exist in Keycloak yet |
+| `OIDC_ISSUER_URI`, `OIDC_JWKS_URI`, `OIDC_AUDIENCE` | Session of the API, only `ADMIN`. The realm has the audience `deduplication-service` since HM-68 |
 
 Commands: `posts`, `reports`, `migrate`, `reindex` and `forget` (deletes reports closed more than 120 days ago).
 

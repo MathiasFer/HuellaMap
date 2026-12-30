@@ -47,6 +47,7 @@ module "reports_ecs_intermediary" {
   config = merge(var.reports_ecs_intermediary, {
     image_digest = lookup(var.release_images, "reports-service", null)
     events       = local.reports_events
+    external     = local.reports_external
     }, {
     intermediary = merge(
       var.reports_ecs_intermediary.intermediary,

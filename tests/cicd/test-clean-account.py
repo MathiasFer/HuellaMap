@@ -41,6 +41,7 @@ def change(address, *actions, before=None, after=None):
 FIRST, SECOND = "123456789012", "210987654321"
 SETTINGS = json.loads(clean_account.SETTINGS.read_text(encoding="utf-8"))
 CONTENT = {name: "sha256:" + hashlib.sha256(name.encode()).hexdigest() for name in (*clean_account.SERVICES, "web", "storage-renewer")}
+EXTENDED = {f"{name}-service": "sha256:" + hashlib.sha256(name.encode()).hexdigest() for name in clean_account.INTEGRATION}
 LEVELS = ("data_host", "identity_ecs", "web_ecs", "events")
 
 
@@ -249,6 +250,10 @@ class World:
                         self.host(f"storage-broker-{role}")
             published = (clean_account.DATA_PARAMETERS if "data_host" in wanted else ()) + (
                 clean_account.BROKER_PARAMETERS if "storage_broker" in wanted else ())
+            if "messaging_role_arn" in wanted.get("data_host", {}):
+                published += tuple(name for name in clean_account.integration_parameters({"integration": dict.fromkeys(clean_account.INTEGRATION, True)}))
+            if "scraper_schedule" in wanted and saved["kind"] == "apply":
+                here["schedules"] = ["huellamap-qa-scraper"]
             for name in published:
                 here["parameters"].setdefault(prefix + name, "published by the host")
             if "reports_ecs_intermediary" in wanted:
@@ -352,8 +357,13 @@ class World:
             name = {"reports": "reports"}.get(option["--task-definition"], option["--task-definition"].rsplit("-", 1)[-1])
             images = here["state"][clean_account.platform_key(self.environment, self.environment == "qa")]["release_images"]
             image = self.wrong_image or images["web" if name == "web" else f"{name}-service"]
-            answer = {"taskDefinition": {"containerDefinitions": [{"name": "sidecar", "image": "x"}, {"name": name, "image": f"registry/{name}@{image}"}]}}
+            answer = {"taskDefinition": {"containerDefinitions": [{"name": "storage-credentials", "image": "x"}, {"name": name, "image": f"registry/{name}@{image}"}]}}
+        elif operation == "list-schedules":
+            answer = {"Schedules": [{"Name": name} for name in here.get("schedules", [])]}
+        elif operation == "delete-schedule":
+            here["schedules"].remove(option["--name"])
         elif operation in ("start-db-instance", "stop-db-instance"):
+            assert not here.get("schedules"), "the scraper could start during a teardown"
             here["power"].append(operation)
             here["database"] = "available" if operation.startswith("start") else "stopped"
         elif operation == "describe-volumes":
@@ -472,7 +482,7 @@ class World:
             body = self.here["buckets"][bucket][key][0]
         elif parts.netloc == "dynv6.com":
             return self.dynv6(address, parts.path.removeprefix("/api/v2"))
-        elif parts.path == "/api/analytics/reports/summary":
+        elif parts.path in ("/api/analytics/reports/summary", "/api/organizations/mine"):
             raise clean_account.urllib.error.HTTPError(address, 401, "", {}, io.BytesIO())
         response = io.BytesIO(body)
         response.status = status
@@ -940,6 +950,62 @@ class DisposableTest(CleanAccountTest):
         self.down()
         self.assertEqual((len(self.rehearsed), self.world.destroyed), (2, 2))
 
+    def test_the_new_services_follow_the_same_lifecycle(self):
+        """HM-68: enabled while QA is down, in the backup, and turned off without losing their data."""
+        self.install()
+        before, photos = self.final(FIRST), self.here["buckets"][f"huellamap-photos-qa-{FIRST}"]
+        self.assertFalse({"integration_ecs", "scraper_schedule"} & set(before))
+        self.assertNotIn("extra_databases", before["database_bootstrap"])
+        photos["incoming/upload"], photos["platform/data-host.json.gz"], photos["raw-posts/1.jpg"] = ((b"x", "image/jpeg"),) * 3
+        every = [part for name in clean_account.INTEGRATION for part in ("--set", f"{name}=on")]
+        with self.assertRaisesRegex(SystemExit, "Destroy QA with"):
+            self.run_main("integration", FIRST, *every)
+        self.down()
+        stored = [path.name for path in (self.root / "backups").glob("*/s3-reports-v2/*.metadata.json.gpg")]
+        self.assertEqual(stored, [hashlib.sha256(b"raw-posts/1.jpg").hexdigest() + ".metadata.json.gpg"], "uploads and platform files are not photos")
+        with self.assertRaisesRegex(SystemExit, "needs --scraper-start"):
+            self.run_main("integration", FIRST, *every)
+        with self.assertRaisesRegex(SystemExit, "with its time zone"):
+            self.run_main("integration", FIRST, *every, "--scraper-start", "2027-01-04")
+        self.run_main("integration", FIRST, *every, "--scraper-start", "2027-01-04T00:00:00-05:00", "--scraper-schedule", "rate(6 hours)")
+
+        with self.assertRaisesRegex(SystemExit, "Store these SecureString parameters first.*deduplication/url.*scraper/session"):
+            self.run_main("up", FIRST)
+        for names in clean_account.INTEGRATION_SECRETS.values():
+            self.here["parameters"] |= {f"/huellamap/qa/{name}": "external" for name in names}
+        with self.assertRaisesRegex(SystemExit, "has no image of: map, organization"):
+            self.run_main("up", FIRST)
+        self.assertIsNone(self.here["database"], "nothing was billed")
+        releases = "/huellamap/qa/app/releases/"
+        active = releases + self.here["parameters"][releases + "active"]
+        manifest = json.loads(self.here["parameters"][active])
+        for name, digest in EXTENDED.items():
+            manifest["services"].append({"name": name, "repository": f"huellamap/{name}", "digest": digest, "image_config_digest": digest})
+            self.here["images"][f"huellamap/{name}", "sealed"] = digest
+        self.here["parameters"][active] = json.dumps(manifest)
+        self.assertEqual(self.run_main("up", FIRST), 0)
+        final = self.final(FIRST)
+        self.assertEqual(set(final["integration_ecs"]), {"organization", "scraper", "enrichment", "deduplication"})
+        self.assertIn("map", final["projection_ecs"])
+        self.assertEqual(final["database_bootstrap"]["extra_databases"], ["map", "organizations", "scraper"])
+        self.assertEqual({**self.digests, **EXTENDED}, final["release_images"])
+        self.assertEqual(self.here["schedules"], ["huellamap-qa-scraper"])
+        self.assertIn("scraper-service", self.here["state"]["clean-persistent/qa.tfstate"]["integration_repositories"])
+        self.run_main("events", FIRST, "--set", "map_consumer=on", "--set", "external_reports=on")
+
+        self.down()
+        self.assertEqual(self.here["schedules"], [])
+        backup = clean_account.Vault(max((path.parent for path in (self.root / "backups").glob("*/backup.json")), key=lambda path: path.name))
+        self.assertTrue({"db/map.dump", "db/organizations.dump", "db/scraper.dump"} <= set(backup.names("db")))
+        self.run_main("integration", FIRST, *[part.replace("=on", "=off") for part in every])
+        self.assertEqual(self.run_main("up", FIRST), 0)
+        final = self.final(FIRST)
+        self.assertFalse({"integration_ecs", "scraper_schedule"} & set(final))
+        self.assertNotIn("messaging_role_arn", final["data_host"])
+        self.assertFalse(final["events"]["map_consumer"] or final["events"]["external_reports"])
+        self.assertEqual(final["database_bootstrap"]["extra_databases"], ["map", "organizations", "scraper"], "the data stays")
+        self.assertEqual(final["release_images"], self.digests)
+
     def test_the_time_of_a_teardown_includes_its_failed_attempts(self):
         self.install()
 
@@ -1212,7 +1278,7 @@ class DisposableTest(CleanAccountTest):
         for row, reason in (
                 (change("module.networking.aws_vpc.this", "delete"), "it is persistent"),
                 (change("aws_ebs_volume.data", "delete"), "it is persistent"),
-                (change("aws_sqs_queue.new", "delete"), "not classified"),
+                (change("aws_dynamodb_table.new", "delete"), "not classified"),
                 (change("aws_instance.one", "delete", "create"), "not a deletion"),
                 (change("aws_security_group.one", "delete", before={"id": "vpc-1"}), "persistent state owns it"),
                 (change("aws_lb.one", "delete", before={"arn": f"arn:aws:elasticloadbalancing:us-east-1:{SECOND}:loadbalancer/one"}), "another account"),
@@ -1814,14 +1880,19 @@ class GeneratedInputTest(unittest.TestCase):
     """Empty state, two accounts, both environments and every stage, against the real Terraform files."""
 
     def test_every_stage_in_two_accounts(self):
-        for environment, account, known in (("qa", FIRST, True), ("prod", SECOND, True), ("qa", SECOND, False)):
+        for environment, account, known, extended in (("qa", FIRST, True, False), ("prod", SECOND, True, False), ("qa", SECOND, False, False),
+                                                      ("qa", FIRST, True, True), ("qa", SECOND, False, True)):
             state = {"host": f"{environment}.example.org", "ami_id": "ami-0123456789abcdef0", "academy_lab_role": True, "groq": True,
-                     "certificate_arn": f"arn:aws:acm:us-east-1:{account}:certificate/one", "images": CONTENT}
+                     "certificate_arn": f"arn:aws:acm:us-east-1:{account}:certificate/one", "images": {**CONTENT, **EXTENDED}}
+            if extended:
+                state |= {"integration": dict.fromkeys(clean_account.INTEGRATION, True), "scraper_start": "2027-01-04T00:00:00-05:00",
+                          "scraper_schedule": "rate(6 hours)", "enrichment_groq": True}
             if environment == "qa":
                 state["persistent"] = {**PERSISTENT, "ecr_repository_urls": {
-                    name: f"{account}.dkr.ecr.us-east-1.amazonaws.com/huellamap/{name}" for name in CONTENT}}
+                    name: f"{account}.dkr.ecr.us-east-1.amazonaws.com/huellamap/{name}" for name in state["images"]}}
                 state["recovery"] = {"database": "huellamap-qa-postgres-one", "volume": "snap-1"}
-            header = (clean_account.STACK / "tests/qa.tftest.hcl").read_text(encoding="utf-8").split("\nvariables {")[0]
+            header = (clean_account.STACK / f"tests/{'integration' if extended else 'qa'}.tftest.hcl").read_text(encoding="utf-8").split("\nvariables {")[0]
+            header = header.split("\noverride_data {")[0]
             text = header.replace("111111111111", account).replace("huellamap-qa", f"huellamap-{environment}").replace('defaults = { address = ', (
                 'defaults = { master_user_secret = [{ secret_arn = "arn:aws:secretsmanager:us-east-1:%s:secret:admin", '
                 'secret_status = "active", kms_key_id = "key" }], address = ') % account)
@@ -1832,7 +1903,8 @@ class GeneratedInputTest(unittest.TestCase):
                 '  mock_resource "aws_ecr_repository" {\n    defaults = { repository_url = "%s.dkr.ecr.us-east-1.amazonaws.com/one" }\n  }\n\n'
                 '  mock_resource "aws_security_group" {') % account)
             cases = [(stage, {}) for stage in clean_account.STAGES]
-            cases += [("running", {"events": dict.fromkeys(clean_account.EVENTS, True)})]
+            cases += [("running", {"events": {
+                name: extended or name not in ("map_consumer", "external_reports", "organization_batches") for name in clean_account.EVENTS}})]
             for number, (stage, extra) in enumerate(cases):
                 values = clean_account.variables(SETTINGS, environment, account, {**state, **extra}, stage)
                 text += f'\n\nrun "{stage}_{number}" {{\n  command = plan\n  variables {{\n'
@@ -1848,10 +1920,10 @@ class GeneratedInputTest(unittest.TestCase):
                         text += (f'  override_data {{\n    target = module.storage_broker[0].data.aws_subnet.selected["{name}"]\n'
                                  f"    values = {json.dumps(subnet)}\n  }}\n")
                 text += "}\n"
-            with self.subTest(environment=environment, known=known):
+            with self.subTest(environment=environment, known=known, extended=extended):
                 output = self.run_test(clean_account.STACK, text, len(cases))
                 self.assertEqual(set(re.findall(r"\b[0-9]{12}\b", output)), {account}, "another account appears in the plan")
-                if known:
+                if known and not extended:
                     self.check_container_order(text, len(cases))
 
     def run_test(self, stack, text, cases):

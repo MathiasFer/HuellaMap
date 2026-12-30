@@ -34,6 +34,10 @@
       {
         "name": "ORGANIZATION",
         "description": "Privileged organization role; assigned only by authorized administrators."
+      },
+      {
+        "name": "ORGANIZATION_SERVICE",
+        "description": "Service account of Organization Service. Never assigned to a person."
       }
     ]
   },
@@ -266,6 +270,72 @@
           }
         }
       ]
+    },
+    {
+      "name": "organization-service-audience",
+      "description": "Adds the organization-service audience to HuellaMap access tokens.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "organization-service audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "organization-service",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "enrichment-service-audience",
+      "description": "Adds the enrichment-service audience to HuellaMap access tokens.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "enrichment-service audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "enrichment-service",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "deduplication-service-audience",
+      "description": "Adds the deduplication-service audience to HuellaMap access tokens.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "deduplication-service audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "deduplication-service",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "clients": [
@@ -288,7 +358,7 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "com.huellamap.app://auth/logout"
       },
-      "optionalClientScopes": ["search-service-audience", "analytics-service-audience"],
+      "optionalClientScopes": ["search-service-audience", "analytics-service-audience", "organization-service-audience", "enrichment-service-audience", "deduplication-service-audience"],
       "defaultClientScopes": [
         "basic",
         "profile",
@@ -316,7 +386,7 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://127.0.0.1:49152/oauth/logout"
       },
-      "optionalClientScopes": ["search-service-audience", "analytics-service-audience"],
+      "optionalClientScopes": ["search-service-audience", "analytics-service-audience", "organization-service-audience", "enrichment-service-audience", "deduplication-service-audience"],
       "defaultClientScopes": [
         "basic",
         "profile",
@@ -348,11 +418,33 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://localhost:5173/##https://qa.huellamap.dynv6.net/"
       },
-      "optionalClientScopes": ["search-service-audience", "analytics-service-audience"],
+      "optionalClientScopes": ["search-service-audience", "analytics-service-audience", "organization-service-audience", "enrichment-service-audience", "deduplication-service-audience"],
       "defaultClientScopes": [
         "basic",
         "profile",
         "email",
+        "roles",
+        "reports-service-audience"
+      ]
+    },
+    {
+      "clientId": "organization-service",
+      "name": "HuellaMap Organization Service",
+      "description": "Service account. infrastructure/realm/reconcile.py enables it only when its secret exists.",
+      "enabled": false,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "authorizationServicesEnabled": false,
+      "redirectUris": [],
+      "webOrigins": [],
+      "attributes": {},
+      "optionalClientScopes": [],
+      "defaultClientScopes": [
+        "basic",
         "roles",
         "reports-service-audience"
       ]

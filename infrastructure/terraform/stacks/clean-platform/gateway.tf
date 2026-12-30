@@ -24,6 +24,10 @@ module "reports_http_api" {
   app_security_group_id = module.security.app_security_group_id
   tags                  = var.extra_tags
   projection_routes     = toset([for service, config in var.projection_ecs : service if config.expose])
+  integration_routes = toset(concat(
+    [for service in keys(var.integration_ecs) : service if service != "scraper"],
+    var.events.external_reports ? ["external-posts"] : [],
+  ))
 
   depends_on = [terraform_data.account_guard]
 }

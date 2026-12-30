@@ -21,6 +21,25 @@ module "ecr" {
   repositories = { for name in var.repositories : name => {} }
 }
 
+# Registries of the services of HM-68. A separate module, because the protection below is replaced, and therefore refused, when
+# the list of the first one changes.
+module "integration_ecr" {
+  count  = length(var.integration_repositories) == 0 ? 0 : 1
+  source = "../../modules/ecr"
+
+  project_name = var.project_name
+  repositories = { for name in var.integration_repositories : name => {} }
+}
+
+resource "terraform_data" "protected_registry" {
+  for_each         = merge(module.integration_ecr[*].repository_arns...)
+  triggers_replace = each.value
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 # DNS is outside the account: the records of certificate_dns_records must be published before ACM issues it.
 resource "aws_acm_certificate" "public" {
   count             = 1

@@ -35,7 +35,7 @@ It starts with `local-rules`, which knows a few words and sends everything to re
 | `DAILY_MODEL_CALLS`, `MAX_ATTEMPTS`, `MODEL_TIMEOUT_SECONDS` | 200, 5 and 20 |
 | `MONGODB_URL`, `MONGODB_DATABASE`, `S3_BUCKET`, `S3_ENDPOINT_URL` | Storage |
 | `RABBITMQ_URL`, `ENRICHMENT_QUEUE`, `*_ROUTE` | No default: see the [handoff](../../docs/hm-59-hm-60-messaging-handoff.md) |
-| `OIDC_ISSUER_URI`, `OIDC_JWKS_URI`, `OIDC_AUDIENCE` | Session of the API. Only `ADMIN` reads the records. The audience `enrichment-service` does not exist in Keycloak yet |
+| `OIDC_ISSUER_URI`, `OIDC_JWKS_URI`, `OIDC_AUDIENCE` | Session of the API. Only `ADMIN` reads the records. The realm has the audience `enrichment-service` since HM-68 |
 
 ## Tests
 

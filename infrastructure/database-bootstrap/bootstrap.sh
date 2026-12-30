@@ -7,16 +7,22 @@
 #   PGHOST, PGSSLMODE, PGSSLROOTCERT, PGUSER, PGPASSWORD   administrator connection
 #   PASSWORD_<ROLE>                                        application passwords
 #   AUTOMATION_SCHEMA                                      automation-schema.sql, gzip and base64
+#   EXTRA_DATABASES                                        optional: map, organizations and scraper (HM-68), on the same server
 set -euo pipefail
 export PGOPTIONS='-c client_min_messages=warning'
 
 WORK="${WORK:-/work}"
 DATABASES=(keycloak reports search analytics n8n)
+read -ra EXTRA <<<"${EXTRA_DATABASES:-}"
+for db in "${EXTRA[@]}"; do
+  case "$db" in map|organizations|scraper) ;; *) echo "Unknown database: $db" >&2; exit 1 ;; esac
+done
+DATABASES+=("${EXTRA[@]}")
 LOGINS=("${DATABASES[@]}" automation_workflow)
 SEARCH_ROLE_ISOLATION="${SEARCH_ROLE_ISOLATION:-0}"
 case "$SEARCH_ROLE_ISOLATION" in
   0) ;;
-  1) LOGINS=(keycloak reports search_runtime search_migrator analytics n8n automation_workflow) ;;
+  1) LOGINS=(keycloak reports search_runtime search_migrator analytics n8n "${EXTRA[@]}" automation_workflow) ;;
   *) echo "Invalid SEARCH_ROLE_ISOLATION" >&2; exit 1 ;;
 esac
 
@@ -86,6 +92,8 @@ ALTER ROLE search_migrator IN DATABASE search SET role TO search;
 SQL
 fi
 admin reports -c "CREATE EXTENSION IF NOT EXISTS postgis"
+# On RDS only the administrator can create it. The migration of Map then finds it.
+if [[ " ${EXTRA[*]} " == *" map "* ]]; then admin map -c "CREATE EXTENSION IF NOT EXISTS postgis"; fi
 admin postgres -c "GRANT CONNECT ON DATABASE n8n TO automation_workflow" -c "GRANT CREATE ON DATABASE n8n TO automation_owner"
 
 for db in "${DATABASES[@]}"; do
@@ -173,4 +181,10 @@ done
 [[ "$(admin n8n -c "SELECT has_function_privilege('automation_workflow', 'automation.claim_event(uuid,uuid,text,integer,timestamptz)', 'EXECUTE')
   AND NOT has_table_privilege('automation_workflow', 'automation.event_receipt', 'SELECT')")" == t ]] || fail "n8n automation permissions are wrong"
 [[ "$(admin reports -c "SELECT ST_SRID(ST_SetSRID(ST_MakePoint(-78.5, -0.2), 4326))")" == 4326 ]] || fail "PostGIS is not working"
+if [[ " ${EXTRA[*]} " == *" map "* ]]; then
+  # As Map does it: with its own role, distances in metres and a spatial index.
+  [[ "$(PGUSER=map PGPASSWORD="$(password map)" psql -XqAt -v ON_ERROR_STOP=1 -d map -c "CREATE TEMP TABLE probe (place geography(Point, 4326));
+    CREATE INDEX ON probe USING gist (place); INSERT INTO probe VALUES ('POINT(-78.5 -0.2)');
+    SELECT ST_DWithin(place, 'POINT(-78.5 -0.201)'::geography, 200) FROM probe")" == t ]] || fail "Map cannot use PostGIS"
+fi
 echo "Database bootstrap complete: ${DATABASES[*]}"

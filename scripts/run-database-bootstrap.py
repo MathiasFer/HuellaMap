@@ -18,7 +18,7 @@ import secrets
 import subprocess
 import time
 
-RESTORABLE = ("keycloak", "reports", "n8n")
+RESTORABLE = ("keycloak", "reports", "n8n", "map", "organizations", "scraper")
 URL_SECONDS = 900
 
 
@@ -36,7 +36,7 @@ def restore_files(values):
     for value in values:
         name, _, path = value.partition("=")
         if name not in RESTORABLE or name in files or not Path(path).is_file():
-            raise SystemExit("Use --restore <keycloak|reports|n8n>=<existing dump>, once per database")
+            raise SystemExit(f"Use --restore <{'|'.join(RESTORABLE)}>=<existing dump>, once per database")
         with open(path, "rb") as stream:
             if stream.read(5) != b"PGDMP":
                 raise SystemExit(f"{name}: expected a decrypted pg_dump file in custom format")

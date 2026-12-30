@@ -41,6 +41,21 @@ run "volume_from_a_backup" {
   }
 }
 
+run "new_registries_do_not_touch_the_protected_ones" {
+  command = plan
+  variables {
+    integration_repositories = ["map-service", "scraper-image-lambda"]
+  }
+  assert {
+    condition     = length(module.ecr.repository_arns) == 6 && toset(keys(terraform_data.protected_registry)) == toset(["map-service", "scraper-image-lambda"])
+    error_message = "The first registries must keep their protection, and the new ones must have their own."
+  }
+  assert {
+    condition     = one(aws_s3_bucket_lifecycle_configuration.uploads[*].rule[0].filter[0].prefix) == "incoming/"
+    error_message = "Only the original uploads expire."
+  }
+}
+
 run "prod_is_not_disposable" {
   command = plan
   variables {

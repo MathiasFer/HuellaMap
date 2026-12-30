@@ -29,11 +29,11 @@ psql -qU postgres -c "ALTER SYSTEM SET ssl_cert_file = 'rds.pem'" -c "ALTER SYST
   -c "ALTER DATABASE postgres OWNER TO huellamap_db_admin" -c "ALTER DATABASE template1 OWNER TO huellamap_db_admin" >/dev/null
 SETUP
 }
-# bootstrap <container> [password suffix]
+# bootstrap <container> [password suffix] [split Search roles] [more databases]
 bootstrap() {
-  docker exec -i -e SEARCH_ROLE_ISOLATION="${3:-0}" -e SUFFIX="${2:-1}" "$1" bash -euo pipefail <<'RUN'
+  docker exec -i -e SEARCH_ROLE_ISOLATION="${3:-0}" -e SUFFIX="${2:-1}" -e EXTRA_DATABASES="${4:-}" "$1" bash -euo pipefail <<'RUN'
 export PGHOST=localhost PGSSLMODE=verify-full PGSSLROOTCERT=/work/rds.pem PGUSER=huellamap_db_admin PGPASSWORD=admin-only
-for role in KEYCLOAK REPORTS SEARCH SEARCH_RUNTIME SEARCH_MIGRATOR ANALYTICS N8N AUTOMATION_WORKFLOW; do export "PASSWORD_$role=secret-$role-$SUFFIX"; done
+for role in KEYCLOAK REPORTS SEARCH SEARCH_RUNTIME SEARCH_MIGRATOR ANALYTICS N8N AUTOMATION_WORKFLOW MAP ORGANIZATIONS SCRAPER; do export "PASSWORD_$role=secret-$role-$SUFFIX"; done
 AUTOMATION_SCHEMA="$(gzip -c /n8n/automation-schema.sql | base64 -w0)" bash /bootstrap/bootstrap.sh
 RUN
 }
@@ -160,3 +160,34 @@ bootstrap "$NAME-b" 2 1 || fail "reconcile roles after Search migrations"
   AND tableowner = 'search' AND has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'SELECT,INSERT,UPDATE,DELETE')")" == 7 ]] ||
   fail "privileges after Search migrations"
 pass "released Search migration SQL uses the owner and all seven tables are accessible to the runtime"
+
+# The databases of HM-68 on the same server, with the released migrations of each service under its own login.
+extra="map organizations scraper"
+if bootstrap "$NAME-a" 1 1 "other" >/dev/null 2>&1; then fail "an unknown database was created"; fi
+bootstrap "$NAME-a" 1 1 "$extra" || fail "new databases"
+login() {
+  docker exec -i -e PGHOST=localhost -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/work/rds.pem -e "PGUSER=$2" -e "PGPASSWORD=secret-${2^^}-1" \
+    "$1" psql -XqAt -v ON_ERROR_STOP=1 -d "$3" "${@:4}"
+}
+declare -A migrations=([map]=services/map-service/src/main/resources/db/migration [organizations]=services/organization-service/src/main/resources/db/migration
+  [scraper]=services/scraper-service/src/huellamap_scraper/adapters/postgres/migrations)
+for db in $extra; do
+  for migration in $(printf '%s\n' "$ROOT/${migrations[$db]}"/*.sql | sort -V); do
+    login "$NAME-a" "$db" "$db" --single-transaction < "$migration" || fail "$db: $(basename "$migration")"
+  done
+done
+[[ "$(login "$NAME-a" map map -c "SELECT ST_AsText(ST_SnapToGrid(ST_Point(-78.51, -0.22), 0.1))")" == 'POINT(-78.5 -0.2)' ]] || fail "PostGIS for Map"
+for attempt in "map organizations" "organizations scraper" "scraper reports" "reports map"; do
+  read -r role db <<<"$attempt"
+  if login "$NAME-a" "$role" "$db" -c 'SELECT 1' >/dev/null 2>&1; then fail "$role can open $db"; fi
+done
+pass "Map, Organization and Scraper migrate in isolated databases of the same server, and Map has PostGIS"
+backup "$NAME-a" "$extra" 1 >/dev/null || fail "backup of the new databases"
+docker exec "$NAME-a" cat /work/backup.tar | docker exec -i "$NAME-b" bash -c 'tar -xf - -C /work map.dump organizations.dump scraper.dump'
+bootstrap "$NAME-b" 1 1 "$extra" || fail "restore of the new databases"
+backup "$NAME-b" "$extra" 0 >/dev/null || fail "inventory of the new databases"
+for host in "$NAME-a" "$NAME-b"; do docker exec "$host" bash -c "tar -xOf /work/backup.tar map.tsv organizations.tsv scraper.tsv" > "$SCRATCH/$host.tsv"; done
+[[ -s "$SCRATCH/$NAME-a.tsv" ]] && diff "$SCRATCH/$NAME-a.tsv" "$SCRATCH/$NAME-b.tsv" || fail "the restored databases are different"
+bootstrap "$NAME-a" 1 1 || fail "return to the previous configuration"
+[[ "$(sql "$NAME-a" map "SELECT count(*) > 0 FROM pg_tables WHERE tableowner = 'map'")" == t ]] || fail "the rollback removed data"
+pass "their backup restores the same rows, and removing them from the configuration keeps the data"

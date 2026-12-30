@@ -73,7 +73,7 @@ def main():
         dockerfile = (context / "Dockerfile").read_text(encoding="utf-8")
         dockerfile = FROM.sub(pin, dockerfile)
         args = {}
-        if service in {"search-service", "analytics-service", "map-service"}:
+        if service in {"search-service", "analytics-service", "map-service", "organization-service"}:
             if not re.fullmatch(r"[a-f0-9]{64}", ca):
                 raise ValueError("Missing projection RDS CA fingerprint")
             args["RDS_CA_SHA256"] = ca
