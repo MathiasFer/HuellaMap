@@ -122,6 +122,8 @@ services:
       GROQ_API_KEY: ${LOCAL_GROQ_API_KEY:-}
       GROQ_MODEL: ${LOCAL_GROQ_MODEL:-${GROQ_MODEL:-qwen/qwen3.8-27b}}
       N8N_ENABLED: ${LOCAL_N8N_ENABLED:-false}
+      # The map and the other consumers need the events even without n8n.
+      HUELLAMAP_EVENTS_OUTBOX_ENABLED: "true"
       N8N_WEBHOOK_URL: ${LOCAL_N8N_WEBHOOK_URL:-http://n8n:5678/webhook/huellamap-report}
       N8N_WEBHOOK_SECRET: ${LOCAL_N8N_WEBHOOK_SECRET:-}
       N8N_ALLOW_INSECURE_INTERNAL: "true"

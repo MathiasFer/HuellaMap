@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { closeReport, listMyReports, type ClosureReason, type Report } from '../api'
+import { isOrganizationAccount } from '../auth/accessClaims'
 import { useAuth } from '../auth/useAuth'
 import { CloseDialog, ReportEditor } from '../components/reports/ReportForms'
 import ReportList from '../components/reports/ReportList'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 
 interface DashboardNavigationState {
   createReport?: boolean
@@ -112,6 +113,11 @@ export default function DashboardPage() {
             onEdit={openForm}
             onClose={setCloseTarget}
           />
+          {!isOrganizationAccount(user?.access_token) && (
+            <p className="helper-text">
+              ¿Representas a un refugio o grupo de rescate? <Link to="/organizations">Registra tu organización o usa una invitación</Link>.
+            </p>
+          )}
         </>
       )}
       {error && <p className="message message-error" role="alert">{error}</p>}

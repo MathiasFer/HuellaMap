@@ -51,9 +51,8 @@ Base `/api/organizations`. OpenAPI: `/v3/api-docs`. Errors are problem details w
   another `batchId` also gives 409. Every row has a permanent key, and Reports must return the same report for the same key.
 - A batch that ends as `FAILED` or `CANCELLED` continues when it is sent again.
 
-**Off by default (`BATCH_INGESTION_ENABLED=false`, answer 503).** Reports has no idempotent operation yet; it is a separate issue. The client
-in `HttpReports` implements a *proposal*: `POST /api/reports/organization-reports` with `Idempotency-Key`, `publisherId`, `organizationId` and
-`report`. The service never uses the current `POST /api/reports`, because repeating it creates another report.
+**Off by default (`BATCH_INGESTION_ENABLED=false`, answer 503).** The client in `HttpReports` uses the operation of HM-81:
+`POST /api/reports/organization-reports` with `Idempotency-Key`, `publisherId`, `organizationId` and `report`. The service never uses the current `POST /api/reports`, because repeating it creates another report.
 
 The work goes through RabbitMQ (`contracts/events/organization`, draft). The names of the queues are configuration and belong to HM-53.
 
@@ -106,12 +105,13 @@ node services/organization-service/scripts/maven.mjs test                       
 
 ## Pending
 
-- [ ] Reports: idempotent operation with organization attribution, in its own issue. Until then batches stay off, and they were tested only
-  against a simulated Reports.
+- [x] Reports: idempotent operation with organization attribution (HM-81). Batches stay off until Keycloak has the service account.
 - [ ] Keycloak: optional scope with the audience `organization-service`, and the service account for Reports. The realm is not changed here.
 - [ ] HM-53 and HM-54: final names of the queues and approval of the contract.
-- [ ] HM-58: build and tests of this service in CI. HM-68: AWS and gateway. HM-73: screens of the organizations.
-- [ ] End to end with the real Reports, Search and Keycloak.
+- [ ] HM-58: build and tests of this service in CI. HM-68: AWS and gateway.
+- [x] HM-73: screens of the organizations and of their approval.
+- [x] End to end with the real Reports, Search and Keycloak, on 2026-12-30 in a local stack with synthetic data. The audience, the role and
+  the service account were created by hand there. In QA it is still pending.
 
 **Deferred:** API keys (the role is enough for #209, and Identity does not have them), Athena, history of webhook deliveries in the API, and
 bulk edition or closure.

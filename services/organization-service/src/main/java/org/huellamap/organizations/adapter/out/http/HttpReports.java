@@ -18,9 +18,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Client of the idempotent operation that Reports does not have yet (its own issue). The contract below is a
- * proposal, and BATCH_INGESTION_ENABLED stays off until Reports has it. POST /api/reports is never used,
- * because repeating it creates another report.
+ * Client of the idempotent operation of Reports (HM-81). POST /api/reports is never used, because repeating it
+ * creates another report.
  */
 @Component
 public class HttpReports implements Ports.Reports {

@@ -12,6 +12,17 @@ export function formatReportDate(value: string): string {
   return reportDateFormatter.format(date)
 }
 
+const dateTimeFormatter = new Intl.DateTimeFormat('es-EC', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: ECUADOR_TIME_ZONE,
+})
+
+export function formatDateTime(value: string): string {
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? dateTimeFormatter.format(date) : 'Fecha no disponible'
+}
+
 export function reportStatusLabel(status: ReportStatus): string {
   if (status === 'PUBLISHED') return 'Activo'
   if (status === 'CLOSED') return 'Cerrado'

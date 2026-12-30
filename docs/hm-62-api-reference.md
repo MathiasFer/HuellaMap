@@ -1,6 +1,6 @@
 # HM-62 — API reference
 
-Run `docker compose -f contracts/openapi/compose.yaml up -d` and open `http://127.0.0.1:8098`. The viewer binds to loopback and does not persist authorization. It serves the centralized specifications without changing application access rules. Search and Analytics already provide native Swagger UI when local configuration enables it. Scraper, Enrichment and Deduplication use FastAPI's native documentation. Reports and Identity use the shared viewer. Browser requests from the shared viewer need service CORS permission; use the example requests below or the service-local UI when applicable.
+Run `docker compose -f contracts/openapi/compose.yaml up -d` and open `http://127.0.0.1:8098`. The viewer binds to loopback and does not persist authorization. It serves the centralized specifications without changing application access rules. Search, Analytics, Map and Organization provide native Swagger UI when local configuration enables it. Scraper, Enrichment and Deduplication use FastAPI's native documentation. Reports and Identity use the shared viewer. Browser requests from the shared viewer need service CORS permission; use the example requests below or the service-local UI when applicable.
 
 | Service | Example request | Security |
 |---|---|---|
@@ -10,8 +10,10 @@ Run `docker compose -f contracts/openapi/compose.yaml up -d` and open `http://12
 | Analytics | GET /api/analytics/reports/summary?from=2026-01-01&to=2026-01-07 | Bearer token for the service audience with USER, ORGANIZATION or ADMIN. |
 | Scraper | GET /api/scraper/status | Status endpoint as implemented; keep the service private. |
 | Enrichment | GET /api/enrichment/posts?limit=1 | Keycloak service-audience token and ADMIN. |
+| Map | GET /api/map/reports?west=-78.52&south=-0.23&east=-78.48&north=-0.18&zoom=13 | Public viewport and density queries. Coordinates are approximate. |
+| Organization | GET /api/organizations/mine | Bearer token with the organization-service audience. Member, owner and ADMIN checks depend on the operation. |
 | Deduplication | GET /api/deduplication/assessments?limit=1 | Keycloak service-audience token and ADMIN. |
 
 Run `python -m pip install -r contracts/openapi/requirements.txt` then `python contracts/openapi/validate.py`. The pull-request workflow validates schema structure, references and explicit access policies. Regenerate each FastAPI snapshot with `python contracts/openapi/export-python.py SERVICE` from its test environment. Specs and examples contain only synthetic values.
 
-Map stays pending until its reviewed implementation enters the baseline. Organization and the Reports external ingestion endpoint are pending their owning deliveries. The Identity document covers public discovery and signing keys; it does not describe Keycloak administration. QA documentation access and representative example evidence remain unverified. This change does not expose private documentation or alter QA or PROD settings.
+The Reports specification includes ADMIN moderation at /api/reports/admin/external-posts and the internal idempotent ingestion endpoint at /api/reports/organization-reports. The ingestion endpoint requires the Organization service account; a human ADMIN token is insufficient. The Identity document covers public discovery and signing keys; it does not describe Keycloak administration. QA documentation access and representative example evidence remain unverified. This change does not expose private documentation or alter QA or PROD settings.
