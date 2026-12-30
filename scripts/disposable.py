@@ -44,7 +44,7 @@ DEPLOYMENTS = {"deploy-qa.yml", "deploy-prod.yml", "qa-ecs-terraform-release.yml
 # and it can only plan.
 THAWED = ("deploy-qa.yml", "qa-ecs-terraform-release.yml")
 INCOMPATIBLE = (*THAWED, "rollback.yml")
-GATES = ("branch-policy.yml", "ci.yml", "qa-candidate.yml", "prod-promotion-gates.yml", "prod-foundation.yml", "terraform.yml",
+GATES = ("openapi.yml", "branch-policy.yml", "ci.yml", "qa-candidate.yml", "prod-promotion-gates.yml", "prod-foundation.yml", "terraform.yml",
          "native-packages.yml")
 ACTIVE_STATUSES = ("in_progress", "queued", "waiting", "pending", "requested")
 

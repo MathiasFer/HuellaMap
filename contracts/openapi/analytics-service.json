@@ -11,7 +11,7 @@
   } ],
   "tags" : [ {
     "name" : "Indicators",
-    "description" : "Descriptive indicators of the reports collected by HuellaMap. Requires role ADMIN or ORGANIZATION. The same privacy protection applies to every role."
+    "description" : "Descriptive indicators of the reports collected by HuellaMap. Requires role USER, ORGANIZATION or ADMIN. The same privacy protection applies to every role."
   }, {
     "name" : "Quarantine",
     "description" : "Rejected events, without their content. Requires role ADMIN."
