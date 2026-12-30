@@ -8,6 +8,7 @@ Reports owns the report state and the Kafka contract. Search and Analytics own t
 | aggregateId | Report UUID and Kafka partition key. It equals both report identifiers where present. |
 | payload.schemaVersion | Missing means historical v1. Canonical messages explicitly set 2. Malformed or newer versions are quarantined by the projection consumers. |
 | payload.aggregateVersion | Persisted report revision beginning at zero. Updates and closures increment it. A snapshot retains the current version. |
+| payload.origin | Optional, from HM-80. `{"kind": "EXTERNAL", "postId": …}` in every event of a report that was published from an external post. Absent for the reports of people. Deduplication ignores those events, because it already knows the post. |
 | eventType | ReportCreated, ReportUpdated, ReportClosed or ReportSnapshot. |
 | occurredAt | Actual creation, update or closure time for v2 changes. For a snapshot, the time it was enqueued. Historical v1 values may reflect delivery or enqueue time. |
 | published_at | Local outbox bookkeeping after Kafka acknowledgement. Never a business timestamp. |
