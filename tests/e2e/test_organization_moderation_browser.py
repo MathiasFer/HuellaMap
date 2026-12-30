@@ -111,6 +111,18 @@ def fits(page):
     page.set_viewport_size({"width": 1280, "height": 900})
 
 
+def header_fits(page):
+    """The header must fit at every width between a phone and a desktop, also with the longest account name."""
+    page.locator(".account-name").evaluate("node => { node.textContent = 'Nombre de cuenta muy largo de prueba' }")
+    wide = []
+    for width in sorted([*range(320, 1321, 20), 801, 1001, 1241]):
+        page.set_viewport_size({"width": width, "height": 740})
+        if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+            wide.append(width)
+    assert not wide, f"sideways scroll in the header at {wide} px"
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
 def run():
     process, frontend = start_preview()
     try:
@@ -131,7 +143,16 @@ def run():
                 page.goto(frontend + path)
                 expect(page.get_by_text("solo para administradores")).to_be_visible()
             assert not any("admin" in path or "batches" in path for _, path in api.seen), api.seen
+            assert nav.get_by_role("link", name="Estadísticas").count() == 1
+            header_fits(page)
             context.close()
+            for roles in (["ORGANIZATION"], ["ADMIN"], ["USER", "ORGANIZATION", "ADMIN"]):
+                context, page, _ = signed_in(browser, frontend, roles)
+                page.goto(frontend + "/organizations")
+                expect(page.get_by_text("Refugio Sintético")).to_be_visible()
+                header_fits(page)
+                context.close()
+            print("PASS the header fits at every width for each role")
             print("PASS a normal user sees neither operations nor administration")
 
             context, page, api = signed_in(browser, frontend, ["ADMIN"])

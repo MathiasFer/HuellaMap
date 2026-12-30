@@ -2295,6 +2295,17 @@ main {
   max-width: 280px;
 }
 
+/* The links of a signed-in account need the room of its name here. */
+@media (min-width: 801px) and (max-width: 1000px) {
+  .account-name {
+    display: none;
+  }
+
+  .main-nav {
+    margin-left: 12px;
+  }
+}
+
 /* Accounts with a role see more links, which get their own row where they do not fit. */
 @media (min-width: 801px) and (max-width: 1240px) {
   .site-header:has(a[href='/organizations'], a[href='/admin/external-posts']) {
