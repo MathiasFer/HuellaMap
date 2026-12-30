@@ -15,4 +15,6 @@ services:
         {"name":"Analytics","url":"/specs/analytics-service.json"},
         {"name":"Scraper","url":"/specs/scraper-service.json"},
         {"name":"Enrichment","url":"/specs/enrichment-service.json"},
-        {"name":"Deduplication","url":"/specs/deduplication-service.json"}]
+        {"name":"Deduplication","url":"/specs/deduplication-service.json"},
+         {"name":"Map","url":"/specs/map-service.yaml"},
+         {"name":"Organization","url":"/specs/organization-service.yaml"}]

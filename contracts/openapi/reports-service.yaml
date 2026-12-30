@@ -72,8 +72,8 @@ paths:
       operationId: listExternalPosts
       description: Requires ADMIN. Without filters, only the exceptional cases that need a person.
       parameters:
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
+        - {name: page, in: query, schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
         - {name: state, in: query, schema: {$ref: '#/components/schemas/ExternalPostState'}}
         - {name: needsReview, in: query, schema: {type: boolean}}
       responses:
@@ -125,6 +125,7 @@ paths:
         content: {application/json: {schema: {type: object, additionalProperties: false, required: [autoPublish], properties: {autoPublish: {type: boolean}}}}}
       responses:
         '200': {description: Automatic publication., content: {application/json: {schema: {$ref: '#/components/schemas/ExternalSettings'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {description: Automatic publication is not approved in this environment.}
