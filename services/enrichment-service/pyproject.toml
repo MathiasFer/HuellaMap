@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enrichment-service"
+version = "0.2.0"
+description = "Turns sanitized public posts into structured records for review"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3==1.45.9",
+    "fastapi==0.170.3",
+    "httpx==0.29.0",
+    "pika==1.5.2",
+    "pydantic==2.12.5",
+    "pyjwt[crypto]==2.15.1",
+    "pymongo==4.20.3",
+    "uvicorn==0.58.0",
+]
+
+[project.optional-dependencies]
+test = ["jsonschema[format]==4.26.0", "pytest==9.2.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]

@@ -61,3 +61,46 @@ grep -q 'search-service-audience' <<<"$(kcadm get "clients/$id/optional-client-s
 grep -q '"accessTokenLifespan" : 300' <<<"$(kcadm get realms/huellamap)" || fail "policy not repaired"
 kcadm get "users/$user" -r huellamap >/dev/null || fail "a user was lost"
 pass "a changed realm is repaired and its users are kept"
+
+# The role of the dedicated E2E account: the same task with another text in its second container.
+grant() {
+  # shellcheck disable=SC2086
+  docker run --rm --network "$NAME" "${database[@]}" -e ADMIN_SECRET=only-for-this-test "$NAME" $command >/dev/null 2>&1 || :
+  docker run --rm --network "$NAME" -e "BASE_URL=$BASE" -e "ENVIRONMENT=$1" -e ADMIN_SECRET=only-for-this-test \
+    "$PYTHON" python -c "$(cat "$ROOT/infrastructure/realm/grant-e2e-organization.py")" 2>&1
+}
+roles() { kcadm get-roles -r huellamap --uusername "$1" --fields name --format csv --noquotes | sort | paste -sd, -; }
+no_temporary() { [[ "$(kcadm get clients -r master -q clientId=huellamap-realm-bootstrap --fields id --format csv)" == "" ]] || fail "$1: the temporary administrator still exists"; }
+if output="$(grant qa)" || ! grep -q 'does not exist' <<<"$output"; then fail "missing account: $output"; fi
+no_temporary "missing account"
+account=hm57-e2e-org-9d7cfd
+kcadm create users -r huellamap -s "username=$account" -s enabled=true 2>/dev/null
+others="$(roles kept)"
+if output="$(grant prod)" || ! grep -q 'only exists for QA' <<<"$output"; then fail "PROD: $output"; fi
+no_temporary PROD
+[[ "$(roles "$account")" != *ORGANIZATION* ]] || fail "PROD assigned the role"
+output="$(grant qa)" || fail "role: $output"
+echo "$output"
+no_temporary role
+[[ "$(roles "$account")" == *ORGANIZATION* && "$(roles "$account")" != *ADMIN* && "$(roles kept)" == "$others" ]] || fail "wrong roles"
+output="$(grant qa)" && grep -q 'already assigned' <<<"$output" || fail "repeated role: $output"
+
+# Interrupted before the second container could delete the administrator. Both the next run and the normal task do it.
+interrupted() {
+  # shellcheck disable=SC2086
+  docker run --rm --network "$NAME" "${database[@]}" -e ADMIN_SECRET=only-for-this-test "$NAME" $command >/dev/null 2>&1
+  [[ "$(kcadm get clients -r master -q clientId=huellamap-realm-bootstrap --fields id --format csv)" != "" ]] || fail "the interruption was not simulated"
+}
+interrupted; output="$(grant qa)" || fail "after an interruption: $output"
+no_temporary "repeated after an interruption"
+interrupted; output="$(docker run --rm --network "$NAME" -e "BASE_URL=$BASE" -e ENVIRONMENT=qa -e ADMIN_SECRET=only-for-this-test \
+  -e "REALM=$(gzip -c "$ROOT/services/identity-service/realm/huellamap-realm.json" | base64 -w0)" \
+  -v "$ROOT/infrastructure/realm/reconcile.py:/reconcile.py:ro" "$PYTHON" python /reconcile.py 2>&1)" || fail "normal task: $output"
+no_temporary "normal task after an interruption"
+[[ "$(roles "$account")" == *ORGANIZATION* && "$(roles kept)" == "$others" ]] || fail "the interruption changed roles"
+pass "an interrupted run leaves no temporary administrator after the next task"
+
+kcadm add-roles -r huellamap --uusername "$account" --rolename ADMIN
+if output="$(grant qa)" || ! grep -q 'other roles' <<<"$output"; then fail "account with more roles: $output"; fi
+no_temporary "account with more roles"
+pass "only the dedicated E2E account of QA gets ORGANIZATION, and the temporary administrator is always deleted"

@@ -1,0 +1,105 @@
+# Local development. The credentials are only for this computer.
+name: huellamap-scraper
+x-scraper: &scraper
+  build: .
+  image: huellamap/scraper:local
+  environment: &environment
+    DATABASE_URL: postgresql://scraper:scraper-local-only@database:5432/scraper
+    S3_BUCKET: huellamap-raw-posts
+    S3_ENDPOINT_URL: http://storage:5000
+    AWS_ACCESS_KEY_ID: huellamap-local
+    AWS_SECRET_ACCESS_KEY: huellamap-local-storage-only
+    AWS_DEFAULT_REGION: us-east-1
+
+services:
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: scraper
+      POSTGRES_PASSWORD: scraper-local-only
+      POSTGRES_DB: scraper
+    ports:
+      - "127.0.0.1:${SCRAPER_DATABASE_PORT:-5459}:5432"
+    volumes:
+      - scraper-database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scraper -d scraper"]
+      interval: 3s
+      retries: 20
+
+  storage:
+    image: chrislusf/seaweedfs:4.22
+    command: ["mini", "-dir=/data", "-s3.port=5000"]
+    environment:
+      AWS_ACCESS_KEY_ID: huellamap-local
+      AWS_SECRET_ACCESS_KEY: huellamap-local-storage-only
+      S3_BUCKET: huellamap-raw-posts
+    ports:
+      - "127.0.0.1:${SCRAPER_STORAGE_PORT:-8359}:5000"
+    volumes:
+      - scraper-images:/data
+
+  storage-init:
+    <<: *scraper
+    entrypoint: ["python", "-c"]
+    command:
+      - |
+        import os, time, boto3
+        s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT_URL"])
+        for attempt in range(20):
+            try:
+                if os.environ["S3_BUCKET"] not in [bucket["Name"] for bucket in s3.list_buckets()["Buckets"]]:
+                    s3.create_bucket(Bucket=os.environ["S3_BUCKET"])
+                break
+            except Exception:
+                time.sleep(2)
+        else:
+            raise SystemExit("The storage does not answer")
+    depends_on:
+      storage:
+        condition: service_started
+
+  migrate:
+    <<: *scraper
+    command: ["migrate"]
+    depends_on:
+      database:
+        condition: service_healthy
+
+  api:
+    <<: *scraper
+    entrypoint: ["uvicorn", "huellamap_scraper.adapters.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:${SCRAPER_API_PORT:-8099}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # docker compose run --rm collect. It needs a session and authorized sources, both outside the repository.
+  collect:
+    <<: *scraper
+    profiles: ["collect"]
+    ipc: host
+    volumes:
+      - ./cookies.json:/app/cookies.json:ro
+      - ./sources.json:/app/sources.json:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      storage-init:
+        condition: service_completed_successfully
+
+  # Only for the integration tests. HM-53 owns the broker of the platform.
+  test-broker:
+    image: rabbitmq:4.1-management-alpine
+    profiles: ["test"]
+    ports:
+      - "127.0.0.1:${SCRAPER_BROKER_PORT:-5679}:5672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  scraper-database:
+  scraper-images:

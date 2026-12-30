@@ -56,6 +56,8 @@ class DeliveryTest(unittest.TestCase):
             "infrastructure/terraform/main.tf": {"terraform"},
             "docs/hm-37.md": set(),
             ".gitleaksignore": set(),
+            "infrastructure/database-bootstrap/backup.sh": {"identity-service", "reports-service", "search-service",
+                                                            "analytics-service", "frontend", "n8n", "contracts", "tooling"},
             "apps/new-runtime/package.json": {"tooling", "unclassified"},
             "contracts/events/reports/v2/schema.json": affected.PROJECTIONS | {"contracts"},
             "automation/n8n/compose.yaml": {"n8n", "reports-service"},

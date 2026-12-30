@@ -43,7 +43,7 @@ module "reports_ecs_intermediary" {
   environment      = var.environment
   account_id       = var.expected_account_id
   region           = var.aws_region
-  repository_url   = module.ecr.repository_urls["reports-service"]
+  repository_url   = local.repository_urls["reports-service"]
   config = merge(var.reports_ecs_intermediary, {
     image_digest = lookup(var.release_images, "reports-service", null)
     events       = local.reports_events
@@ -62,8 +62,8 @@ module "reports_ecs_intermediary" {
       REPORTS_STORAGE_BROKER_SIGNING_HOST = "${coalesce(var.photo_bucket_name, "disabled")}.s3.${var.aws_region}.amazonaws.com"
     })
   })
-  vpc_id                 = module.networking.vpc_id
-  public_subnet_ids      = module.networking.public_subnet_ids
+  vpc_id                 = local.network.vpc_id
+  public_subnet_ids      = local.network.public_subnet_ids
   alb_arn                = module.load_balancer.load_balancer_arn
   alb_security_group_id  = module.security.alb_security_group_id
   data_security_group_id = module.security.data_security_group_id

@@ -22,7 +22,7 @@ resource "aws_security_group" "web" {
   for_each    = local.web
   name        = local.web_name
   description = "Web tasks, reachable only from the public load balancer"
-  vpc_id      = module.networking.vpc_id
+  vpc_id      = local.network.vpc_id
   tags        = var.extra_tags
 
   lifecycle {
@@ -83,7 +83,7 @@ resource "aws_ecs_task_definition" "web" {
 
   container_definitions = jsonencode([{
     name         = "web"
-    image        = "${module.ecr.repository_urls["web"]}@${lookup(var.release_images, "web", "")}"
+    image        = "${local.repository_urls["web"]}@${lookup(var.release_images, "web", "")}"
     essential    = true
     portMappings = [{ containerPort = 8080, protocol = "tcp" }]
     environment  = [{ name = "API_URL", value = trimsuffix(one(module.reports_http_api[*].url), "/") }]
@@ -105,7 +105,7 @@ resource "aws_ecs_task_definition" "web" {
 resource "aws_lb_target_group" "web" {
   for_each             = local.web
   name                 = local.web_name
-  vpc_id               = module.networking.vpc_id
+  vpc_id               = local.network.vpc_id
   target_type          = "ip"
   port                 = 8080
   protocol             = "HTTP"
@@ -166,7 +166,7 @@ resource "aws_ecs_service" "web" {
   }
 
   network_configuration {
-    subnets          = module.networking.public_subnet_ids
+    subnets          = local.network.public_subnet_ids
     security_groups  = [aws_security_group.web[each.key].id]
     assign_public_ip = true
   }

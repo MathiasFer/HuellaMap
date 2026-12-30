@@ -26,6 +26,12 @@ variable "config" {
     backup_retention_days = number
     multi_az              = bool
     final_snapshot_suffix = string
+    # Snapshot that a new instance starts from. It is ignored once the instance exists.
+    snapshot_identifier = optional(string)
+    # A disposable instance can be deleted by scripts/clean_account.py down, which first verifies a backup, checks every
+    # deletion of the plan and only then switches deletion_protection off.
+    disposable          = optional(bool, false)
+    deletion_protection = optional(bool, true)
   })
   validation {
     condition = (
@@ -36,5 +42,9 @@ variable "config" {
       can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.config.final_snapshot_suffix))
     )
     error_message = "Use PostgreSQL 16, integer storage of at least 20 GiB, 1–35 days of backups and a valid final snapshot suffix."
+  }
+  validation {
+    condition     = var.config.deletion_protection || var.config.disposable
+    error_message = "Only a disposable database can lose its deletion protection."
   }
 }

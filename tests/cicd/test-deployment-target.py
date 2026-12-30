@@ -233,10 +233,15 @@ class CleanStackTest(unittest.TestCase):
         self.assertEqual((runtime.REPORTS_API, runtime.TARGET["public_host"]), ("huellamap-qa-reports", "qa.example.org"))
 
 
+def wrap(values):
+    return json.dumps({delivery.clean_account.SEPARATED: values})
+
+
 class CleanDeliveryTest(unittest.TestCase):
     def inputs(self):
         return {"environment": "qa", "aws_region": "us-east-1", "project_name": "huellamap",
-                "expected_account_id": CLEAN["account_id"], "identity_ecs": {"hostname": CLEAN["public_host"]}}
+                "expected_account_id": CLEAN["account_id"], "identity_ecs": {"hostname": CLEAN["public_host"]},
+                "persistent": {"vpc_id": "vpc-1"}}
 
     def test_backend_and_configuration_are_bound_to_the_manifest(self):
         values = self.inputs()
@@ -244,16 +249,38 @@ class CleanDeliveryTest(unittest.TestCase):
             work = Path(work)
             manifest = {"deployment_target": CLEAN, "terraform_inputs_sha256": delivery.inputs_hash(values)}
             (work / "release.json").write_text(json.dumps(manifest), encoding="utf-8")
-            with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": json.dumps(values)}):
+            with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": wrap(values)}):
                 delivery.prepare(work)
             self.assertIn('allowed_account_ids = ["111111111111"]', (work / "clean.backend.hcl").read_text())
+            self.assertIn('"clean-disposable/qa.tfstate"', (work / "clean.backend.hcl").read_text())
             self.assertEqual(json.loads((work / "clean.tfvars.json").read_text()), values)
             values["events"] = {"outbox": True}
-            with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": json.dumps(values)}), self.assertRaisesRegex(
+            with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": wrap(values)}), self.assertRaisesRegex(
                     ValueError, "different deployment target or Terraform configuration"):
                 delivery.prepare(work)
+        with self.assertRaisesRegex(ValueError, "persistent resources"):
+            delivery.tf_inputs(CLEAN, wrap({**self.inputs(), "persistent": None}))
         with self.assertRaisesRegex(ValueError, "exclusively"):
-            delivery.tf_inputs(CLEAN, json.dumps({**self.inputs(), "release_images": {"web": OLD}}))
+            delivery.tf_inputs(CLEAN, wrap({**self.inputs(), "release_images": {"web": OLD}}))
+
+    def test_the_old_and_the_new_workflows_refuse_the_input_of_each_other(self):
+        with self.assertRaisesRegex(ValueError, "before the separation"):
+            delivery.tf_inputs(CLEAN, json.dumps(self.inputs()))
+        # The first check of the workflows without the separation.
+        new = json.loads(wrap(self.inputs()))
+        self.assertIsNone(new.get("expected_account_id"))
+        self.assertEqual(delivery.tf_inputs(CLEAN, json.dumps(new)), self.inputs())
+
+    def test_a_release_sealed_before_the_separation_needs_new_evidence(self):
+        """Rollback refuses its old input, also if the manifest is edited to look like a new one."""
+        current, old = self.inputs(), {**self.inputs(), "persistent": None}
+        with tempfile.TemporaryDirectory() as work, patch.object(deployment_target, "load", return_value=CLEAN):
+            path = Path(work) / "release.json"
+            path.write_text(json.dumps({"deployment_target": CLEAN, "terraform_inputs_sha256": delivery.inputs_hash(old)}), encoding="utf-8")
+            for values, message in ((current, "different deployment target or Terraform configuration"), (old, "persistent resources")):
+                with patch.dict(os.environ, {"QA_CLEAN_TFVARS_JSON": wrap(values)}), self.assertRaisesRegex(ValueError, message):
+                    delivery.prepare(work)
+            self.assertEqual([item.name for item in Path(work).iterdir()], ["release.json"])
 
     def test_clean_candidate_binds_every_image_and_the_web(self):
         candidate = {"images": {name: OLD for name in delivery.clean_account.SERVICES}, "frontend_sha256": "d" * 64}

@@ -73,6 +73,7 @@ output="$(inside -c 'bash /opt/huellamap/data-host.sh apply')" || fail "restart"
 if grep -qE '^(issued|published|imported)' <<<"$output"; then fail "a restart changed certificates: $output"; fi
 inside -c 'sha256sum -c --quiet /tmp/before
   docker exec huellamap-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic reports.events --from-beginning --max-messages 1 --timeout-ms 15000 2>/dev/null | grep -qx kept' || fail "data was lost"
+inside -c 'test -s /ssm/_huellamap_qa_data_host-ready' || fail "the host did not say that it is ready"
 pass "a restart keeps data, certificates and secrets"
 if inside -c 'docker rm -f $(docker ps -aq --filter label=com.docker.compose.project=huellamap-data) >/dev/null; umount -l /data; bash /opt/huellamap/data-host.sh apply' >/dev/null 2>&1; then fail "it wrote without the data volume"; fi
 pass "it stops when the data volume is missing"

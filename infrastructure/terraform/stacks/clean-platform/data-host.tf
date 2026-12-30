@@ -19,10 +19,11 @@ module "data_host" {
   project_name      = var.project_name
   environment       = var.environment
   region            = var.aws_region
-  subnet_id         = module.networking.public_subnet_ids[0]
+  subnet_id         = local.network.public_subnet_ids[0]
   security_group_id = module.security.data_security_group_id
   rds_host          = one(module.postgres_rds[*].address)
   config            = var.data_host
+  volume_id         = try(var.persistent.data_volume_id, null)
   tags              = var.extra_tags
 
   depends_on = [terraform_data.account_guard, terraform_data.data_host_guard]

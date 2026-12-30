@@ -1,8 +1,7 @@
 # One-off ECS task that applies the versioned realm (infrastructure/realm/reconcile.py). Terraform only defines it.
 locals {
   # Its database access and public address are the ones of Identity.
-  # By name: AWS does not keep the order of the containers.
-  identity_containers = { for item in try(jsondecode(aws_ecs_task_definition.qa_identity["live"].container_definitions), []) : item.name => item }
+  identity_container = { for item in lookup(local.identity_containers, "live", []) : item.name => item }
 }
 
 resource "aws_ecs_task_definition" "realm" {
@@ -20,21 +19,21 @@ resource "aws_ecs_task_definition" "realm" {
   }
 
   container_definitions = jsonencode([
-    local.identity_containers["rds-ca"],
+    local.identity_container["rds-ca"],
     {
       name       = "administrator"
-      image      = "${module.ecr.repository_urls["identity-service"]}@${each.value.digest}"
+      image      = "${local.repository_urls["identity-service"]}@${each.value.digest}"
       essential  = false
       entryPoint = ["/opt/keycloak/bin/kc.sh"]
       # A run that stopped halfway leaves this client, with the same secret. The next container then uses it.
       command     = ["bootstrap-admin", "service", "--optimized", "--no-prompt", "--client-id", "huellamap-realm-bootstrap", "--client-secret:env", "ADMIN_SECRET"]
       dependsOn   = [{ containerName = "rds-ca", condition = "SUCCESS" }]
       mountPoints = [{ sourceVolume = "rds-ca", containerPath = "/run/rds-ca", readOnly = true }]
-      environment = local.identity_containers["identity"].environment
-      secrets = concat(local.identity_containers["identity"].secrets, [
+      environment = local.identity_container["identity"].environment
+      secrets = concat(local.identity_container["identity"].secrets, [
         { name = "ADMIN_SECRET", valueFrom = "${local.identity_secret_prefix}identity-service/BOOTSTRAP_ADMIN_PASSWORD" },
       ])
-      logConfiguration = local.identity_containers["identity"].logConfiguration
+      logConfiguration = local.identity_container["identity"].logConfiguration
     },
     {
       name       = "reconcile"
@@ -49,7 +48,7 @@ resource "aws_ecs_task_definition" "realm" {
         { name = "REALM", value = base64gzip(file("${path.module}/../../../../services/identity-service/realm/huellamap-realm.json")) },
       ]
       secrets          = [{ name = "ADMIN_SECRET", valueFrom = "${local.identity_secret_prefix}identity-service/BOOTSTRAP_ADMIN_PASSWORD" }]
-      logConfiguration = local.identity_containers["identity"].logConfiguration
+      logConfiguration = local.identity_container["identity"].logConfiguration
     },
   ])
 }
@@ -61,7 +60,7 @@ output "realm_task" {
     region          = var.aws_region
     cluster         = one(aws_ecs_cluster.identity[*].arn)
     task_definition = aws_ecs_task_definition.realm["live"].arn
-    subnets         = module.networking.public_subnet_ids
+    subnets         = local.network.public_subnet_ids
     security_group  = aws_security_group.qa_identity["live"].id
   }
 }

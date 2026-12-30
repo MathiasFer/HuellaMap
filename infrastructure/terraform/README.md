@@ -22,6 +22,10 @@ infrastructure/terraform/
 └── deploy.ps1            Single execution entrypoint.
 ```
 
+The current QA uses two other stacks, managed by `scripts/clean_account.py` instead of `deploy.ps1`: `stacks/clean-persistent`
+(network, registry, certificate and data volume) and `stacks/clean-platform` (everything that is destroyed between sessions).
+See [ephemeral QA](../../docs/ephemeral-qa.md).
+
 Three layers keep the environments isolated without duplicating code:
 
 | Layer | Location | Changes per environment |

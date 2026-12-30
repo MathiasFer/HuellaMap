@@ -40,6 +40,11 @@ variable "config" {
     error_message = "Set a private IPv4 address, an AMI, an existing instance profile, the RDS CA checksum, an n8n image pinned by digest and at least 20 GiB."
   }
 }
+variable "volume_id" {
+  description = "Existing data volume. When null, this module creates and owns it."
+  type        = string
+  default     = null
+}
 variable "tags" {
   type    = map(string)
   default = {}

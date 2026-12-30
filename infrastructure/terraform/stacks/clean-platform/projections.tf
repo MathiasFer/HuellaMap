@@ -82,9 +82,9 @@ module "projection_ecs" {
     image_digest     = lookup(var.release_images, "${each.key}-service", null)
     consumer_enabled = var.events["${each.key}_consumer"]
   })
-  repository_url      = try(module.ecr.repository_urls["${each.key}-service"], "")
-  vpc_id              = module.networking.vpc_id
-  subnet_ids          = module.networking.public_subnet_ids
+  repository_url      = try(local.repository_urls["${each.key}-service"], "")
+  vpc_id              = local.network.vpc_id
+  subnet_ids          = local.network.public_subnet_ids
   origin_listener_arn = one(module.reports_http_api[*].origin_listener_arn)
   origin_sg_id        = one(module.reports_http_api[*].origin_security_group_id)
   paths               = one(module.reports_http_api[*].projection_paths[each.key])

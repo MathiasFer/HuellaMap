@@ -1,0 +1,5 @@
+bucket       = "replace-with-qa-state-bucket"
+key          = "clean-persistent/qa.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true

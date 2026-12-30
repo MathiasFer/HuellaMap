@@ -1,10 +1,12 @@
 # One host with Kafka, Elasticsearch, n8n and the webhook proxy (infrastructure/data-host). The data and the
 # certificates are in a separate volume, so the host can be replaced.
 locals {
+  volume_id = var.volume_id != null ? var.volume_id : one(aws_ebs_volume.this[*].id)
+
   name  = "${var.project_name}-${var.environment}-data"
   files = "${path.module}/../../../data-host"
   user_data = templatefile("${path.module}/user-data.sh.tftpl", {
-    volume_id = aws_ebs_volume.this.id
+    volume_id = local.volume_id
     files = { for name, content in {
       "compose.yaml"  = file("${local.files}/compose.yaml")
       "nginx.conf"    = file("${local.files}/nginx.conf")
@@ -30,6 +32,7 @@ data "aws_subnet" "this" {
 }
 
 resource "aws_ebs_volume" "this" {
+  count             = var.volume_id == null ? 1 : 0
   availability_zone = data.aws_subnet.this.availability_zone
   size              = var.config.volume_gib
   type              = "gp3"
@@ -76,7 +79,7 @@ resource "aws_instance" "this" {
 
 resource "aws_volume_attachment" "this" {
   device_name                    = "/dev/xvdf"
-  volume_id                      = aws_ebs_volume.this.id
+  volume_id                      = local.volume_id
   instance_id                    = aws_instance.this.id
   stop_instance_before_detaching = true
 }

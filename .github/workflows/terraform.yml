@@ -76,6 +76,19 @@ jobs:
         working-directory: infrastructure/terraform/stacks/platform
         run: terraform test -filter=tests/identity-reconciliation.tftest.hcl -var-file=../../environments/qa/env.tfvars
 
+      - name: Validate and test the persistent stack of QA with a mocked provider
+        working-directory: infrastructure/terraform/stacks/clean-persistent
+        run: |
+          terraform init -backend=false
+          terraform validate
+          terraform test
+
+      - name: Test the database module with a mocked provider
+        working-directory: infrastructure/terraform/modules/postgres-rds
+        run: |
+          terraform init -backend=false
+          terraform test
+
       - name: Validate and test the clean stack with a mocked provider
         working-directory: infrastructure/terraform/stacks/clean-platform
         run: |
@@ -83,7 +96,7 @@ jobs:
           terraform validate
           terraform test
           # The input that scripts/clean_account.py generates, in simulated accounts with an empty state.
-          CLEAN_ACCOUNT_TERRAFORM=1 python3 "$GITHUB_WORKSPACE/tests/cicd/test-clean-account.py" GeneratedInputTest
+          CLEAN_ACCOUNT_TERRAFORM=1 python3 "$GITHUB_WORKSPACE/tests/cicd/test-clean-account.py" GeneratedInputTest TerraformStateTest
 
   terraform:
     name: Terraform ${{ github.event.inputs.action }}
