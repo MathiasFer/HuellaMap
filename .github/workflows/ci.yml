@@ -166,11 +166,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: python -m pip install jsonschema
-      - run: python contracts/events/reports/validate.py
+      - name: Validate schemas and compatibility with the PR base fixtures
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          baseline="$(mktemp -d)"
+          trap 'rm -r "$baseline"' EXIT
+          if git cat-file -e "$BASE_SHA:contracts/events"; then
+            git archive "$BASE_SHA" contracts/events | tar -x -C "$baseline"
+          fi
+          if [[ -f contracts/events/validate.py ]]; then
+            python contracts/events/validate.py --baseline "$baseline/contracts/events"
+          else
+            python contracts/events/reports/validate.py
+          fi
 
   service-images:
     name: Service image validation
