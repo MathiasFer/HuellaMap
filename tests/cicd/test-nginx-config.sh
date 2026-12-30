@@ -21,6 +21,12 @@ grep -Fq 'proxy_pass http://127.0.0.1:8081;' "$CONFIG" ||
 grep -Fq 'proxy_pass http://127.0.0.1:8082;' "$CONFIG" ||
   fail "Reports Service must remain loopback-bound"
 
+internal="$(awk '/location \^~ \/api\/reports\/organization-reports \{/ { capture=1 } capture { print } capture && /^    }/ { exit }' "$CONFIG")"
+grep -Fxq '        return 404;' <<< "$internal" ||
+  fail "the internal organization reports operation must not be public"
+! grep -Fq 'proxy_pass' <<< "$internal" ||
+  fail "the internal organization reports operation must not reach Reports"
+
 geocoding="$(awk '/location \/api\/geocoding\// { capture=1 } capture { print } capture && /^    }/ { exit }' "$CONFIG")"
 grep -Fq 'proxy_pass http://127.0.0.1:8082;' <<< "$geocoding" ||
   fail "geocoding must route to Reports rather than the SPA"
@@ -57,4 +63,4 @@ for name in (*profile["nativeClients"], profile["frontend"]["VITE_OIDC_CLIENT_ID
     assert clients[name]["attributes"]["pkce.code.challenge.method"] == "S256"
 PYTEST
 
-echo "Nginx relative redirects, geocoding routing, and insecure-origin guards passed."
+echo "Nginx relative redirects, internal operation, geocoding routing, and insecure-origin guards passed."
