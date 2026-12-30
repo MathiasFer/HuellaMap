@@ -19,6 +19,13 @@ test('forwards API routes to the configured HTTPS origins', () => {
     'https://qa.huellamap.dynv6.net/api/search/reports?q=perro&type=LOST&type=FOUND')
   assert.equal(upstreamUrl(config, app('/api/analytics/reports/dashboard?granularity=WEEK')),
     'https://gateway.example/pilot/api/analytics/reports/dashboard?granularity=WEEK')
+  assert.equal(upstreamUrl(config, app('/api/map/density?zoom=12')), 'https://qa.huellamap.dynv6.net/api/map/density?zoom=12')
+  assert.equal(upstreamUrl({ ...config, mapBaseUrl: 'https://gateway.example/pilot' }, app('/api/map/reports?zoom=12')),
+    'https://gateway.example/pilot/api/map/reports?zoom=12')
+})
+
+test('keeps the Map page inside the bundled UI', () => {
+  assert.equal(upstreamUrl(config, app('/map?zoom=12')), null)
 })
 
 test('forwards only discovery and back-channel Keycloak endpoints', () => {

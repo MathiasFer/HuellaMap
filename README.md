@@ -7,6 +7,7 @@ HuellaMap is an academic platform for reporting lost, sighted, found and adoptab
 - **Reports**: create, edit and close reports with photos, location and pet attributes. Ownership rules apply, and administrators can moderate.
 - **AI-assisted reports**: optional photo analysis with Groq suggests species, colors and other fields. It is off unless an API key is configured.
 - **Search**: full-text search with filters, distance and radius, and sorting, backed by Elasticsearch.
+- **Map**: public exploration of active reports by visible area, with clusters, a heatmap and the areas with most reports. Not deployed to QA yet.
 - **Analytics**: daily, weekly and monthly indicators for every signed-in account. Groups with fewer than five reports are suppressed.
 - **Automation**: n8n workflows react to report events, for example notifications.
 - **Clients**: a React web application plus Android and desktop packages in `apps/`.
@@ -20,6 +21,7 @@ HuellaMap is an academic platform for reporting lost, sighted, found and adoptab
 | `services/reports-service/` | Java 21, Spring Boot, PostgreSQL + PostGIS, Flyway | Source of truth for reports and photos, transactional outbox |
 | `services/search-service/` | Java 21, Spring Boot, Elasticsearch 8 | Search projection |
 | `services/analytics-service/` | Java 21, Spring Boot, PostgreSQL | Analytics projection with k-anonymity (k = 5) |
+| `services/map-service/` | Java 21, Spring Boot, PostgreSQL + PostGIS | Geographic projection for the map: clusters, heatmap and areas |
 | `automation/n8n/` | n8n | Workflows triggered by report events |
 | `contracts/` | OpenAPI and event schemas | API and event contracts |
 
@@ -27,7 +29,7 @@ Every service validates JWTs issued by Keycloak. Reports keeps photos in private
 
 ### Event-driven communication
 
-Reports writes domain events (`ReportCreated`, `ReportUpdated`, `ReportClosed`) to a transactional outbox in its database and publishes them to the Kafka topic `reports.events`. Search and Analytics consume the topic independently and track processed events, so redelivery is idempotent.
+Reports writes domain events (`ReportCreated`, `ReportUpdated`, `ReportClosed`) to a transactional outbox in its database and publishes them to the Kafka topic `reports.events`. Search, Analytics and Map consume the topic independently and track processed events or report versions, so redelivery is idempotent.
 
 A Reports adapter forwards events to an n8n webhook. Recovery `ReportSnapshot` events rebuild the projections and are never sent to n8n. Administrators can republish existing reports through an internal backfill API that is not exposed publicly. Each event switch (consumers, outbox, backfill, n8n) is independent. See [event recovery](docs/hm-42-event-recovery.md) and the [n8n runbook](docs/n8n-automation-runbook.md).
 
@@ -84,7 +86,7 @@ docker compose ps
 | Keycloak | http://127.0.0.1:8181/auth/ |
 | Reports API | http://localhost:8282/api/reports |
 
-The root Compose file starts the web client, Keycloak, Reports, PostgreSQL, Kafka and S3-compatible storage. Optional profiles add Elasticsearch (`--profile search`) and n8n (`--profile automation`). Search and Analytics can be run from their own directories (see [Search](docs/search-service.md) and [Analytics](docs/analytics-service.md)). `.env.example` holds disposable local values only. Groq stays off unless `LOCAL_GROQ_ENABLED=true` and a local key are set in your `.env`.
+The root Compose file starts the web client, Keycloak, Reports, PostgreSQL, Kafka and S3-compatible storage. Optional profiles add the map (`--profile map`, see [Map](docs/map-service.md)), Elasticsearch (`--profile search`) and n8n (`--profile automation`). Search and Analytics can be run from their own directories (see [Search](docs/search-service.md) and [Analytics](docs/analytics-service.md)). `.env.example` holds disposable local values only. Groq stays off unless `LOCAL_GROQ_ENABLED=true` and a local key are set in your `.env`.
 
 Nx orchestrates the existing tools in this monorepo:
 

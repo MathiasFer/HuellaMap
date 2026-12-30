@@ -60,8 +60,10 @@ export default function ReportDetailPage() {
     }
   }, [id, reloadKey])
 
-  const returnToDashboard = location.state && typeof location.state === 'object' && 'from' in location.state
-    && location.state.from === '/dashboard' ? '/dashboard' : '/reports'
+  const cameFrom: unknown = location.state && typeof location.state === 'object' && 'from' in location.state
+    ? location.state.from : null
+  // The map keeps its position and filters in its URL, so going back restores the same view.
+  const mapOrigin = typeof cameFrom === 'string' && /^\/map(\?|$)/.test(cameFrom) ? cameFrom : null
 
   const status = result.id === id ? result.status : 'loading'
   const report = result.id === id ? result.report : null
@@ -78,7 +80,8 @@ export default function ReportDetailPage() {
     <section className="content-section page-section">
       <div className="detail-return-links">
         <Link className="back-link" to="/reports">← Volver a reportes</Link>
-        {returnToDashboard === '/dashboard' && (
+        {mapOrigin && <Link className="back-link" to={mapOrigin}>← Volver al mapa</Link>}
+        {cameFrom === '/dashboard' && (
           <Link className="back-link" to="/dashboard">Volver a mis reportes</Link>
         )}
       </div>

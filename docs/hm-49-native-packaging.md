@@ -95,8 +95,8 @@ URL is printed instead of opening a browser.
 - **Search and Analytics in QA** are not routed by the QA host: it answers `/api/search` and
   `/api/analytics` with the SPA page. The apps detect this and show the existing Reports fallback
   and the "not available in this environment" state. When the services are exposed, set
-  `VITE_SEARCH_API_BASE_URL`/`VITE_ANALYTICS_API_BASE_URL` (Android) or
-  `searchBaseUrl`/`analyticsBaseUrl` (Windows) in the target config.
+  `VITE_SEARCH_API_BASE_URL`/`VITE_ANALYTICS_API_BASE_URL`/`VITE_MAP_API_BASE_URL` (Android) or
+  `searchBaseUrl`/`analyticsBaseUrl`/`mapBaseUrl` (Windows) in the target config.
 - **Analytics scope in QA.** The QA realm answers `invalid_scope` for
   `analytics-service-audience`; it must be reconciled before analytics sign-in works there.
 - **Icons** are the Capacitor and Electron defaults.

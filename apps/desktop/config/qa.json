@@ -9,6 +9,7 @@
     "VITE_OIDC_POST_LOGOUT_REDIRECT_URI": "http://127.0.0.1:49152/oauth/logout",
     "VITE_SEARCH_API_BASE_URL": "",
     "VITE_ANALYTICS_API_BASE_URL": "",
+    "VITE_MAP_API_BASE_URL": "",
     "VITE_MAP_TILE_URL": "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
   },
   "main": {
@@ -16,6 +17,7 @@
     "issuer": "https://qa.huellamap.dynv6.net/auth/realms/huellamap",
     "searchBaseUrl": "",
     "analyticsBaseUrl": "",
+    "mapBaseUrl": "",
     "loopbackPort": 49152
   }
 }
