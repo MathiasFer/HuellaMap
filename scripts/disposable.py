@@ -47,6 +47,7 @@ INCOMPATIBLE = (*THAWED, "rollback.yml")
 GATES = ("branch-policy.yml", "ci.yml", "qa-candidate.yml", "prod-promotion-gates.yml", "prod-foundation.yml", "terraform.yml",
          "native-packages.yml")
 ACTIVE_STATUSES = ("in_progress", "queued", "waiting", "pending", "requested")
+GATES += ("api-smoke.yml",)
 
 
 def changes(document):

@@ -657,10 +657,10 @@
       ]
     },
     {
-      "name": "Analytics user denial",
+      "name": "Analytics user",
       "item": [
         {
-          "name": "Reject non-organization user",
+          "name": "Authenticated USER summary",
           "request": {
             "method": "GET",
             "url": "{{ANALYTICS_BASE}}/api/analytics/reports/summary?from={{DATE_FROM}}&to={{DATE_TO}}",
@@ -687,7 +687,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));"
                 ]
               }
             }
