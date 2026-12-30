@@ -18,6 +18,9 @@ function upstreamUrl(config, url) {
   if (pathname.startsWith('/api/search/')) return joinUrl(config.searchBaseUrl || config.apiOrigin, pathname, search)
   if (pathname.startsWith('/api/analytics/')) return joinUrl(config.analyticsBaseUrl || config.apiOrigin, pathname, search)
   if (pathname.startsWith('/api/map/')) return joinUrl(config.mapBaseUrl || config.apiOrigin, pathname, search)
+  if (pathname === '/api/organizations' || pathname.startsWith('/api/organizations/')) {
+    return joinUrl(config.organizationBaseUrl || config.apiOrigin, pathname, search)
+  }
   if (pathname.startsWith('/api/')) return joinUrl(config.apiOrigin, pathname, search)
   const realmPath = new URL(config.issuer).pathname.replace(/\/+$/, '')
   if (pathname.startsWith(`${realmPath}/`)) {

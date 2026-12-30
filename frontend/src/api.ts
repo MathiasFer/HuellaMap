@@ -268,7 +268,7 @@ async function authorizedHeaders(initHeaders: HeadersInit | undefined, authMode:
   return headers
 }
 
-async function request<T>(path: string, init: RequestInit = {}, authMode: AuthMode = 'none'): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}, authMode: AuthMode = 'none'): Promise<T> {
   const headers = await authorizedHeaders(init.headers, authMode)
   let response = await fetchResponse(path, { ...init, headers })
   if (authMode === 'optional' && headers.has('Authorization') && response.status === 401) {
@@ -402,7 +402,7 @@ export interface AnalyticsDashboard {
   data: AnalyticsDashboardData | null
 }
 
-const UNREADABLE_RESPONSE = 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.'
+export const UNREADABLE_RESPONSE = 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.'
 
 /**
  * Report indicators for every signed-in account. The service authorizes every request; the
@@ -474,6 +474,17 @@ export function getPublicImageUrl(
     { signal, cache: 'no-store' },
     'none',
   )
+}
+
+/** Body of a file that needs the session of the caller, for example a CSV. */
+export async function fetchPrivateFile(url: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetchResponse(url, { headers: await authorizedHeaders(undefined, 'required'), signal, cache: 'no-store' })
+  if (!response.ok) throw await readApiError(response)
+  // The SPA fallback of a host without this route would otherwise be saved as the file.
+  if ((response.headers.get('Content-Type') ?? '').includes('text/html')) {
+    throw new ApiError(response.status, UNREADABLE_RESPONSE, UNREADABLE_RESPONSE_CODE)
+  }
+  return response.blob()
 }
 
 export async function fetchPrivateImage(
