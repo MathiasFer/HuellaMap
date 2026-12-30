@@ -91,6 +91,8 @@ release evidence.
 | External publication | Exact duplicate, related case, source added, publication and withdrawal by an administrator. It starts from valid `post.enriched` events |
 | Organization | Approval, 40 rows with 2 wrong ones, safe repetition, filtered export and refusals |
 
+**Selection:** a second candidate, from the tree with HM-70, built only `scraper-service`. The other eight services kept the same archive and image digest.
+
 **Load** (`tests/load/new-services.sh`), with 5000 complete reports:
 
 | Profile | Requests | p95 | Failures |
