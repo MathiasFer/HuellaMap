@@ -1962,6 +1962,10 @@ class Account:
                 raise SystemExit("This installation started without a backup. A backup is only restored in a new installation.")
             vault = Vault(args.restore)
             vault.check()
+        # Offline, so another release is refused before anything is created or billed.
+        candidate = script("candidate-evidence").verify_archives(Path(args.release).resolve()) if args.release else None
+        if vault and candidate and (manifest := vault.release()):
+            same_release(candidate, manifest)
         host = args.host or state.get("host")
         if not host or not (args.release or state.get("images")):
             raise SystemExit("--host and --release are required the first time")
@@ -2001,7 +2005,6 @@ class Account:
             self.transfer_storage(False)
         if self.disposable:
             self.wake()
-        candidate = script("candidate-evidence").verify_archives(Path(args.release).resolve()) if args.release else None
         if rebuild:
             self.attempt("up")
             # Before anything is billed: the backup and the approved images must exist.
@@ -2010,8 +2013,6 @@ class Account:
         if not installed:
             with self.step("foundation"):
                 self.apply("foundation")
-        if vault and candidate and (manifest := vault.release()):
-            same_release(candidate, manifest)
         if not self.use_sealed(candidate) and args.release:
             images, release = self.publish(args.release)
             self.save(images=images, release=release)
@@ -2053,9 +2054,8 @@ class Account:
             self.save(lifecycle="up", contained=None)
             self.steps["update" if installed else "rebuild"] = round((time.monotonic() - self.began) / 60, 1)
         self.timing("up")
-        name = self.environment.upper()
-        print(f"For the GitHub workflows:\n  gh variable set {name}_AWS_ACCOUNT_ID --body {self.account}\n"
-              f"  gh variable set {name}_PUBLIC_HOST --body {host}")
+        if self.disposable:
+            print("The workflows use the account of targets.json and the output of the inputs command (docs/account-replacement.md).")
         if not any(state.get("events", {}).values()):
             print("Events are off, so Search and Analytics receive nothing yet (docs/account-replacement.md).")
 

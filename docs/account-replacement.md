@@ -1,8 +1,9 @@
 # Building and replacing an AWS account
 
 AWS Academy accounts are temporary. QA or PROD can be rebuilt in a new one with the same code, the same images and one
-command, `scripts/clean_account.py`. Nothing in Git changes: the account number, the public name and the backup are
-arguments, and everything else is calculated from them or read from AWS.
+command, `scripts/clean_account.py`. The account number, the public name and the backup are arguments, and everything else is
+calculated from them or read from AWS. Only `targets.json` changes in Git: the workflows and `down` accept no other account.
+The move of QA to its next account is prepared in [qa-account-migration.md](qa-account-migration.md).
 
 Tested offline with simulated accounts and an empty state, and `backup` in the real QA account. **`up --restore` has not been
 tested in a real new account with this version.**
@@ -40,6 +41,9 @@ Needs Python 3.12, Docker, Terraform 1.10 or later, AWS CLI 2 and, for backups, 
 It creates the state bucket, the secrets, the network, the registry and RDS; copies and checks the images; creates or
 restores the databases and photos; starts Kafka, Elasticsearch and n8n; then Identity and its realm, the other services
 and the web. It ends when the public addresses answer and a second plan shows no changes.
+
+With `--restore`, `--release` must be the sealed release of the backup. Another one is refused before anything is created. A newer
+release is installed afterwards.
 
 To update an installation, run `up` with the new `--release`.
 
