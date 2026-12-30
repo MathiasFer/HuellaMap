@@ -22,6 +22,8 @@ Extend the existing Reports browser and QA integration harness. Use its authenti
 - Organization bulk publication and filtered export with an authorized organization identity. Check denied access using a second organization and verify safe retry and cleanup. This remains pending HM-71.
 - Run the complete flows three times locally and once against the rebuilt QA environment when separately authorized. Capture business results, timestamps, scope and cleanup for the exact candidate.
 
+[HM-73 PR #257](https://github.com/MathiasFer/HuellaMap/pull/257) records nine successful local business flows with the real services and Keycloak, including the updated Search propagation wait and Analytics comparison. Reuse that run for local functional evidence. The issue-specific repeated runs and the reconstructed QA candidate still need their own recorded evidence.
+
 ## HM-66 and HM-76 — Load and recovery
 
 Reuse tests/load/reports-api.js and tests/load/analytics-api.js. Run against a prepared local candidate, with 50 VUs for two minutes, and export each k6 summary. Use the existing organization token for Analytics without logging it. Record the profile and measured p95 and failure rate. Keep the current promotion thresholds; the optional 500 ms Analytics stress profile is separate. Search, Map and Organization require actual route-specific test coverage before their load scope can be credited.
@@ -35,9 +37,41 @@ Use a verified localhost origin from the existing candidate stack. With BASE_URL
 
 Supply Analytics TOKEN through the local process environment, never on the command line. Treat a missing token or an unreachable endpoint as a blocked run.
 
+### Controlled resilience rehearsal
+
+Run in a dedicated disposable Compose project after the functional integration owner releases the machine. Use existing report creation, query and cleanup helpers. Run one fault at a time and always restore the service in cleanup. An unavailable dependency or a missing test fixture blocks the rehearsal.
+
+| Fault | While unavailable | After recovery |
+|---|---|---|
+| Search consumer stopped | Publish a synthetic report through the authenticated Reports API. Record its ID and verify the public listing. | Start Search, wait for readiness and verify the exact ID and expected report fields in Search. Record propagation time and compare the outbox before and after. |
+| Map consumer stopped | Publish a synthetic report within the test viewport. Verify the same ID in Reports. | Start Map and verify the public projection contains that ID once, in the expected approximate location. Record propagation time. |
+| Kafka unavailable | Use the separately prepared HM-69 outage fixture to record the queued events and confirm Reports remains writable. | Verify ordered replay per aggregate, no duplicate effects, and return to the initial backlog. |
+| Restore to a fresh local stack | Use the existing reconstruction validator against the dedicated synthetic backup. | Execute the smoke subset and compare backup and restored snapshots for zero mismatches. |
+
+Keep timestamped readiness, request and projection results and the exact candidate identity. Compare 50 VU / two-minute load runs to HM-66 using the same endpoint mix, seeded data and pacing. HM-76 requires p95 below 500 ms, failure rate below 1%, and no p95 regression above 20%, or the stricter thresholds already configured for the release. Repeat the fault cases and restore smoke in rebuilt QA only with separate runtime authorization.
+
+The focused Map integration test passed against Kafka 3.9.0 and PostGIS. While the listener was stopped, two deliveries for the same report waited on the topic. After restart, the public API showed one report and PostgreSQL recorded one projection row.
+
+The shared synthetic Reports database was locally dumped and restored into a temporary PostgreSQL database. The ordered row counts and checksums matched for all 503 reports and 548 outbox events. The temporary database was then removed. This checks the logical database copy. The full reconstruction smoke still requires QA evidence.
+
 ## Evidence boundary
 
 Do not merge local rehearsal results into approved release evidence. Bind real Unit, Functional, Load and End-to-End runs to the exact merge tree, tested archives, manifest and workflow attempt. Preserve unaffected digests and existing environment approvals. Any missing flow keeps promotion of the extended scope blocked.
+
+## Local load baseline (HM-66)
+
+Run one k6 profile at a time against the local services. Search, Map and Organization use 50 VUs, two minutes, a one-second think time and a 500 ms p95 limit. Organization requires an audience-specific token and a disposable organization ID. Analytics retains its existing acceptance and stress profiles. Reports retains its existing gate defaults and can use environment overrides for a local baseline.
+
+| Profile | Data and duration | Requests | p95 | HTTP failures |
+|---|---|---:|---:|---:|
+| Reports list | Shared synthetic stack, 20 VUs / 60 s | 40,735 | 54 ms | 0 |
+| Reports list | 503 synthetic Reports rows, 50 VUs / 2 min, one-second think time | 5,900 | 50.48 ms | 0 |
+| Analytics | 5,000 reports in a clean database, 50 VUs / 2 min | 5,673 | 115 ms | 0 |
+| Search | 5,000 additional documents matching the search index contract, 50 VUs / 2 min | 5,914 | 38.18 ms | 0 |
+| Map | 5,000 additional active PostGIS rows, 50 VUs / 2 min | 5,885 | 82.38 ms | 0 |
+| Organization | 1,000 additional batch records and 1,000 export records, 50 VUs / 2 min | 5,950 | 23.23 ms | 0 |
+
+Reports and Analytics reuse the [local baseline recorded in HM-66](https://github.com/MathiasFer/HuellaMap/issues/204). The 20 VU Reports row retains the existing gate profile. The 50 VU Reports row was measured with THINK_TIME_SECONDS=1. Map checked markers and privacy-filtered density. Organization used an audience-specific JWT from the existing local PKCE browser client. The synthetic Search documents and the Map and Organization seed rows were removed afterward. These direct service checks do not establish gateway or HTTPS performance.
 
 ## Local validation recorded
 

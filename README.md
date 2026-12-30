@@ -1,6 +1,6 @@
 # HuellaMap
 
-HuellaMap is an academic platform for reporting lost, sighted, found and adoptable pets in Pichincha, Ecuador. Residents publish reports with photos and locations. Anyone can search published reports by text, filters and distance. Organizations and administrators get aggregated, privacy-preserving statistics.
+HuellaMap is an academic platform for reporting lost, sighted, found and adoptable pets in Pichincha, Ecuador. Residents publish reports with photos and locations. Anyone can search published reports by text, filters and distance. Signed-in accounts get aggregated, privacy-preserving statistics.
 
 ## Features
 
@@ -18,20 +18,28 @@ HuellaMap is an academic platform for reporting lost, sighted, found and adoptab
 | --- | --- | --- |
 | `frontend/` | React, TypeScript, Vite; served by Nginx in containers | Web client, OIDC Authorization Code with PKCE |
 | `services/identity-service/` | Keycloak 26 | `huellamap` realm, users and roles (`USER`, `ORGANIZATION`, `ADMIN`) |
-| `services/reports-service/` | Java 21, Spring Boot, PostgreSQL + PostGIS, Flyway | Source of truth for reports and photos, transactional outbox |
+| `services/reports-service/` | Java 21, Spring Boot, PostgreSQL + PostGIS, Flyway | Source of truth for reports and S3 image references, transactional outbox |
 | `services/search-service/` | Java 21, Spring Boot, Elasticsearch 8 | Search projection |
 | `services/analytics-service/` | Java 21, Spring Boot, PostgreSQL | Analytics projection with k-anonymity (k = 5) |
 | `services/map-service/` | Java 21, Spring Boot, PostgreSQL + PostGIS | Geographic projection for the map: clusters, heatmap and areas |
+| `services/scraper-service/` | Python, PostgreSQL, S3 | External posts, private image references and transactional collection outbox |
+| `services/enrichment-service/` | Python, MongoDB | Classification and structured extraction for external posts |
+| `services/deduplication-service/` | Python, Supabase PostgreSQL with pgvector | Hybrid duplicate assessment and semantic index |
+| `services/organization-service/` | Java 21, Spring Boot, PostgreSQL | Organization membership, invitations, batch jobs and exports |
 | `automation/n8n/` | n8n | Workflows triggered by report events |
 | `contracts/` | OpenAPI and event schemas | API and event contracts |
 
-Every service validates JWTs issued by Keycloak. Reports keeps photos in private S3-compatible storage. In AWS, a storage broker with mutual TLS serves them. Services follow a [hexagonal architecture](docs/hexagonal-architecture.md).
+Protected APIs validate the configured Keycloak issuer, service audience and applicable roles. Reports keeps photos in private S3-compatible storage. In AWS, a storage broker with mutual TLS serves them. Services follow a [hexagonal architecture](docs/hexagonal-architecture.md).
 
 ### Event-driven communication
 
 Reports writes domain events (`ReportCreated`, `ReportUpdated`, `ReportClosed`) to a transactional outbox in its database and publishes them to the Kafka topic `reports.events`. Search, Analytics and Map consume the topic independently and track processed events or report versions, so redelivery is idempotent.
 
 A Reports adapter forwards events to an n8n webhook. Recovery `ReportSnapshot` events rebuild the projections and are never sent to n8n. Administrators can republish existing reports through an internal backfill API that is not exposed publicly. Each event switch (consumers, outbox, backfill, n8n) is independent. See [event recovery](docs/hm-42-event-recovery.md) and the [n8n runbook](docs/n8n-automation-runbook.md).
+
+### External publications and organization batches
+
+RabbitMQ carries the external collection, enrichment and assessment stages. Messages refer to private image objects rather than embedding image bytes. Reports makes the final publication decision, applies exceptional ADMIN moderation and emits the resulting native report events on Kafka. Deduplication also consumes native report events for matching. Organization batch workers call Reports with a dedicated service identity and a stable idempotency key for each row. See [external publications](docs/external-reports.md), [messaging and dead-letter recovery](docs/hm-59-hm-60-messaging-handoff.md) and [Organization](docs/organization-service.md).
 
 ## AWS infrastructure
 
@@ -44,6 +52,19 @@ Terraform defines the target platform in `infrastructure/terraform/stacks/clean-
 - Secrets in SSM Parameter Store as SecureString. They are referenced by ARN and never stored in Git or Terraform inputs.
 
 `scripts/clean_account.py` bootstraps an empty account in reviewed stages, restores preserved data and switches event features on or off. See [ephemeral QA](docs/ephemeral-qa.md), [account replacement](docs/account-replacement.md), [clean QA rebuild](docs/qa-clean-rebuild.md), the [Terraform guide](infrastructure/terraform/README.md) and the [architecture decision records](docs/adr/).
+
+### Operational runbooks
+
+| Operation | Existing runbook |
+| --- | --- |
+| QA start, shutdown and protected recovery | [Ephemeral QA](docs/ephemeral-qa.md) |
+| Restore validation, integrity checks and recovery evidence | [Reconstruction validation](docs/hm-57-reconstruction-validation.md) |
+| Public certificate renewal and recovery | [Certificate operations](docs/hm-45-domain-certificate-operations.md) |
+| Private PostgreSQL access without inbound SSH | [SSM database access](docs/hm-56-private-database-access.md) |
+| RabbitMQ dead-letter handling | [RabbitMQ operations](infrastructure/rabbitmq/README.md#operations) |
+| Kafka replay and projection recovery | [Event recovery](docs/hm-42-event-recovery.md) |
+
+Reviewer, date and result of each one: [runbook reviews](docs/runbook-reviews.md).
 
 ## CI/CD and branch strategy
 

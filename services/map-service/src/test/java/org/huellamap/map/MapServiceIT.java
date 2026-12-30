@@ -54,6 +54,9 @@ class MapServiceIT extends IntegrationTestSupport {
     @Autowired
     private ReportProjectionService projection;
 
+    @Autowired
+    private org.springframework.kafka.config.KafkaListenerEndpointRegistry kafkaListeners;
+
     @DynamicPropertySource
     static void infrastructure(DynamicPropertyRegistry registry) {
         registerInfrastructure(registry, ISOLATION, PARTITIONS);
@@ -181,6 +184,29 @@ class MapServiceIT extends IntegrationTestSupport {
             assertThat(bounds.get("east").asDouble() - bounds.get("west").asDouble()).isGreaterThan(0.0045);
         });
         assertThat(get("density?" + QUITO + "&zoom=12&species=CAT&type=FOUND").get("cells")).isEmpty();
+    }
+
+    @Test
+    void catchesUpAfterTheConsumerStopsWithoutDuplicateProjectionRows() throws Exception {
+        var listener = java.util.Objects.requireNonNull(kafkaListeners.getListenerContainer(
+                org.huellamap.map.adapter.in.kafka.ReportEventListener.LISTENER_ID));
+        var stopped = new java.util.concurrent.CountDownLatch(1);
+        UUID id = UUID.randomUUID();
+        try {
+            listener.stop(stopped::countDown);
+            assertThat(stopped.await(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            ObjectNode created = Events.created(id, -0.181, -78.485);
+            send(created, created);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM map_report WHERE report_id = ?", Integer.class, id))
+                    .isZero();
+            assertThat(total("")).isZero();
+        } finally {
+            listener.start();
+        }
+        consumed();
+        assertThat(total("")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM map_report WHERE report_id = ?", Integer.class, id))
+                .isEqualTo(1);
     }
 
     @Test
