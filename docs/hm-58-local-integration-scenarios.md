@@ -39,6 +39,21 @@ Supply Analytics TOKEN through the local process environment, never on the comma
 
 Do not merge local rehearsal results into approved release evidence. Bind real Unit, Functional, Load and End-to-End runs to the exact merge tree, tested archives, manifest and workflow attempt. Preserve unaffected digests and existing environment approvals. Any missing flow keeps promotion of the extended scope blocked.
 
+## Local load baseline (HM-66)
+
+Run one k6 profile at a time against the local services. Search, Map and Organization use 50 VUs, two minutes, a one-second think time and a 500 ms p95 limit. Organization requires an audience-specific token and a disposable organization ID. Analytics retains its existing acceptance and stress profiles. Reports retains its existing gate defaults and can use environment overrides for a local baseline.
+
+| Profile | Data and duration | Requests | p95 | HTTP failures |
+|---|---|---:|---:|---:|
+| Reports list | Shared synthetic stack, 20 VUs / 60 s | 40,735 | 54 ms | 0 |
+| Reports list | 503 synthetic Reports rows, 50 VUs / 2 min, one-second think time | 5,900 | 50.48 ms | 0 |
+| Analytics | 5,000 reports in a clean database, 50 VUs / 2 min | 5,673 | 115 ms | 0 |
+| Search | 5,000 additional documents matching the search index contract, 50 VUs / 2 min | 5,914 | 38.18 ms | 0 |
+| Map | 5,000 additional active PostGIS rows, 50 VUs / 2 min | 5,885 | 82.38 ms | 0 |
+| Organization | 1,000 additional batch records and 1,000 export records, 50 VUs / 2 min | 5,950 | 23.23 ms | 0 |
+
+Reports and Analytics reuse the [local baseline recorded in HM-66](https://github.com/MathiasFer/HuellaMap/issues/204). The 20 VU Reports row retains the existing gate profile. The 50 VU Reports row was measured with THINK_TIME_SECONDS=1. Map checked markers and privacy-filtered density. Organization used an audience-specific JWT from the existing local PKCE browser client. The synthetic Search documents and the Map and Organization seed rows were removed afterward. These direct service checks do not establish gateway or HTTPS performance.
+
 ## Local validation recorded
 
 Scraper, Enrichment and Deduplication passed three selected functional cases each on disposable local dependencies. Map passed three Testcontainers cases from the isolated PR #235 snapshot at a4b7e91. The Map source did not enter the HM-58 branch. These results are scoped integration evidence, not a joint business-flow run. Reports passed its existing Kafka lifecycle integration test against locally packaged Search and Analytics (one test, zero skips).
