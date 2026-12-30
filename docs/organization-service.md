@@ -110,7 +110,8 @@ node services/organization-service/scripts/maven.mjs test                       
   against a simulated Reports.
 - [ ] Keycloak: optional scope with the audience `organization-service`, and the service account for Reports. The realm is not changed here.
 - [ ] HM-53 and HM-54: final names of the queues and approval of the contract.
-- [ ] HM-58: build and tests of this service in CI. HM-68: AWS and gateway. HM-73: screens of the organizations.
+- [ ] HM-58: build and tests of this service in CI. HM-68: AWS and gateway.
+- [x] HM-73: screens of the organizations and of their approval.
 - [ ] End to end with the real Reports, Search and Keycloak.
 
 **Deferred:** API keys (the role is enough for #209, and Identity does not have them), Athena, history of webhook deliveries in the API, and

@@ -2184,3 +2184,130 @@ main {
     height: 56vh;
   }
 }
+
+/* HM-73 organizations and administration: reuses the form, button, message and status styles above. */
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.stack > *,
+.panel-item > p {
+  margin: 0;
+}
+
+.panel-title {
+  margin: 0 0 10px;
+  color: #2d3b31;
+  font-size: 18px;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0 22px;
+}
+
+.tab {
+  padding: 9px 14px;
+  border: 1px solid #dce3d8;
+  border-radius: 999px;
+  background: #fff;
+  color: #48684c;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.tab.active {
+  border-color: #4f7754;
+  background: #4f7754;
+  color: #fff;
+}
+
+.panel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.panel-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid #e8ebe3;
+  border-radius: 12px;
+  background: #fff;
+  color: #4a574d;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.panel-item > .button,
+.panel-item > .text-button {
+  align-self: flex-start;
+}
+
+.panel-item-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.panel-item a,
+.stack li a {
+  color: #3e6544;
+}
+
+.panel-item progress {
+  width: 100%;
+  accent-color: #4f7754;
+}
+
+.search-filters > .field,
+.search-filters > details,
+.search-filters > .message {
+  margin-top: 14px;
+}
+
+.search-filters code,
+.secret {
+  overflow-wrap: anywhere;
+}
+
+.row-errors {
+  margin: 10px 0 0;
+  padding-left: 18px;
+}
+
+.admin-filter {
+  max-width: 280px;
+}
+
+/* Accounts with a role see more links, which get their own row where they do not fit. */
+@media (min-width: 801px) and (max-width: 1240px) {
+  .site-header:has(a[href='/organizations'], a[href='/admin/external-posts']) {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 10px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+
+  .site-header:has(a[href='/organizations'], a[href='/admin/external-posts']) .main-nav {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+  }
+}

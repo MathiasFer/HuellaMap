@@ -25,6 +25,12 @@ interface CapacitorGlobal {
       open: (options: { url: string; presentationStyle?: 'fullscreen' | 'popover' }) => Promise<void>
       close: () => Promise<void>
     }
+    Filesystem?: {
+      writeFile: (options: { path: string; data: string; directory: 'CACHE' }) => Promise<{ uri: string }>
+    }
+    Share?: {
+      share: (options: { title: string; files: string[] }) => Promise<unknown>
+    }
   }
 }
 
@@ -51,6 +57,41 @@ export async function openInSystemBrowser(url: string): Promise<void> {
     return
   }
   window.location.assign(url)
+}
+
+function base64Of(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')
+    reader.onerror = () => reject(new Error('No pudimos leer el archivo.'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+/**
+ * Gives a generated file to the person. The Android WebView ignores downloads, so there the file goes to the private
+ * cache and the system share sheet decides where to keep it.
+ */
+export async function saveFile(name: string, blob: Blob): Promise<void> {
+  if (PLATFORM === 'android') {
+    const plugins = capacitor()?.Plugins
+    if (!plugins?.Filesystem || !plugins.Share) throw new Error('No pudimos guardar el archivo en este dispositivo.')
+    const { uri } = await plugins.Filesystem.writeFile({ path: name, data: await base64Of(blob), directory: 'CACHE' })
+    try {
+      await plugins.Share.share({ title: name, files: [uri] })
+    } catch (cause) {
+      if (!(cause instanceof Error && /cancel/i.test(cause.message))) throw new Error('No pudimos compartir el archivo.')
+    }
+    return
+  }
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 /** Same query string and fragment, delivered to the in-app OIDC callback route. */

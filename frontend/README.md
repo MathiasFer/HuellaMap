@@ -125,6 +125,31 @@ mocked `fetch` and session), and `tests/e2e/test_analytics_browser.py` (Chromium
 production build with synthetic unsigned sessions, a mocked Analytics API and a mocked OIDC
 discovery document; not a real-backend or Keycloak integration test).
 
+## Organizations and administration (HM-73)
+
+| Route | Who | What |
+| --- | --- | --- |
+| `/organizations` | Any account | Its organizations, application form and invitation code |
+| `/organizations/:id` | Members | Batches, exports, members, profile and webhook |
+| `/admin/external-posts`, `/admin/external-posts/:postId` | `ADMIN` | External candidates: publish, add as a source, link, keep, reject, withdraw |
+| `/admin/organizations` | `ADMIN` | Approve, reject and suspend organizations |
+
+Batches and exports are offered only with the `ORGANIZATION` role, membership and an approved organization. The screens only decide what to
+offer: the services check every request again. There is no control to turn on automatic publication; the page only shows its state.
+
+An upload keeps its batch identifier until it succeeds, so repeating it after a lost answer does not create another batch.
+
+The Organization Service has its own audience. When the token lacks it, the page offers a sign-in with the optional scope
+`organization-service-audience` (`VITE_ORGANIZATION_OIDC_SCOPE` overrides it) and keeps the optional scopes already granted. The realm does
+not have that scope yet (HM-68, #206): until then Keycloak answers `invalid_scope` and the sign-in page shows an error.
+
+`VITE_ORGANIZATION_API_BASE_URL` sets the origin of the service (HTTPS except loopback). Locally, `VITE_ORGANIZATION_PROXY_TARGET` points the
+Vite proxy at it (its own compose listens on `127.0.0.1:8487`). Where the service is not routed, the pages say that the section is not
+available.
+
+Tests: `src/pages/OrganizationPages.test.tsx`, `src/pages/AdminExternalPosts.test.tsx` and
+`tests/e2e/test_organization_moderation_browser.py` (Chromium with a mocked backend and synthetic sessions).
+
 ## OIDC client
 
 Client ID: `huellamap-web` (public, Authorization Code, PKCE S256, no password grant or embedded secret).
