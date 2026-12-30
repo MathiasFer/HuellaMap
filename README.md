@@ -8,7 +8,7 @@ HuellaMap is an academic platform for reporting lost, sighted, found and adoptab
 - **AI-assisted reports**: optional photo analysis with Groq suggests species, colors and other fields. It is off unless an API key is configured.
 - **Search**: full-text search with filters, distance and radius, and sorting, backed by Elasticsearch.
 - **Map**: public exploration of active reports by visible area, with clusters, a heatmap and the areas with most reports. Not deployed to QA yet.
-- **Analytics**: daily, weekly and monthly indicators for the `ADMIN` and `ORGANIZATION` roles. Groups with fewer than five reports are suppressed.
+- **Analytics**: daily, weekly and monthly indicators for every signed-in account. Groups with fewer than five reports are suppressed.
 - **Automation**: n8n workflows react to report events, for example notifications.
 - **Clients**: a React web application plus Android and desktop packages in `apps/`.
 
@@ -107,7 +107,7 @@ More commands: [Identity](services/identity-service/README.md) and [Reports](ser
 | Login and navigation | Validated | Pending |
 | Report creation with photos | Working after the storage broker fix; full manual validation pending | Pending |
 | Search: text, filters, sorting, distance and radius | Validated with synthetic demo data | Pending |
-| Analytics with k = 5 suppression | Data validated; dashboard access requires the `ADMIN` or `ORGANIZATION` role | Pending |
+| Analytics with k = 5 suppression | Data validated; dashboard access requires signing in | Pending |
 | Kafka events, consumers, outbox and administrative backfill | Validated: lag 0, no duplicates | Pending |
 | Groq photo analysis | Enabled; validation with a real photo pending | Pending |
 | n8n automation | Enabled; actions with a fresh event pending | Pending |

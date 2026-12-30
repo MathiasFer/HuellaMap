@@ -191,10 +191,10 @@ Propuestas para HM-41 (no aplicadas unilateralmente):
 
 | Método | Ruta | Rol |
 |---|---|---|
-| GET | `/api/analytics/reports/summary` | ADMIN, ORGANIZATION |
-| GET | `/api/analytics/reports/distribution?dimension=` | ADMIN, ORGANIZATION |
-| GET | `/api/analytics/reports/trend?granularity=DAY\|WEEK\|MONTH` | ADMIN, ORGANIZATION |
-| GET | `/api/analytics/reports/dashboard?granularity=` | ADMIN, ORGANIZATION |
+| GET | `/api/analytics/reports/summary` | USER, ORGANIZATION, ADMIN |
+| GET | `/api/analytics/reports/distribution?dimension=` | USER, ORGANIZATION, ADMIN |
+| GET | `/api/analytics/reports/trend?granularity=DAY\|WEEK\|MONTH` | USER, ORGANIZATION, ADMIN |
+| GET | `/api/analytics/reports/dashboard?granularity=` | USER, ORGANIZATION, ADMIN |
 | GET | `/api/analytics/admin/quarantine?status=OPEN&limit=50` | ADMIN |
 | POST | `/api/analytics/admin/quarantine/{id}/retry` | ADMIN |
 | POST | `/api/analytics/admin/quarantine/{id}/discard` `{ "note": "…" }` | ADMIN |

@@ -397,7 +397,7 @@ export interface AnalyticsDashboard {
 const UNREADABLE_RESPONSE = 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.'
 
 /**
- * Report indicators for ADMIN and ORGANIZATION users. The service authorizes every request; the
+ * Report indicators for every signed-in account. The service authorizes every request; the
  * caller's role check only decides what the interface offers.
  */
 export async function getAnalyticsDashboard(query: URLSearchParams, signal?: AbortSignal): Promise<AnalyticsDashboard> {
