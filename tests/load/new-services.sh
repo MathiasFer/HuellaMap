@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Load of the new services on the disposable candidate stack (HM-58), after the Analytics profile:
 #   new-services.sh <candidate.env>
-# The APIs run with 50 virtual users for two minutes (p95 < 500 ms), over the 5000 reports of that profile. The services without
+# The APIs run with 50 virtual users for two minutes (p95 < 500 ms), over 5000 reports (report-events.py). The services without
 # a public API run the 50 posts of a complete collection. VUS and DURATION change the profile for a local trial.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
@@ -15,8 +15,8 @@ stack start analytics-service reports-service search-service map-service organiz
 # A container that starts again can have another address. nginx reads the names only once, and does not start if one is missing.
 stack restart gateway >/dev/null 2>&1
 # Analytics is measured alone, before.
-until curl -fsS --max-time 5 --cacert "$SSL_CERT_FILE" -o /dev/null "$CANDIDATE_ORIGIN/" 2>/dev/null; do
-  if ((SECONDS > 120)); then echo "::error::The gateway did not start"; stack logs --tail 5 gateway; exit 1; fi
+until curl -fsS --max-time 5 --cacert "$SSL_CERT_FILE" "$CANDIDATE_ORIGIN/" >/dev/null 2>&1; do
+  if ((SECONDS > 300)); then echo "::error::The gateway did not start"; stack logs --tail 5 gateway; exit 1; fi
   sleep 2
 done
 stack stop analytics-service >/dev/null 2>&1
@@ -27,12 +27,16 @@ answers() {
   until "$@"; do if ((SECONDS > limit)); then echo "::error::$what is not ready"; exit 1; fi; sleep 3; done
 }
 get() { curl -fsS --max-time 10 --cacert "$SSL_CERT_FILE" "$CANDIDATE_ORIGIN$1" 2>/dev/null; }
-projected() { [[ "$(get "/api/search/reports?size=1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["totalElements"] >= 1000)' 2>/dev/null)" == True ]]; }
+answers "Search" 240 get "/api/search/reports?size=1" >/dev/null
+before="$(get "/api/search/reports?size=1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["totalElements"])')"
+projected() { [[ "$(get "/api/search/reports?size=1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["totalElements"] >= int(sys.argv[1]) + 5000)' "$before" 2>/dev/null)" == True* ]]; }
 drained() {
   stack exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group map-service --group search-service 2>/dev/null |
     awk '$1 ~ /-service$/ { seen[$1] = 1; if ($6 != "0") busy = 1 } END { exit !(seen["map-service"] && seen["search-service"] && !busy) }'
 }
-answers "Search with the reports of the profile" 180 projected
+python3 "$ROOT/tests/load/report-events.py" 5000 | stack exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
+  --bootstrap-server localhost:9092 --topic reports.events --property parse.key=true --property 'key.separator=|' >/dev/null
+answers "Search with the 5000 reports" 300 projected
 answers "The map projection" 300 drained
 answers "The map" 60 get "/api/map/reports?west=-78.52&south=-0.23&east=-78.48&north=-0.18&zoom=13" >/dev/null
 
