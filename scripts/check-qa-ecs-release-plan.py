@@ -228,6 +228,30 @@ def realm_image_rollout(managed, approved_image):
     return {address}
 
 
+NEW_SERVICES = ("organization", "scraper", "enrichment", "deduplication")
+SCRAPER_SCHEDULE = "aws_scheduler_schedule.scraper[0]"
+
+
+def scraper_schedule(managed):
+    """The schedule may only follow the new revision of the task that it starts."""
+    change = managed.get(SCRAPER_SCHEDULE)
+    if change is None or change["actions"] == ["no-op"]:
+        return set()
+    require(change["actions"] == ["update"], "Unexpected action on the scraper schedule")
+    check_fields(change, {"target"}, SCRAPER_SCHEDULE)
+
+    def target(value):
+        value = json.loads(json.dumps(value))
+        for parameters in value[0]["ecs_parameters"]:
+            parameters.pop("task_definition_arn", None)
+        return value
+
+    unknown = (change.get("after_unknown") or {}).get("target") or []
+    require(target(change["before"]["target"]) == target(change["after"]["target"])
+            and not (unknown and marked(target(unknown))), "The scraper schedule may change only its task revision")
+    return {SCRAPER_SCHEDULE}
+
+
 def projection_rollouts(managed, approved):
     """Clean stack: a projection changes only to the image tested for this release."""
     allowed = set()
@@ -236,25 +260,35 @@ def projection_rollouts(managed, approved):
         task, ecs = module + "aws_ecs_task_definition.this", module + "aws_ecs_service.this"
         if service == "web":
             task, ecs = 'aws_ecs_task_definition.web["live"]', 'aws_ecs_service.web["live"]'
-        require(task in managed and ecs in managed, f"Missing clean resources for {service}")
-        new = json.loads(managed[task]["after"]["container_definitions"])
-        require([item["image"] for item in new if item["name"] == service] == [approved[service]],
+        elif service in NEW_SERVICES:
+            task, ecs = f"module.{service}[0].aws_ecs_task_definition.this", f'module.{service}[0].aws_ecs_service.this["live"]'
+        started = service == "scraper"  # A task that its schedule starts: it has no ECS service.
+        require(task in managed and (started or ecs in managed), f"Missing clean resources for {service}")
+        # A new service has several containers of its image, and the one that renews its storage credentials.
+        own = (lambda item: item["name"] != "storage-credentials") if service in NEW_SERVICES else (lambda item: item["name"] == service)
+        new = [item["image"] for item in json.loads(managed[task]["after"]["container_definitions"]) if own(item)]
+        require(set(new) == {approved[service]} and (service in NEW_SERVICES or len(new) == 1),
                 f"Terraform image differs from the approved {service} image")
         if managed[task]["actions"] == ["no-op"]:
             continue
-        change, service_change = managed[task], managed[ecs]
-        require(change["actions"] == ["create", "delete"] and service_change["actions"] == ["update"],
+        change = managed[task]
+        require(change["actions"] == ["create", "delete"] and (started or managed[ecs]["actions"] == ["update"]),
                 f"Expected only a new task revision for {service}")
         check_fields(change, TASK_METADATA | {"container_definitions"}, task)
-        check_fields(service_change, {"task_definition"}, ecs)
         before = json.loads(change["before"]["container_definitions"])
         after = json.loads(change["after"]["container_definitions"])
-        application = [entry for entry in before if entry["name"] == service]
-        require(len(application) == 1 and service in approved, f"{service} is not in this release")
-        application[0]["image"] = approved[service]
+        application = [entry for entry in before if own(entry)]
+        require(len(application) == len(new), f"{service} is not in this release")
+        for entry in application:
+            entry["image"] = approved[service]
         require(container_settings(before) == container_settings(after),
                 f"Unexpected container configuration change for {service}")
-        allowed.update({task, ecs})
+        allowed.add(task)
+        if started:
+            allowed.update(scraper_schedule(managed))
+        else:
+            check_fields(managed[ecs], {"task_definition"}, ecs)
+            allowed.add(ecs)
     return allowed
 
 
@@ -331,7 +365,9 @@ def projection_images(manifest):
     result = {}
     for entry in manifest.get("projections", []):
         service = entry["name"]
-        require(service in ("search-service", "analytics-service") and entry["repository"] == f"huellamap/{service}",
+        known = ("search-service", "analytics-service", *(("map-service", *(f"{name}-service" for name in NEW_SERVICES))
+                                                          if TARGET["stack"] == "clean-platform" and ENVIRONMENT == "qa" else ()))
+        require(service in known and entry["repository"] == f"huellamap/{service}",
                 "Unexpected projection image")
         require(re.fullmatch(r"sha256:[0-9a-f]{64}", entry["digest"]), "Invalid ECR image digest")
         result[service.removesuffix("-service")] = f"{REGISTRY}/{entry['repository']}@{entry['digest']}"

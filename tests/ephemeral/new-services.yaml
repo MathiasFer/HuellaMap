@@ -1,0 +1,216 @@
+# The five new services of the candidate (HM-58), over compose.yaml. scripts/candidate-stack.sh adds this file only when the
+# candidate holds the nine services. Same rules: only candidate images, and every credential is local to this disposable stack.
+# Nothing leaves the computer: the place search is a local stand-in, Enrichment uses its local rules, and the posts are synthetic.
+name: hm-candidate
+
+x-oidc: &oidc
+  OIDC_ISSUER_URI: ${CANDIDATE_ORIGIN:-https://localhost:19443}/auth/realms/huellamap
+  OIDC_JWKS_URI: http://identity-service:8080/auth/realms/huellamap/protocol/openid-connect/certs
+x-storage: &storage
+  AWS_ACCESS_KEY_ID: candidate-only
+  AWS_SECRET_ACCESS_KEY: candidate-only-storage
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_REGION: us-east-1
+x-python-health: &python-health
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=4)"]
+  interval: 5s
+  timeout: 5s
+  retries: 60
+x-raw: &raw
+  <<: *storage
+  S3_BUCKET: huellamap-raw-posts-candidate
+  S3_ENDPOINT_URL: http://s3mock:5000
+x-enrichment: &enrichment
+  image: ${CANDIDATE_ENRICHMENT_IMAGE:-hm-candidate/enrichment-service:unset}
+  mem_limit: 256m
+  environment:
+    <<: [*oidc, *raw]
+    MONGODB_URL: mongodb://enrichment:candidate-only@mongo:27017/?authSource=admin
+    RABBITMQ_URL: amqp://candidate:candidate-only@rabbitmq:5672/
+    ENRICHMENT_QUEUE: candidate.enrichment.work
+    RETRY_ROUTE: candidate.delay:enrichment.retry
+    WAIT_ROUTE: candidate.delay:enrichment.wait
+    DEAD_LETTER_ROUTE: candidate.dead:enrichment
+    ENRICHED_ROUTE: candidate.work:post.enriched
+    MODEL_PROVIDER: local-rules
+x-deduplication: &deduplication
+  image: ${CANDIDATE_DEDUPLICATION_IMAGE:-hm-candidate/deduplication-service:unset}
+  mem_limit: 1g
+  environment: &deduplication-environment
+    <<: [*oidc, *raw]
+    DATABASE_URL: postgresql://dedup:candidate-only@pooler:5432/dedup
+    RABBITMQ_URL: amqp://candidate:candidate-only@rabbitmq:5672/
+    DEDUPLICATION_QUEUE: candidate.deduplication.work
+    RETRY_ROUTE: candidate.delay:deduplication.retry
+    DEAD_LETTER_ROUTE: candidate.dead:deduplication
+    ASSESSED_ROUTE: candidate.work:post.assessed
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    REPORTS_KAFKA_TOPIC: reports.events
+    REPORTS_API_URL: http://reports-service:8080
+    # The signed links of this stack lead to 127.0.0.1, which a container cannot reach. No flow compares photos of native reports.
+    REPORTS_IMAGE_HOSTS: 127.0.0.1
+    AUTO_PUBLICATION_ENABLED: "false"
+
+services:
+  geocoder:
+    image: ${CANDIDATE_ENRICHMENT_IMAGE:-hm-candidate/enrichment-service:unset}
+    entrypoint: ["python", "/geocoder.py"]
+    command: []
+    volumes: ["./geocoder.py:/geocoder.py:ro"]
+
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    environment: { RABBITMQ_DEFAULT_USER: candidate, RABBITMQ_DEFAULT_PASS: candidate-only }
+    volumes: ["${CANDIDATE_WORK:-./unset}/rabbitmq.json:/definitions.json:ro"]
+    # The healthy state includes the queues of HM-53 (infrastructure/rabbitmq/topology.py).
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_port_connectivity && rabbitmqctl -q import_definitions /definitions.json"]
+      interval: 10s
+      timeout: 20s
+      retries: 30
+
+  new-databases:
+    image: postgis/postgis:16-3.4-alpine
+    environment: { PGPASSWORD: candidate-only }
+    volumes: ["./init-new-databases.sql:/init.sql:ro"]
+    entrypoint: ["psql", "-h", "postgres", "-U", "reports", "-d", "reports", "-v", "ON_ERROR_STOP=1", "-f", "/init.sql"]
+    command: []
+    depends_on: { postgres: { condition: service_healthy } }
+
+  new-buckets:
+    image: amazon/aws-cli:2.27.49
+    entrypoint: ["/bin/sh", "-c"]
+    environment: { <<: *storage }
+    command:
+      - |
+        set -eu
+        for name in huellamap-raw-posts-candidate huellamap-organizations-candidate; do
+          aws --endpoint-url http://s3mock:5000 s3api head-bucket --bucket "$$name" 2>/dev/null ||
+            aws --endpoint-url http://s3mock:5000 s3api create-bucket --bucket "$$name"
+        done
+    depends_on: { s3-init: { condition: service_completed_successfully } }
+
+  reports-service:
+    environment:
+      GEOCODING_ENABLED: "true"
+      GEOCODING_BASE_URL: http://geocoder:8000
+      EXTERNAL_INGESTION_ENABLED: "true"
+      # The approval of the owner to publish without a person. It stays off.
+      EXTERNAL_AUTO_PUBLISH_ALLOWED: "false"
+      RABBITMQ_URL: amqp://candidate:candidate-only@rabbitmq:5672
+      EXTERNAL_QUEUE: candidate.reports.work
+      EXTERNAL_RETRY_ROUTE: candidate.delay:reports.retry
+      EXTERNAL_DEAD_LETTER_ROUTE: candidate.dead:reports
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      geocoder: { condition: service_started }
+
+  map-service:
+    image: ${CANDIDATE_MAP_IMAGE:-hm-candidate/map-service:unset}
+    mem_limit: 640m
+    environment:
+      <<: *oidc
+      OIDC_AUDIENCES: map-service,reports-service
+      MAP_DB_URL: jdbc:postgresql://postgres:5432/map
+      MAP_DB_USER: map
+      MAP_DB_PASSWORD: candidate-only
+      MAP_CONSUMER_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      new-databases: { condition: service_completed_successfully }
+      kafka: { condition: service_healthy }
+
+  organization-service:
+    image: ${CANDIDATE_ORGANIZATION_IMAGE:-hm-candidate/organization-service:unset}
+    mem_limit: 640m
+    environment:
+      <<: [*oidc, *storage]
+      OIDC_AUDIENCES: organization-service
+      ORGANIZATION_DB_URL: jdbc:postgresql://postgres:5432/organizations
+      ORGANIZATION_DB_USER: organizations
+      ORGANIZATION_DB_PASSWORD: candidate-only
+      RABBITMQ_URL: amqp://candidate:candidate-only@rabbitmq:5672
+      BATCH_INGESTION_ENABLED: "true"
+      BATCH_EXCHANGE: candidate.work
+      BATCH_QUEUE: candidate.organization.work
+      ORGANIZATION_S3_BUCKET: huellamap-organizations-candidate
+      ORGANIZATION_S3_ENDPOINT: http://s3mock:5000
+      SEARCH_API_URL: http://search-service:8080
+      REPORTS_API_URL: http://reports-service:8080
+      SERVICE_TOKEN_URL: http://identity-service:8080/auth/realms/huellamap/protocol/openid-connect/token
+      SERVICE_CLIENT_ID: organization-service
+      SERVICE_CLIENT_SECRET: ${CANDIDATE_ORGANIZATION_SECRET:-}
+      WEBHOOK_MASTER_KEY: ${CANDIDATE_WEBHOOK_KEY:-}
+    depends_on:
+      new-databases: { condition: service_completed_successfully }
+      new-buckets: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+
+  mongo:
+    image: mongo:8.0
+    command: ["--wiredTigerCacheSizeGB", "0.25"]
+    environment: { MONGO_INITDB_ROOT_USERNAME: enrichment, MONGO_INITDB_ROOT_PASSWORD: candidate-only }
+    healthcheck: { test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"], interval: 10s, timeout: 10s, retries: 30 }
+
+  enrichment-worker:
+    <<: *enrichment
+    depends_on: &enrichment-needs
+      mongo: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      new-buckets: { condition: service_completed_successfully }
+  enrichment-service:
+    <<: *enrichment
+    command: ["uvicorn", "enrichment.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    healthcheck: *python-health
+    depends_on: *enrichment-needs
+
+  dedup-db:
+    image: pgvector/pgvector:pg16
+    environment: { POSTGRES_USER: dedup, POSTGRES_PASSWORD: candidate-only, POSTGRES_DB: dedup }
+    volumes: ["../../services/deduplication-service/dev/supabase-roles.sql:/docker-entrypoint-initdb.d/supabase-roles.sql:ro"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U dedup -d dedup -h 127.0.0.1"], interval: 3s, retries: 40 }
+  # Transaction mode, like the pooler of Supabase.
+  pooler:
+    image: edoburu/pgbouncer:v1.24.1-p1
+    environment: { DB_HOST: dedup-db, DB_USER: dedup, DB_PASSWORD: candidate-only, DB_NAME: "*", POOL_MODE: transaction, AUTH_TYPE: scram-sha-256, MAX_PREPARED_STATEMENTS: "0" }
+    depends_on: { dedup-db: { condition: service_healthy } }
+  dedup-migrate:
+    <<: *deduplication
+    command: ["migrate"]
+    environment: { <<: *deduplication-environment, DATABASE_URL: "postgresql://dedup:candidate-only@dedup-db:5432/dedup" }
+    depends_on: { dedup-db: { condition: service_healthy } }
+  dedup-posts:
+    <<: *deduplication
+    command: ["posts"]
+    depends_on: &deduplication-needs
+      dedup-migrate: { condition: service_completed_successfully }
+      pooler: { condition: service_started }
+      rabbitmq: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      new-buckets: { condition: service_completed_successfully }
+  dedup-reports:
+    <<: *deduplication
+    command: ["reports"]
+    depends_on: *deduplication-needs
+  deduplication-service:
+    <<: *deduplication
+    mem_limit: 256m
+    entrypoint: ["uvicorn", "dedup.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    command: []
+    healthcheck: *python-health
+    depends_on: *deduplication-needs
+
+  # The scraper is a task: it runs by order of a test, with synthetic posts on its standard input (synthetic_posts.py).
+  scraper-service:
+    image: ${CANDIDATE_SCRAPER_IMAGE:-hm-candidate/scraper-service:unset}
+    profiles: [tools]
+    entrypoint: ["python", "/repo/tests/ephemeral/synthetic_posts.py"]
+    command: []
+    volumes:
+      - ./synthetic_posts.py:/repo/tests/ephemeral/synthetic_posts.py:ro
+      - ../../services/scraper-service/tests:/repo/services/scraper-service/tests:ro
+      - ../../contracts/events:/repo/contracts/events:ro
+    environment:
+      <<: *raw
+      DATABASE_URL: postgresql://scraper:candidate-only@postgres:5432/scraper
+      RABBITMQ_URL: amqp://candidate:candidate-only@rabbitmq:5672/

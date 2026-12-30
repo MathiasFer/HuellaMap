@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tarfile
 import tempfile
 import unittest
@@ -132,13 +133,86 @@ class ReuseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "OCI blob does not match"):
             evidence.image_id(archive)
 
-    def test_existing_gate_success_cannot_approve_extended_artifacts(self):
-        candidate = {"images": {"identity-service": {}, "scraper-service": {}}, "tree": "a" * 40, "head_sha": "b" * 40}
-        jobs = [{"jobs": [{"name": name, "status": "completed", "conclusion": "success", "run_attempt": 1}
-                         for name in evidence.REQUIRED_JOBS]}]
+    def verify(self, names, jobs):
+        candidate = {"images": dict.fromkeys(names, {}), "tree": "a" * 40, "head_sha": "b" * 40}
         with patch.object(evidence, "verify_archives", return_value=candidate):
-            with self.assertRaisesRegex(ValueError, "Load and End-to-End"):
-                evidence.verify_run(Path("candidate"), jobs, 1, "a" * 40, "b" * 40)
+            return evidence.verify_run(Path("candidate"), [{"jobs": jobs}], 1, "a" * 40, "b" * 40)
+
+    def test_new_services_need_their_own_evidence_in_the_same_attempt(self):
+        def job(name, **changes):
+            steps = [{"name": evidence.EXTENDED_STEPS[name], "conclusion": "success"}] if name in evidence.EXTENDED_STEPS else []
+            return {"name": name, "status": "completed", "conclusion": "success", "run_attempt": 1, "steps": steps, **changes}
+
+        core = [job(name, steps=[]) for name in evidence.REQUIRED_JOBS]
+        nine = (*evidence.SERVICES, *evidence.EXTENDED)
+        jobs = [job(name) for name in (*evidence.REQUIRED_JOBS, *evidence.EXTENDED_JOBS)]
+        self.assertEqual(len(evidence.EXTENDED_JOBS), 10)
+        self.verify(evidence.SERVICES, core)
+        self.verify(nine, jobs)
+        with self.assertRaisesRegex(ValueError, "the nine services"):
+            self.verify((*evidence.SERVICES, "map-service"), jobs)
+        with self.assertRaisesRegex(ValueError, "Missing or unsuccessful"):
+            self.verify(nine, jobs[:4])
+        for name in evidence.EXTENDED_JOBS:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Missing or unsuccessful"):
+                self.verify(nine, [item if item["name"] != name else job(name, conclusion="failure") for item in jobs])
+            with self.assertRaisesRegex(ValueError, "Missing or unsuccessful"):
+                self.verify(nine, [item if item["name"] != name else job(name, run_attempt=2) for item in jobs])
+        for name, step in evidence.EXTENDED_STEPS.items():
+            for steps in ([], [{"name": step, "conclusion": "skipped"}]):
+                with self.subTest(name=name, steps=steps), self.assertRaisesRegex(ValueError, "did not exercise"):
+                    self.verify(nine, [item if item["name"] != name else job(name, steps=steps) for item in jobs])
+
+    def test_the_workflow_has_the_jobs_and_steps_that_the_evidence_requires(self):
+        workflow = (ROOT / ".github/workflows/qa-candidate.yml").read_text(encoding="utf-8")
+        for name in evidence.EXTENDED_STEPS.values():
+            self.assertEqual(workflow.count(f"- name: {name}\n        if: github.base_ref == 'qa'\n"), 1)
+        self.assertIn("name: New service tests (${{ matrix.category }}, ${{ matrix.service }})", workflow)
+        matrix = re.search(r"category: \[(.+)\]\n\s+service: \[(.+)\]", workflow)
+        jobs = {f"New service tests ({category}, {service})" for category in matrix[1].split(", ") for service in matrix[2].split(", ")}
+        self.assertEqual(jobs, set(evidence.EXTENDED_JOBS))
+        extensions = re.search(r"CANDIDATE_EXTENSIONS='(.+)'", workflow)
+        self.assertEqual(set(json.loads(extensions[1])), evidence.EXTENDED)
+
+    def test_a_change_in_one_new_service_builds_only_that_service(self):
+        for service in (*images.SERVICES, *images.EXTENDED):
+            context = Path("services") / service
+            context.mkdir(exist_ok=True)
+            (context / "Dockerfile").write_text("FROM example@sha256:" + "f" * 64 + "\n", encoding="utf-8")
+        versions = {}
+
+        def git_tree(*args):
+            return "\0".join(args).encode() + b"".join(value for name, value in versions.items() if any(name in item for item in args))
+
+        def docker(command, **_kwargs):
+            self.commands.append(command)
+            if command[1] == "save":
+                service = Path(command[3]).stem
+                Path(command[3]).write_bytes(service.encode() + versions.get(service, b""))
+
+        def build(output, *approved):
+            self.commands.clear()
+            with patch.object(images.sys, "argv", ["build", output, *approved]):
+                images.main()
+            built = {Path(command[-1]).name for command in self.commands if command[1] == "build"}
+            archives = {path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in Path(output, "images").iterdir()}
+            keys = json.loads(Path(output, "build-inputs.json").read_text())
+            raw = json.dumps({"images": {name: {"build_inputs_sha256": keys[name], "archive_sha256": digest}
+                                         for name, digest in archives.items()}}).encode()
+            Path(output, "candidate.json").write_bytes(raw)
+            os.environ["APPROVED_CANDIDATE_SHA256"] = hashlib.sha256(raw).hexdigest()
+            return built, archives
+
+        with patch.object(images, "git", side_effect=git_tree), patch.object(images.subprocess, "run", side_effect=docker), patch.dict(
+                os.environ, {"GITHUB_SHA": "a" * 40, "PROJECTION_RDS_CA_SHA256": "c" * 64, "CANDIDATE_EXTENSIONS": json.dumps(images.EXTENDED)}):
+            built, archives = build("candidate-0")
+            self.assertEqual(built, {*images.SERVICES, *images.EXTENDED})
+            for index, service in enumerate(images.EXTENDED, 1):
+                versions[service] = b"changed"
+                built, current = build(f"candidate-{index}", f"candidate-{index - 1}")
+                # The tag, and with it the digest of the registry, comes from the archive.
+                self.assertEqual((built, {name for name in current if current[name] != archives[name]}), ({service}, {service}))
+                archives = current
 
     def test_ci_only_refuses_to_build_without_approved_provenance(self):
         with patch.object(images, "git", return_value=b"identity tree"), patch.dict(os.environ, {"REUSE_ONLY": "true"}):
