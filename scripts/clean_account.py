@@ -101,6 +101,7 @@ def integration_parameters(state):
         found += [f"kafka/{name}/{part}-pem" for name in names for part in ("certificate", "key")]
         found += [f"rabbitmq/{name}/url" for name in (*names, "reports") if name != "map"]
         found += ["mongodb/enrichment/url"] if "enrichment" in names else []
+        found += ["mqtt/scraper/url"] if "scraper" in names else []
     return tuple(found)
 
 

@@ -73,7 +73,7 @@ locals {
     certificate_arn = "${local.integration_ssm}/kafka/${name}/certificate-pem"
     key_arn         = "${local.integration_ssm}/kafka/${name}/key-pem"
   } }
-  data_peer = { for name, port in { kafka = 9094, rabbitmq = 5671, mongodb = 27017, storage = 8443 } : name => {
+  data_peer = { for name, port in { kafka = 9094, rabbitmq = 5671, mongodb = 27017, storage = 8443, mqtt = 8883 } : name => {
     security_group_id = local.data_sg
     port              = port
   } }
@@ -204,6 +204,7 @@ module "scraper" {
     collect = { command = ["python", "-m", "huellamap_scraper", "collect", "--headless"], essential = true, after = "migrate", secrets = {
       SOURCE_SESSION = "${local.integration_ssm}/scraper/session"
       SOURCE_LIST    = "${local.integration_ssm}/scraper/sources"
+      MQTT_URL       = "${local.integration_ssm}/mqtt/scraper/url"
     } }
     } : {
     name      = name
@@ -234,6 +235,7 @@ module "scraper" {
     rds      = { security_group_id = local.rds_sg, port = 5432 }
     rabbitmq = local.data_peer.rabbitmq
     storage  = local.data_peer.storage
+    mqtt     = local.data_peer.mqtt
   }
 
   depends_on = [terraform_data.account_guard, terraform_data.integration_guard]

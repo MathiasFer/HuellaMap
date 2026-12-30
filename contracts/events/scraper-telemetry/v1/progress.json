@@ -1,0 +1,11 @@
+{
+  "type": "PROGRESS",
+  "schemaVersion": 1,
+  "runId": "7b0f5f0a-52b4-4b6e-9d43-0d1f3f0f8a11",
+  "at": "2026-12-30T15:00:00+00:00",
+  "sourcesTotal": 3,
+  "sourcesDone": 1,
+  "postsFound": 20,
+  "postsStored": 18,
+  "failures": 0
+}

@@ -10,11 +10,13 @@ locals {
   messaging = var.config.messaging == null ? {} : { live = var.config.messaging }
   messaging_files = jsonencode({
     for name, path in {
-      "messaging.yaml" = "messaging.yaml"
-      "messaging.sh"   = "messaging.sh"
-      "rabbitmq.conf"  = "rabbitmq.conf"
-      "storage.conf"   = "storage.conf"
-      "topology.py"    = "../rabbitmq/topology.py"
+      "messaging.yaml"  = "messaging.yaml"
+      "messaging.sh"    = "messaging.sh"
+      "rabbitmq.conf"   = "rabbitmq.conf"
+      "mosquitto.conf"  = "mosquitto.conf"
+      "mqtt-monitor.sh" = "mqtt-monitor.sh"
+      "storage.conf"    = "storage.conf"
+      "topology.py"     = "../rabbitmq/topology.py"
     } : name => replace(file("${local.files}/${path}"), "\r\n", "\n")
   })
   messaging_key = "platform/data-host-${substr(sha256(local.messaging_files), 0, 12)}.json.gz"

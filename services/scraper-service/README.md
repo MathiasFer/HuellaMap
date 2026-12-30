@@ -34,6 +34,7 @@ Sin `DATABASE_URL` guarda en `data/`, como el prototipo, y no produce eventos.
 | `DATABASE_URL`, `S3_BUCKET` | PostgreSQL y almacenamiento. Van juntas |
 | `S3_ENDPOINT_URL` | Solo para un S3 local |
 | `RABBITMQ_URL`, `EVENT_EXCHANGE`, `EVENT_ROUTING_KEY` | Van juntas y no tienen valor por defecto: los nombres son de HM-53 |
+| `MQTT_URL` | Opcional: `mqtts://usuario:clave@servidor:puerto/tema`. Sin ella no hay telemetría |
 | `HUELLAMAP_START_AT`, `HUELLAMAP_COOKIES_FILE`, `HUELLAMAP_SOURCES_FILE`, `HUELLAMAP_DATA_DIR` | Fecha inicial y archivos |
 
 ## Garantías
@@ -48,6 +49,12 @@ Sin `DATABASE_URL` guarda en `data/`, como el prototipo, y no produce eventos.
 - **Lectura:** una corrida a la vez, pausa entre grupos y tres intentos. Una sesión vencida no se reintenta. Una lectura incompleta no
   avanza el punto de control.
 - **API:** solo cantidades y fechas. No sirve publicaciones y es interna.
+
+## Telemetría (HM-70)
+
+Con `MQTT_URL`, `collect` publica el inicio, el avance por fuente, el final y un latido cada 30 segundos ([mensajes](../../contracts/events/scraper-telemetry/README.md)).
+Solo lleva cantidades y fechas. Si el broker falla, la corrida sigue igual. El monitor y el aviso por falta de latidos están en el
+[servidor de datos](../../docs/hm-68-qa-integration.md#scraper-telemetry).
 
 ## Lambda de imágenes
 
@@ -66,7 +73,7 @@ python -m venv .venv
 .venv/Scripts/playwright install chromium
 .venv/Scripts/python -m pytest                       # sin red ni servicios
 
-docker compose --profile test up -d --wait database storage test-broker
+docker compose --profile test up -d --wait database storage test-broker test-telemetry
 SCRAPER_INTEGRATION=1 .venv/Scripts/python -m pytest tests/test_integration.py
 ```
 

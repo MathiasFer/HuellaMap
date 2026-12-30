@@ -221,6 +221,12 @@ run "services_reuse_the_platform" {
     error_message = "The scraper must not run by itself until its owner enables it."
   }
   assert {
+    condition = alltrue([for container in jsondecode(module.scraper[0].task.container_definitions) :
+      contains([for item in try(container.secrets, []) : item.name], "MQTT_URL") == (container.name == "collect")
+    ])
+    error_message = "Only the collection sends telemetry, and its address is a secret."
+  }
+  assert {
     condition     = aws_s3_bucket_notification.image["live"].lambda_function[0].filter_prefix == "incoming/"
     error_message = "The Lambda must not receive its own files."
   }

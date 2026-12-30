@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Scraper telemetry (HM-70)",
+  "description": "State of a run, over MQTT. Only counts and dates: no source names, posts or personal data.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "schemaVersion",
+        "runId",
+        "at"
+      ],
+      "properties": {
+        "type": {
+          "const": "HEARTBEAT"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "schemaVersion",
+        "runId",
+        "at",
+        "sourcesTotal",
+        "sourcesDone",
+        "postsFound",
+        "postsStored",
+        "failures"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "STARTED",
+            "PROGRESS"
+          ]
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sourcesTotal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sourcesDone": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "postsFound": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "postsStored": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failures": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "schemaVersion",
+        "runId",
+        "at",
+        "sourcesTotal",
+        "sourcesDone",
+        "postsFound",
+        "postsStored",
+        "failures",
+        "outcome"
+      ],
+      "properties": {
+        "type": {
+          "const": "FINISHED"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sourcesTotal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sourcesDone": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "postsFound": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "postsStored": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "outcome": {
+          "enum": [
+            "COMPLETED",
+            "FAILED"
+          ]
+        }
+      }
+    }
+  ]
+}

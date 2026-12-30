@@ -3,7 +3,12 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import Mock, patch
+from uuid import uuid4
 
+from jsonschema import Draft202012Validator, FormatChecker
+
+from huellamap_scraper.adapters.mqtt import MqttTelemetry
 from huellamap_scraper.adapters.storage.local import (
     JsonCheckpointRepository,
     JsonPostRepository,
@@ -13,6 +18,7 @@ from huellamap_scraper.application.collect_posts import OVERLAP, CollectPosts
 from huellamap_scraper.application.ports import GroupFeed
 from huellamap_scraper.domain.models import Image, Post, Share, SourceType
 
+CONTRACT = Path(__file__).resolve().parents[3] / "contracts/events/scraper-telemetry/v1/schema.json"
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 START = NOW - timedelta(days=1)
 
@@ -105,3 +111,28 @@ class CollectPostsTest(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(level="ERROR"):
             failed = await self.collect(FakeSource([post("1")]), FakeDownloader(), ("roto", "100"))
         self.assertEqual((failed, len(self.saved())), (1, 1))
+
+    async def test_the_telemetry_only_has_counts_and_follows_the_contract(self):
+        telemetry, messages = MqttTelemetry("mqtt://localhost:1/local/scraper/telemetry", uuid4()), []
+        telemetry._client = Mock(publish=lambda topic, body, **_: messages.append((topic, json.loads(body))))
+        with self.assertLogs(level="ERROR"):
+            await CollectPosts(FakeSource([post("1"), post("1")]), JsonPostRepository(self.dir / "posts.json"),
+                               JsonCheckpointRepository(self.dir / "state.json"), FakeDownloader(), LocalImageStorage(self.dir),
+                               START, telemetry=telemetry).run(["roto", "100"], {"100"})
+        telemetry._publish("heartbeat", {"type": "HEARTBEAT"})
+        schema = Draft202012Validator(json.loads(CONTRACT.read_text(encoding="utf-8")), format_checker=FormatChecker())
+        for _, message in messages:
+            schema.validate(message)
+        self.assertEqual([m["type"] for _, m in messages], ["STARTED", "PROGRESS", "PROGRESS", "FINISHED", "HEARTBEAT"])
+        self.assertEqual({key: value for key, value in messages[3][1].items() if key not in ("runId", "at")}, {
+            "schemaVersion": 1, "type": "FINISHED", "sourcesTotal": 2, "sourcesDone": 2, "postsFound": 2, "postsStored": 1,
+            "failures": 1, "outcome": "FAILED"})
+        self.assertNotIn("Grupo", repr(messages))
+
+    async def test_a_broker_that_does_not_answer_never_stops_a_run(self):
+        with patch("huellamap_scraper.adapters.mqtt.CLOSE_SECONDS", 0.2), self.assertLogs(level="WARNING"):
+            with MqttTelemetry("mqtt://user:key@127.0.0.1:1/local/scraper/telemetry", uuid4()) as telemetry:
+                failed = await CollectPosts(FakeSource([post("1")]), JsonPostRepository(self.dir / "posts.json"),
+                                            JsonCheckpointRepository(self.dir / "state.json"), FakeDownloader(),
+                                            LocalImageStorage(self.dir), START, telemetry=telemetry).run(["100"], {"100"})
+        self.assertEqual((failed, len(self.saved())), (0, 1))
