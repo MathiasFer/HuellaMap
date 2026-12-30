@@ -64,7 +64,8 @@ The last known budget was about USD 43 of 50 used. **It must be read again befor
 | Limit | Effect |
 |---|---|
 | No new roles, only `LabRole` | The tasks have no role. The schedule and the Lambda cannot work without one, so they are optional and use `LabRole`, which is broader than they need |
-| `LabRole` must trust `scheduler.amazonaws.com` and `lambda.amazonaws.com`, and be able to assume itself | **Not verified.** If it does not trust the scheduler, the scraper runs by hand. If it cannot assume itself, the services get no S3 access and they stay off |
+| `LabRole` must trust `scheduler.amazonaws.com` and `lambda.amazonaws.com` | **Not verified.** Without the first one, the scraper runs by hand. Without the second one, the Lambda stays off |
+| `LabRole` must be able to assume itself, for the limited S3 sessions | The storage broker of Reports already does it in QA. Here a different host uses it |
 | Low Lambda concurrency | No concurrency is reserved |
 | No NAT gateway | The tasks use public subnets with a public address and no inbound rule from the internet, like the current ones |
 | Session of four hours | `up` takes longer. The current target is 45 minutes and the new time is unknown |

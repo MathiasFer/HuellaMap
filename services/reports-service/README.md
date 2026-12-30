@@ -96,8 +96,8 @@ application instance.
 **The route is not public.** The nginx of the platform and the public load balancer answer 404, and the HTTP API does not list it.
 The role protects it also inside the network.
 
-Pending: the role and the service account in Keycloak with the `reports-service` audience, and the internal address that the
-Organization Service uses (HM-68). They are not in the realm file.
+HM-68 adds the role and the service account to the realm, disabled until its secret exists, and a private listener for this call
+([details](../../docs/hm-68-qa-integration.md)). It is not deployed yet.
 
 ## Images and optional Groq vision
 
