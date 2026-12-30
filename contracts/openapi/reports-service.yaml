@@ -171,6 +171,31 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+  /api/reports/organization-reports:
+    post:
+      operationId: createOrganizationReport
+      description: Only for the service account of the Organization Service, with the realm role ORGANIZATION_SERVICE. USER, ORGANIZATION and ADMIN receive 403. One report for each call, without photo.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, description: Stable for each row of a batch., schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publisherId, organizationId, report]
+              properties:
+                publisherId: {type: string, format: uuid, description: The member who uploaded the file. That account owns the report.}
+                organizationId: {type: string, format: uuid, description: Stored as a reference. It is never public.}
+                report: {$ref: '#/components/schemas/CreateReport'}
+      responses:
+        '201': {description: Created., content: {application/json: {schema: {$ref: '#/components/schemas/OrganizationReport'}}}}
+        '200': {description: The key already had this report. Nothing was created., content: {application/json: {schema: {$ref: '#/components/schemas/OrganizationReport'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: The key was used for another content. Nothing changed., content: {application/problem+json: {schema: {$ref: '#/components/schemas/OrganizationReportProblem'}}}}
+        '422': {description: The report is not valid. The key is still free., content: {application/problem+json: {schema: {$ref: '#/components/schemas/OrganizationReportProblem'}}}}
   /api/reports/{reportId}/close:
     post:
       operationId: closeReport
@@ -500,6 +525,26 @@ components:
       dependentRequired:
         latitude: [longitude]
         longitude: [latitude]
+    OrganizationReport:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: {type: string, format: uuid}
+    OrganizationReportProblem:
+      type: object
+      required: [code]
+      properties:
+        code: {type: string, enum: [INVALID_REPORT, IDEMPOTENCY_KEY_REUSED]}
+        errors:
+          type: array
+          description: Never has the value that was sent.
+          items:
+            type: object
+            required: [field, code]
+            properties:
+              field: {type: string}
+              code: {type: string, enum: [REQUIRED, TOO_LONG, OUT_OF_RANGE, IN_THE_PAST, LOCATION_INCOMPLETE, NOT_ALLOWED, INVALID]}
     CreateReport:
       type: object
       additionalProperties: false
