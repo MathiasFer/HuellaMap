@@ -1,4 +1,4 @@
-# RabbitMQ and MongoDB of HM-68, on the data host. Only their TLS ports are published, on the private address.
+# RabbitMQ and MongoDB of HM-68 and MQTT of HM-70, on the data host. Only their TLS ports are published, on the private address.
 services:
   rabbitmq:
     image: rabbitmq:4.1.8-alpine@sha256:2a9fb5a6f038b482dda21de3adb25c250db2dcfbfdc489832071cf62309f93d6
@@ -36,6 +36,42 @@ services:
       interval: 15s
       timeout: 15s
       retries: 20
+    logging: *logging
+
+  # Telemetry of the Scraper (HM-70). It keeps nothing on disk: the next run writes the state again.
+  mqtt:
+    image: &mosquitto eclipse-mosquitto:2.0.22@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
+    container_name: huellamap-mqtt
+    restart: unless-stopped
+    ports: ["${PRIVATE_IP}:8883:8883"]
+    volumes:
+      - ${DATA_DIR}/tls/mqtt:/tls:ro
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - /run/huellamap/mqtt:/access:ro
+    mem_limit: 40m
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 8883"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  mqtt-monitor:
+    image: *mosquitto
+    container_name: huellamap-mqtt-monitor
+    restart: unless-stopped
+    network_mode: "service:mqtt"
+    entrypoint: ["sh", "/monitor.sh"]
+    environment:
+      HEARTBEAT_LIMIT_SECONDS: ${HEARTBEAT_LIMIT_SECONDS:-120}
+      XDG_CONFIG_HOME: /access/monitor
+    volumes:
+      - ./mqtt-monitor.sh:/monitor.sh:ro
+      - ${DATA_DIR}/tls/mqtt/ca.pem:/tls/ca.pem:ro
+      - /run/huellamap/mqtt/monitor:/access/monitor:ro
+    depends_on:
+      mqtt: { condition: service_healthy }
+    mem_limit: 16m
     logging: *logging
 
   proxy:

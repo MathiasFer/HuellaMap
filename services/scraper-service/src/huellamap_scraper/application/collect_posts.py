@@ -1,6 +1,7 @@
 """Caso de uso: recolectar lo nuevo de cada grupo y guardar copia de sus fotos."""
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -14,6 +15,8 @@ from .ports import (
     ImageStorage,
     PostRepository,
     ReadyPosts,
+    RunProgress,
+    Telemetry,
 )
 
 log = logging.getLogger(__name__)
@@ -34,6 +37,7 @@ class CollectPosts:
         start_at: datetime,
         ready: ReadyPosts | None = None,
         run_id: UUID | None = None,
+        telemetry: Telemetry | None = None,
     ):
         self.source = source
         self.posts = posts
@@ -43,10 +47,14 @@ class CollectPosts:
         self.start_at = start_at
         self.ready = ready
         self.run_id = run_id or uuid4()
+        self.telemetry = telemetry
+        self.progress = RunProgress()
 
     async def run(self, group_keys: list[str], monitored: set[str]) -> int:
         """Procesa los grupos uno por uno y devuelve cuántos fallaron."""
         failed = 0
+        self.progress = RunProgress(sources_total=len(group_keys))
+        self._report("STARTED")
         for number, key in enumerate(group_keys, 1):
             log.info("[%d/%d] %s", number, len(group_keys), key)
             try:
@@ -54,11 +62,18 @@ class CollectPosts:
             except Exception as exc:  # un grupo con problemas no frena a los demás
                 failed += 1
                 log.error("  %s: %s", key, exc)
+            self.progress = replace(self.progress, sources_done=number, failures=failed)
+            self._report("PROGRESS")
         await self.save_pending_images()
         if self.ready:
             now = datetime.now(timezone.utc)
             log.info("Eventos en cola: %d", self.ready.queue_ready(self.run_id, now, now - IMAGE_RETRY_WINDOW))
+        self._report("FINISHED", "FAILED" if failed else "COMPLETED")
         return failed
+
+    def _report(self, stage: str, outcome: str | None = None) -> None:
+        if self.telemetry:
+            self.telemetry.report(stage, self.progress, outcome)
 
     def cutoff_for(self, group_id: str) -> datetime:
         last = self.checkpoints.last_published_at(group_id, self.start_at)
@@ -67,6 +82,8 @@ class CollectPosts:
     async def _collect_group(self, key: str, monitored: set[str]) -> None:
         feed = await self.source.read_group(key, monitored, self.cutoff_for)
         added = self.posts.add_new([protect(post) for post in feed.posts])
+        self.progress = replace(self.progress, posts_found=self.progress.posts_found + len(feed.posts),
+                                posts_stored=self.progress.posts_stored + added)
         log.info(
             "  %s: %d originales nuevas, %d repetidas, %d descartadas",
             feed.group_name, added, len(feed.posts) - added, feed.discarded,

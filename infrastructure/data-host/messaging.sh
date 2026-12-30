@@ -1,5 +1,5 @@
-# Part of data-host.sh, only with MESSAGING=1 (HM-68). RabbitMQ with the topology of HM-53, MongoDB for Enrichment and
-# temporary S3 credentials. No task has an AWS role, so this host gives each service a session limited to its prefix.
+# Part of data-host.sh, only with MESSAGING=1 (HM-68). RabbitMQ with the topology of HM-53, MongoDB for Enrichment, MQTT
+# for the telemetry of the Scraper (HM-70) and temporary S3 credentials. No task has an AWS role, so this host gives each service a session limited to its prefix.
 QUEUE_SERVICES=(scraper enrichment deduplication reports organization)
 
 # The passwords are created here and stay in the data volume, like the CA. The services get them through SSM.
@@ -13,14 +13,29 @@ stored() {
 messaging_files() {
   local server="extendedKeyUsage=serverAuth
 subjectAltName=IP:$PRIVATE_IP,DNS:localhost" name
-  for name in rabbitmq mongodb; do issue "$name" "$name" "$server"; done
+  for name in rabbitmq mongodb mqtt; do issue "$name" "$name" "$server"; done
   cat "$TLS/mongodb/server.key" "$TLS/mongodb/server.pem" > "$TLS/mongodb/mongo.pem"
   # Users of the two images.
-  chown -R 100:101 "$TLS/rabbitmq"; chown -R 999:999 "$TLS/mongodb"
+  chown -R 100:101 "$TLS/rabbitmq"; chown -R 999:999 "$TLS/mongodb"; chown -R 1883:1883 "$TLS/mqtt"
   install -d -o 100 -g 101 -m 750 "$DATA_DIR/rabbitmq"
   install -d -o 999 -g 999 -m 750 "$DATA_DIR/mongodb"
   install -d -g 101 -m 750 "$RUNTIME/storage"
-  chmod 644 "$ROOT/rabbitmq.conf" "$ROOT/storage.conf"
+  chmod 644 "$ROOT/rabbitmq.conf" "$ROOT/storage.conf" "$ROOT/mosquitto.conf" "$ROOT/mqtt-monitor.sh"
+  mqtt_files
+}
+
+# The Scraper only writes its telemetry and the monitor only reads it. The broker gets the hash of each password.
+mqtt_files() {
+  local folder="$RUNTIME/mqtt" topic="$ENVIRONMENT/scraper/telemetry" image
+  image="$(compose config --images mqtt | head -1)"
+  install -d -m 755 "$folder" "$folder/monitor"
+  printf 'scraper:%s\nmonitor:%s\n' "$(stored mqtt-scraper)" "$(stored mqtt-monitor)" > "$folder/passwords.next"
+  docker run --rm --network none -v "$folder:/access" --entrypoint mosquitto_passwd "$image" -U /access/passwords.next
+  mv -f "$folder/passwords.next" "$folder/passwords"
+  printf 'user scraper\ntopic write %s/#\nuser monitor\ntopic read %s/#\n' "$topic" "$topic" > "$folder/acl"
+  printf -- '-h localhost\n-p 8883\n--cafile /tls/ca.pem\n-V 5\n-q 1\n-u monitor\n-P %s\n-t %s/#\n' "$(stored mqtt-monitor)" "$topic" > "$folder/monitor/mosquitto_sub"
+  chown 1883:1883 "$folder/passwords" "$folder/acl" "$folder/monitor/mosquitto_sub"
+  chmod 400 "$folder/passwords" "$folder/acl" "$folder/monitor/mosquitto_sub"
 }
 
 rabbit() { docker exec huellamap-rabbitmq timeout 60 rabbitmqctl -q "$@"; }
@@ -55,6 +70,9 @@ messaging() {
     printf 'amqps://%s:%s@%s:5671' "$name" "$(stored "rabbitmq-$name")" "$PRIVATE_IP" > "$RUNTIME/url"
     publish "rabbitmq/$name/url" SecureString "$RUNTIME/url"
   done
+
+  printf 'mqtts://scraper:%s@%s:8883/%s/scraper/telemetry' "$(stored mqtt-scraper)" "$PRIVATE_IP" "$ENVIRONMENT" > "$RUNTIME/url"
+  publish mqtt/scraper/url SecureString "$RUNTIME/url"
 
   password="$(stored mongodb-enrichment)"
   mongo <<JS >/dev/null || fail "MongoDB users"
@@ -109,10 +127,30 @@ verify_messaging() {
   out="$(rabbit list_permissions --no-table-headers)"; expect_text "the scraper only publishes" "^scraper[[:space:]]+\\^\\\$[[:space:]]+\\^$space\\\\\\.work\\\$[[:space:]]+\\^\\\$"
   out="$(docker exec huellamap-mongodb mongosh --quiet --norc --host localhost --tls --tlsCAFile /tls/ca.pem --eval 'try { db.getSiblingDB("enrichment").posts.countDocuments() } catch (e) { print(e.codeName) }' 2>&1)"
   expect_text "MongoDB refuses a client without a password" 'Unauthorized'
+  verify_mqtt
   request() { curl -sS -o /dev/null -w '%{http_code}' --cacert "$TLS/ca.pem" "$@" "https://$PRIVATE_IP:8443/storage-credentials"; }
   out="$(request)"; expect_text "storage credentials need a certificate" '^403$'
   out="$(request --cert "$TLS/clients/map/server.pem" --key "$TLS/clients/map/server.key")"; expect_text "a service without files gets no storage credentials" '^403$'
   for name in scraper enrichment deduplication organization; do
     out="$(request --cert "$TLS/clients/$name/server.pem" --key "$TLS/clients/$name/server.key")"; expect_text "$name gets its own storage credentials" '^200$'
   done
+}
+
+# mqtt_client <user> <tool> <arguments>: a client of its own container, with the password outside the process list.
+mqtt_client() {
+  local folder user="$1" tool="$2"; shift 2
+  folder="$(mktemp -d "$RUNTIME/mqtt.XXXXXX")"
+  printf -- '-h %s\n-p 8883\n--cafile /options/ca.pem\n-V 5\n-q 1\n' "$PRIVATE_IP" > "$folder/$tool"
+  if [[ "$user" != anonymous ]]; then printf -- '-u %s\n-P %s\n' "$user" "$(stored "mqtt-$user")" >> "$folder/$tool"; fi
+  cp "$TLS/ca.pem" "$folder/ca.pem"; chown -R 1883:1883 "$folder"
+  timeout 30 docker run --rm --network host -u 1883 -e XDG_CONFIG_HOME=/options -v "$folder:/options:ro" \
+    --entrypoint "$tool" "$(compose config --images mqtt | head -1)" "$@" 2>&1 || :
+  rm -rf "$folder"
+}
+
+verify_mqtt() {
+  local topic="$ENVIRONMENT/scraper/telemetry"
+  out="$(mqtt_client anonymous mosquitto_pub -t "$topic/run" -m '{}')"; expect_text "MQTT refuses a client without a password" 'Not authorized|not authorised'
+  out="$(mqtt_client monitor mosquitto_pub -t "$topic/run" -m '{}')"; expect_text "the monitor cannot publish" 'Not authorized'
+  out="$(mqtt_client scraper mosquitto_pub -t "$ENVIRONMENT/other" -m '{}')"; expect_text "the scraper only publishes its telemetry" 'Not authorized'
 }
