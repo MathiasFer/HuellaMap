@@ -1,0 +1,4 @@
+# QA is not provisioned for this service yet (HM-68).
+springdoc:
+  swagger-ui:
+    enabled: false

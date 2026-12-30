@@ -1,0 +1,87 @@
+# Standalone local stack for the Organization Service (HM-71). The credentials are only for this computer.
+# dev/definitions.json has the two queues of this service. The queues of the platform belong to HM-53.
+name: huellamap-organization-local
+
+services:
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: organizations
+      POSTGRES_USER: organizations
+      POSTGRES_PASSWORD: ${ORGANIZATION_DB_PASSWORD:-organizations-local-only}
+    ports:
+      - "127.0.0.1:${ORGANIZATION_DATABASE_PORT:-5439}:5432"
+    volumes:
+      - organization-database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U organizations -d organizations"]
+      interval: 3s
+      retries: 20
+
+  broker:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: organizations
+      RABBITMQ_DEFAULT_PASS: organizations-local-only
+    ports:
+      - "127.0.0.1:${ORGANIZATION_BROKER_PORT:-5693}:5672"
+    volumes:
+      - ./dev/definitions.json:/dev-tools/definitions.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_port_connectivity && rabbitmqctl -q import_definitions /dev-tools/definitions.json"]
+      interval: 10s
+      timeout: 15s
+      retries: 12
+
+  storage:
+    image: motoserver/moto:5.0.28
+    command: ["-H", "0.0.0.0", "-p", "5000"]
+    ports:
+      - "127.0.0.1:${ORGANIZATION_STORAGE_PORT:-8373}:5000"
+    healthcheck:
+      # Creates the bucket. Moto keeps it in memory.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:5000/huellamap-organizations-local', method='PUT'))"]
+      interval: 5s
+      retries: 20
+
+  organization-service:
+    build: .
+    environment:
+      ORGANIZATION_DB_URL: jdbc:postgresql://database:5432/organizations
+      ORGANIZATION_DB_PASSWORD: ${ORGANIZATION_DB_PASSWORD:-organizations-local-only}
+      RABBITMQ_URL: amqp://organizations:organizations-local-only@broker:5672
+      ORGANIZATION_S3_ENDPOINT: http://storage:5000
+      AWS_ACCESS_KEY_ID: huellamap-local
+      AWS_SECRET_ACCESS_KEY: huellamap-local-storage-only
+      SEARCH_API_URL: ${SEARCH_API_URL:-http://host.docker.internal:8080}
+      # Needs the operation that Reports does not have yet, and its service account.
+      BATCH_INGESTION_ENABLED: ${BATCH_INGESTION_ENABLED:-false}
+      REPORTS_API_URL: ${REPORTS_API_URL:-}
+      SERVICE_TOKEN_URL: ${SERVICE_TOKEN_URL:-}
+      SERVICE_CLIENT_ID: ${SERVICE_CLIENT_ID:-}
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-}
+      WEBHOOK_MASTER_KEY: ${WEBHOOK_MASTER_KEY:-}
+      OIDC_ISSUER_URI: ${OIDC_ISSUER_URI:-http://localhost:8180/auth/realms/huellamap}
+      OIDC_JWKS_URI: ${OIDC_JWKS_URI:-http://host.docker.internal:8180/auth/realms/huellamap/protocol/openid-connect/certs}
+      # The local realm has no audience of this service yet, so the one of Reports is also accepted here.
+      OIDC_AUDIENCES: ${OIDC_AUDIENCES:-organization-service,reports-service}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${ORGANIZATION_API_PORT:-8487}:8080"
+    depends_on:
+      database:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      storage:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/actuator/health/readiness || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    mem_limit: 768m
+
+volumes:
+  organization-database:
