@@ -1,0 +1,134 @@
+{
+  "eventId": "20000000-0000-4000-8000-000000000003",
+  "eventType": "post.assessed",
+  "aggregateId": "20000000-0000-4000-8000-000000000001",
+  "occurredAt": "2026-12-28T12:06:00Z",
+  "payload": {
+    "schemaVersion": 1,
+    "postId": "20000000-0000-4000-8000-000000000001",
+    "correlationId": "20000000-0000-4000-8000-000000000002",
+    "revision": 1,
+    "result": "NEW",
+    "duplicateOf": null,
+    "matches": [],
+    "recommendation": "REVIEW",
+    "eligibleAction": "PUBLISH",
+    "reasons": [
+      "policy_disabled"
+    ],
+    "versions": {
+      "rules": "1",
+      "policy": "2",
+      "embeddingModel": "test"
+    },
+    "location": {
+      "latitude": -0.183,
+      "longitude": -78.484
+    },
+    "sources": [
+      {
+        "platform": "FACEBOOK",
+        "type": "GROUP",
+        "url": "https://www.facebook.com/groups/ejemplo/posts/1",
+        "publishedAt": "2026-12-28T12:00:00Z",
+        "name": "Mascotas de prueba"
+      }
+    ],
+    "post": {
+      "schemaVersion": 1,
+      "postId": "20000000-0000-4000-8000-000000000001",
+      "correlationId": "20000000-0000-4000-8000-000000000002",
+      "source": {
+        "platform": "FACEBOOK",
+        "type": "GROUP",
+        "monitored": true,
+        "name": "Mascotas de prueba"
+      },
+      "sourceUrl": "https://www.facebook.com/groups/ejemplo/posts/1",
+      "sharedIn": [],
+      "postedAt": "2026-12-28T12:00:00Z",
+      "status": "READY",
+      "reviewReasons": [],
+      "relevance": {
+        "relevant": true,
+        "confidence": 0.97
+      },
+      "animal": {
+        "type": {
+          "value": "LOST",
+          "source": "AI",
+          "confidence": 0.95,
+          "evidence": {
+            "kind": "TEXT",
+            "quote": "texto sintético"
+          }
+        },
+        "species": {
+          "value": "DOG",
+          "source": "AI",
+          "confidence": 0.95,
+          "evidence": {
+            "kind": "TEXT",
+            "quote": "texto sintético"
+          }
+        },
+        "sex": {
+          "value": null,
+          "source": "NONE",
+          "confidence": 0,
+          "evidence": null
+        },
+        "size": {
+          "value": "mediano",
+          "source": "AI",
+          "confidence": 0.95,
+          "evidence": {
+            "kind": "TEXT",
+            "quote": "texto sintético"
+          }
+        },
+        "colors": {
+          "value": [
+            "café"
+          ],
+          "source": "AI",
+          "confidence": 0.95,
+          "evidence": {
+            "kind": "TEXT",
+            "quote": "texto sintético"
+          }
+        },
+        "ageRange": {
+          "value": null,
+          "source": "NONE",
+          "confidence": 0,
+          "evidence": null
+        },
+        "location": {
+          "value": "La Carolina",
+          "source": "AI",
+          "confidence": 0.95,
+          "evidence": {
+            "kind": "TEXT",
+            "quote": "texto sintético"
+          }
+        },
+        "description": {
+          "value": "Perro café con collar rojo, se perdió en el parque.",
+          "source": "AI",
+          "confidence": 0.95,
+          "evidence": {
+            "kind": "TEXT",
+            "quote": "texto sintético"
+          }
+        }
+      },
+      "images": [],
+      "models": [
+        "test"
+      ],
+      "enrichedAt": "2026-12-28T12:05:00Z",
+      "textHash": null
+    }
+  }
+}

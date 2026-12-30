@@ -119,3 +119,5 @@ The QA demo seed is synthetic and must not be used for real metrics. See [QA dem
 ## Security
 
 Never commit credentials, tokens or environment-specific secrets. Local values live in `.env`, which Git ignores. Cloud secrets live in SSM Parameter Store and GitHub Environments. See the [secrets inventory](docs/secrets-inventory.md).
+
+OpenAPI contracts and the local Swagger UI are documented in [the API reference](docs/hm-62-api-reference.md).

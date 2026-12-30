@@ -8,6 +8,7 @@ import {
   speciesLabel,
   type Report,
 } from '../api'
+import ReportOriginNote from '../components/reports/ReportOriginNote'
 import ReportPhotoGallery from '../components/reports/ReportPhotoGallery'
 import { formatReportDate, reportStatusLabel, sexLabel } from '../format'
 
@@ -72,6 +73,7 @@ export default function ReportDetailPage() {
   const galleryImages = report
     ? (isPrivateReport ? report.images : getPublicDisplayImages(report))
     : []
+  const origin = report && 'origin' in report ? report.origin : undefined
   const galleryMode = isPrivateReport ? 'owner' : 'public'
 
   return (
@@ -128,10 +130,11 @@ export default function ReportDetailPage() {
             {report.breed && <DetailItem label="Raza indicada" value={report.breed} />}
             <DetailItem label="Edad aproximada" value={report.ageRange} />
             <DetailItem label="Colores" value={report.colors.join(', ')} />
-            <DetailItem label="Ubicación" value={report.locality || coordinateLabel(report)} />
+            <DetailItem label={origin?.external ? 'Ubicación aproximada' : 'Ubicación'} value={report.locality || coordinateLabel(report)} />
             <DetailItem label="Publicado" value={formatReportDate(report.createdAt)} />
             <DetailItem label="Vigente hasta" value={formatReportDate(report.validUntil)} />
           </div>
+          {origin && <ReportOriginNote origin={origin} />}
           {isPrivateReport && report.images.length > 0 && (
             <p className="private-image-note">Este reporte no es público; las fotografías solo están disponibles con acceso autorizado.</p>
           )}

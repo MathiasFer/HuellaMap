@@ -61,7 +61,13 @@ public class ReportRepository {
     @Transactional
     public ReportResponse create(UUID publisherId, CreateReportRequest request, List<StoredImage> images,
                                  Instant validUntil) {
-        UUID reportId = UUID.randomUUID();
+        return create(UUID.randomUUID(), publisherId, request, images, validUntil, publisherId, "USER");
+    }
+
+    /** @param actorId who creates it, when it is not the publisher */
+    @Transactional
+    public ReportResponse create(UUID reportId, UUID publisherId, CreateReportRequest request, List<StoredImage> images,
+                                 Instant validUntil, UUID actorId, String source) {
         UUID localityId = ensureLocality(request.locality());
         jdbc.update(connection -> {
             PreparedStatement statement = connection.prepareStatement("""
@@ -104,15 +110,15 @@ public class ReportRepository {
                     VALUES (?, ?, ?, ?, ?, ?)
                     """, image.id(), reportId, image.key(), image.contentType(), image.sizeBytes(), image.publicDisplay());
         }
-        addProvenance(reportId, publisherId, List.of("type", "species", "sex", "size", "ageRange",
-                "colors", "description", "location", "locationAccuracyMeters", "validUntil", "locality"), "USER");
+        addProvenance(reportId, actorId, List.of("type", "species", "sex", "size", "ageRange",
+                "colors", "description", "location", "locationAccuracyMeters", "validUntil", "locality"), source);
         if (request.breed() != null && !request.breed().isBlank()) {
-            addProvenance(reportId, publisherId, List.of("breed"), "USER");
+            addProvenance(reportId, actorId, List.of("breed"), source);
         }
         jdbc.update("""
                 INSERT INTO report_status_history (report_id, new_status, actor_id)
                 VALUES (?, 'PUBLISHED', ?)
-                """, reportId, publisherId);
+                """, reportId, actorId);
         return recordChange(reportId, "ReportCreated");
     }
 
@@ -524,6 +530,9 @@ public class ReportRepository {
         payload.put("schemaVersion", 2);
         payload.put("reportId", report.id());
         payload.put("aggregateVersion", version);
+        // Deduplication must not compare this report with the post that it comes from.
+        jdbc.queryForList("SELECT post_id FROM external_report WHERE report_id = ?", UUID.class, report.id())
+                .forEach(post -> payload.put("origin", Map.of("kind", "EXTERNAL", "postId", post)));
         if ("ReportClosed".equals(eventType)) {
             payload.put("reason", report.closureReason().name());
             payload.put("closedAt", report.updatedAt().toString());

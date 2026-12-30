@@ -16,6 +16,7 @@
     "name" : "Search",
     "description" : "Public search over published reports. Served from the Elasticsearch projection only."
   } ],
+  "security" : [ { }, { "bearerAuth" : [ ] } ],
   "paths" : {
     "/api/search/reports" : {
       "get" : {
@@ -216,6 +217,9 @@
     }
   },
   "components" : {
+    "securitySchemes" : {
+      "bearerAuth" : { "type" : "http", "scheme" : "bearer", "bearerFormat" : "JWT" }
+    },
     "schemas" : {
       "ProblemDetail" : {
         "type" : "object",

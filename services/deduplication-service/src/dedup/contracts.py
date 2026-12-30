@@ -76,7 +76,8 @@ class NativeChange:
 
 
 def native(body: bytes) -> NativeChange | None:
-    """None for the events that carry no usable state: version 1 and unknown types."""
+    """None for the events that carry no usable state (version 1 and unknown types) and for the reports that Reports published
+    from an external post: the post is already in the index and would be a duplicate of itself."""
     event = _parse(body)
     payload = event.get("payload")
     if not isinstance(payload, dict) or "schemaVersion" not in payload:
@@ -84,4 +85,6 @@ def native(body: bytes) -> NativeChange | None:
     if event.get("eventType") not in ("ReportCreated", "ReportUpdated", "ReportClosed", "ReportSnapshot"):
         return None
     _check(event, "reports-v2")
+    if "origin" in payload:
+        return None
     return NativeChange(event)

@@ -222,5 +222,8 @@ def test_an_invalid_post_is_rejected_without_its_content(body):
 def test_old_and_unknown_report_events_are_skipped_and_broken_ones_rejected():
     assert contracts.native(b'{"eventType": "ReportCreated", "payload": {"reportId": "x"}}') is None
     assert contracts.native(b'{"eventType": "Other", "payload": {"schemaVersion": 2}}') is None
+    published = json.loads(report_event("external"))
+    published["payload"]["origin"] = {"kind": "EXTERNAL", "postId": published["aggregateId"]}
+    assert contracts.native(json.dumps(published).encode()) is None  # it comes from a post that is already here
     with pytest.raises(PermanentFailure):
         contracts.native(b'{"eventType": "ReportCreated", "payload": {"schemaVersion": 3}}')
