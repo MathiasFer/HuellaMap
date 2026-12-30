@@ -35,6 +35,19 @@ Use a verified localhost origin from the existing candidate stack. With BASE_URL
 
 Supply Analytics TOKEN through the local process environment, never on the command line. Treat a missing token or an unreachable endpoint as a blocked run.
 
+### Controlled resilience rehearsal
+
+Run in a dedicated disposable Compose project after the functional integration owner releases the machine. Use existing report creation, query and cleanup helpers. Run one fault at a time and always restore the service in cleanup. An unavailable dependency or a missing test fixture blocks the rehearsal.
+
+| Fault | While unavailable | After recovery |
+|---|---|---|
+| Search consumer stopped | Publish a synthetic report through the authenticated Reports API. Record its ID and verify the public listing. | Start Search, wait for readiness and verify the exact ID and expected report fields in Search. Record propagation time and compare the outbox before and after. |
+| Map consumer stopped | Publish a synthetic report within the test viewport. Verify the same ID in Reports. | Start Map and verify the public projection contains that ID once, in the expected approximate location. Record propagation time. |
+| Kafka unavailable | Use the separately prepared HM-69 outage fixture to record the queued events and confirm Reports remains writable. | Verify ordered replay per aggregate, no duplicate effects, and return to the initial backlog. |
+| Restore to a fresh local stack | Use the existing reconstruction validator against the dedicated synthetic backup. | Execute the smoke subset and compare backup and restored snapshots for zero mismatches. |
+
+Keep timestamped readiness, request and projection results and the exact candidate identity. Compare 50 VU / two-minute load runs to HM-66 using the same endpoint mix, seeded data and pacing. HM-76 requires p95 below 500 ms, failure rate below 1%, and no p95 regression above 20%, or the stricter thresholds already configured for the release. Repeat the fault cases and restore smoke in rebuilt QA only with separate runtime authorization.
+
 ## Evidence boundary
 
 Do not merge local rehearsal results into approved release evidence. Bind real Unit, Functional, Load and End-to-End runs to the exact merge tree, tested archives, manifest and workflow attempt. Preserve unaffected digests and existing environment approvals. Any missing flow keeps promotion of the extended scope blocked.
