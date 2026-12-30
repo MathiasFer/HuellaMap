@@ -260,13 +260,14 @@ class MapServiceIT extends IntegrationTestSupport {
     void aBrokenEventIsQuarantinedWithoutItsContentAndDoesNotStopTheNextOne() {
         UUID id = UUID.randomUUID();
         ObjectNode broken = Events.created(id, -0.181, -78.485);
-        Events.report(broken).put("latitude", 500);
+        // The point keeps this value from matching the random hash, the identifiers or the time by chance.
+        Events.report(broken).put("latitude", 987654.25);
         send(broken, Events.state(id, 1, "ReportUpdated", -0.181, -78.485));
         consumed();
         assertThat(total("")).isEqualTo(1);
         Map<String, Object> row = jdbc.queryForMap("SELECT * FROM quarantined_event");
         assertThat(row).containsEntry("reason_code", "INVALID_SNAPSHOT").containsEntry("report_id", id);
-        assertThat(row.toString()).doesNotContain("0999999999").doesNotContain("500");
+        assertThat(row.toString()).doesNotContain("0999999999").doesNotContain("987654.25");
     }
 
     @Test
