@@ -127,7 +127,9 @@ def accounts(env_file):
     web = call("GET", f"{realm}/clients?clientId=huellamap-web", token=token)[0]
     web["redirectUris"] = sorted(set(web.get("redirectUris", [])) | {f"{origin}/oidc/callback"})
     web["webOrigins"] = sorted(set(web.get("webOrigins", [])) | {origin})
-    web.setdefault("attributes", {})["post.logout.redirect.uris"] = "+"
+    # The web returns to its home page, which is not a sign-in address: "+" would refuse it.
+    logout = web.setdefault("attributes", {}).get("post.logout.redirect.uris", "")
+    web["attributes"]["post.logout.redirect.uris"] = "##".join(filter(None, [logout, f"{origin}/"]))
     call("PUT", f"{realm}/clients/{web['id']}", web, token=token)
     analytics = os.environ.get("CANDIDATE_ANALYTICS_ENABLED", "true") == "true"
     if analytics:
