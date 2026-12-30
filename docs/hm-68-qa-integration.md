@@ -38,8 +38,8 @@ RabbitMQ, MongoDB and the MQTT broker run on the existing data host, and their d
 | Atlas M0 | Free, 512 MB | Rejected: a second external account, and a task has another public address in each run, so its access list would have to be open |
 | Amazon DocumentDB | About USD 0.08 per hour for the smallest instance (2022 price), plus storage | Rejected: more cost, another managed service, and Enrichment was not tested with it |
 
-Limit: 640 MB of memory. RabbitMQ has 512 MB. In local tests they used about 310 and 175 MB. MQTT and its monitor have limits of 40 and 16 MB and used about 2 MB each. With Kafka and Elasticsearch the `t3.large` has little memory
-left, so its use must be measured in the first run.
+Limit: 640 MB of memory. RabbitMQ has 512 MB. In local tests they used about 310 and 175 MB. MQTT and its monitor have limits of 40 and 16 MB and used about 2 MB each. See
+[the memory of the data host](#memory-of-the-data-host).
 
 ## Cost
 
@@ -56,6 +56,49 @@ Prices of us-east-1: Fargate USD 0.04048 per vCPU and 0.004445 per GB each hour,
 
 A session of four hours adds about USD 0.63 (0.86 with the scraper). While QA is down, only the new images cost money: the scraper image is 3.8 GB and the
 Deduplication one 1.1 GB before compression, at USD 0.10 per GB each month. Logs, transfer and the calls to external models are not included.
+
+### Complete QA
+
+An estimate from the Terraform sizes, not a bill. Fargate as above.
+
+| Part | Calculation | USD per hour |
+|---|---|---|
+| Data host | `t3.large` | 0.083 |
+| Storage broker | 2 `t3.medium` | 0.083 |
+| Load balancers | 2 application and 1 network, 0.0225 each, without usage units | 0.068 |
+| RDS | `db.t4g.micro`, about half of the `db.t4g.small` of [ADR 0010](adr/0010-amazon-rds-postgresql.md) | 0.016 |
+| Identity, Reports, Search, Analytics and web | Fargate | 0.154 |
+| Public addresses and root disks | At most 10 addresses, 3 disks of 30 GB | 0.060 |
+| **The four services and the web** | | **0.46** |
+| The five new services | Table above | 0.16 to 0.22 |
+| Database bastion, only if it is on | `t3.micro` and two endpoints | 0.030 |
+| **Everything** | | **0.63 to 0.72** |
+
+- **A session of four hours: USD 2.50 to 2.90.** Creating and destroying QA takes part of that time. The earlier sessions, without the new services, were estimated
+  between USD 1.1 and 1.8 for about three hours, which agrees.
+- **QA down:** about USD 0.30 per day, estimated in HM-57. The archives of the five new images are 1.7 GB, so they add about USD 0.17 per month.
+- **Two sessions**, as the rebuild criteria need, are USD 5.00 to 5.80. That does not fit in the last known balance with its emergency reserve of USD 1.50.
+- Not included: usage units of the load balancers, logs, transfer, requests, and the calls to external models.
+
+Sources: [EC2 T3](https://aws.amazon.com/ec2/instance-types/t3/), [load balancers](https://aws.amazon.com/elasticloadbalancing/pricing/),
+[PrivateLink](https://aws.amazon.com/privatelink/pricing/), [Fargate](https://aws.amazon.com/fargate/pricing/), [public addresses](https://aws.amazon.com/vpc/pricing/).
+Read them again before a deployment.
+
+### Memory of the data host
+
+| Container | Limit (MB) |
+|---|---|
+| Elasticsearch, heap of 1536 | 3072 |
+| Kafka, heap of 1024 | 1536 |
+| n8n | 768 |
+| MongoDB | 640 |
+| RabbitMQ | 512 |
+| Proxy, MQTT and its monitor | 120 |
+| **Total** | **6648 of 8192** |
+
+If every container reaches its limit, 1.5 GB is left for the system, Docker and the file cache that Kafka and Elasticsearch use. **It fits, with little margin.** Start with
+`t3.large` and measure `free -m` and `docker stats` with all the services working. If less than 500 MB is available or a container is stopped for memory, use `t3.xlarge`: 16 GB and
+about USD 0.083 more per hour. Do not lower the limits without a measurement.
 
 The last known budget was about USD 43 of 50 used. **It must be read again before any deployment**, and the emergency reserve stays untouched.
 
