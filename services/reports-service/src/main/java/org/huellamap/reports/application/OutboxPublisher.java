@@ -20,6 +20,8 @@ import java.util.concurrent.TimeoutException;
 @ConditionalOnProperty(name = "huellamap.events.outbox-enabled", havingValue = "true", matchIfMissing = true)
 public class OutboxPublisher {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(OutboxPublisher.class);
+    /** The other scheduled tasks share the thread. */
+    static final int MAXIMUM_PER_RUN = 200;
     private final ReportRepository repository;
     private final KafkaTemplate<String, String> kafka;
     private final ObjectMapper objectMapper;
@@ -36,9 +38,18 @@ public class OutboxPublisher {
         this.topic = topic;
     }
 
+    /** One event for each run would hold back every report behind a batch. A failure waits for the next run, to keep the order. */
     @Scheduled(fixedDelayString = "${huellamap.events.outbox-delay-ms:2000}")
-    public void publishOne() {
-        repository.claimOutboxRecord().ifPresent(record -> publish(record));
+    public void publishPending() {
+        int sent = 0;
+        while (sent < MAXIMUM_PER_RUN && publishOne()) {
+            sent++;
+        }
+    }
+
+    /** @return whether an event was published; false when there is none or it failed */
+    public boolean publishOne() {
+        return repository.claimOutboxRecord().map(this::publish).orElse(false);
     }
 
     private static Instant occurredAt(ReportRepository.OutboxRecord record, JsonNode payload) {
@@ -53,13 +64,14 @@ public class OutboxPublisher {
         };
     }
 
-    private void publish(ReportRepository.OutboxRecord record) {
+    private boolean publish(ReportRepository.OutboxRecord record) {
         try {
             JsonNode payload = objectMapper.readTree(record.payload());
             String message = objectMapper.writeValueAsString(new ReportEventEnvelope(
                     record.id(), record.aggregateId(), record.eventType(), occurredAt(record, payload), payload));
             kafka.send(topic, record.aggregateId().toString(), message).get(10, TimeUnit.SECONDS);
             repository.markOutboxPublished(record.id());
+            return true;
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             repository.markOutboxFailure(record.id(), "Interrupted while publishing Kafka event.");
@@ -67,5 +79,6 @@ public class OutboxPublisher {
             repository.markOutboxFailure(record.id(), exception.getClass().getSimpleName());
             LOGGER.warn("Report event {} is not published yet; retry will occur.", record.id());
         }
+        return false;
     }
 }
