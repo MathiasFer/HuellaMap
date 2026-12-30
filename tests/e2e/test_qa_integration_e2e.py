@@ -217,6 +217,8 @@ def check_web(origin, nonce, month, locality, org):
             expect(tile).to_have_text(str(COHORT), timeout=60000)
             print("PASS: the deployed dashboard shows the cohort to an ORGANIZATION user (with scope step-up)")
             page.get_by_role("button", name="Salir").click()
+            # The link also appears for a moment before Keycloak answers. Only the return to the home page proves the sign-out.
+            page.wait_for_url(origin + "/", timeout=30000)
             expect(page.get_by_role("link", name="Iniciar sesión")).to_be_visible(timeout=30000)
         finally:
             browser.close()
