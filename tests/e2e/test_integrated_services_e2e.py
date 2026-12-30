@@ -2,8 +2,10 @@
 """HM-58: business flows of the nine services on the disposable candidate stack (scripts/candidate-stack.sh).
 
 Direct publication       Reports -> Kafka -> Search and Map, with an edit, a closure and the refusals.
-External publication     Scraper -> Enrichment -> Deduplication -> Reports -> ADMIN decision -> Search and Map, and its withdrawal.
-                         Nothing is published without a person.
+External collection      Scraper -> Enrichment -> Deduplication -> Reports. The candidate uses the test model of Enrichment, which is never
+                         sure: every post must wait for a person.
+External publication     From valid post.enriched events with high confidence, which that model does not produce: exact duplicate, related case,
+                         ADMIN decisions, Search and Map, and a withdrawal. Nothing is published without a person.
 Organization             application, approval, batch of 40 rows with errors, safe repetition, export with a filter, and the refusals.
 Load (--burst)           the 50 synthetic posts of the Scraper's tests, assessed within a limit and without dead letters.
 
@@ -11,13 +13,17 @@ Every request goes through the HTTPS gateway of the stack. The posts are synthet
 Environment: the file candidate.env of the stack.
 """
 import csv
+from datetime import datetime, timedelta, timezone
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.parse
 import uuid
 
@@ -26,8 +32,13 @@ sys.path.insert(0, str(ROOT / "tests/e2e"))
 import test_reports_api_e2e as http  # noqa: E402
 
 ORIGIN = os.environ.get("CANDIDATE_ORIGIN", "")
-RUN = uuid.uuid4().hex[:8]
-VIEW = "west=-78.60&south=-0.30&east=-78.35&north=-0.10&zoom=13"
+# Only letters: Reports refuses a text with a number that looks like a phone.
+RUN = uuid.uuid4().hex[:10].translate(str.maketrans("0123456789", "ghijklmnop"))
+# Each run has its own place, more than 30 km from the others: a repetition on the same stack must not look like the previous one. The geocoder of
+# the stack (tests/ephemeral/geocoder.py) knows these names.
+ROW, COLUMN = divmod(uuid.uuid4().int % 180, 12)
+PLACE, LATITUDE, LONGITUDE = f"Zona {ROW} {COLUMN}", round(-3.9 + ROW * .34, 4), round(-79.9 + COLUMN * .34, 4)
+VIEW = f"west={LONGITUDE - .12:.4f}&south={LATITUDE - .1:.4f}&east={LONGITUDE + .12:.4f}&north={LATITUDE + .1:.4f}&zoom=13"
 EXTERNAL = "/api/reports/admin/external-posts"
 QUEUES = ("enrichment", "deduplication", "reports", "organization")
 _tokens = {}
@@ -119,8 +130,8 @@ def on_map():
 
 def native(user, **changes):
     report = {"type": "LOST", "species": "DOG", "sex": "FEMALE", "size": "Mediano", "ageRange": "Adulto", "colors": ["café"],
-              "description": f"Reporte de prueba {RUN}", "latitude": -0.1822, "longitude": -78.4843, "locationAccuracyMeters": 20,
-              "locality": "La Carolina", **changes}
+              "description": f"Reporte de prueba {RUN}", "latitude": LATITUDE, "longitude": LONGITUDE, "locationAccuracyMeters": 20,
+              "locality": PLACE, **changes}
     status, body = multipart("POST", "/api/reports", user, "reports", "report", "report.json", "application/json",
                              json.dumps(report).encode())
     http.assert_status(status, 201, "Create a report", str(body).encode())
@@ -144,29 +155,99 @@ def direct_publication():
     check("a closed report leaves Search and the map", True)
 
 
-def external_publication():
+def details_of(rows, known):
+    for row in rows:
+        if row["postId"] not in known:  # Only the detail has the source.
+            known[row["postId"]] = expect(200, "GET", f"{EXTERNAL}/{row['postId']}", "ADMIN")
+    return known.values()
+
+
+def external_collection():
     before = dead_letters()
     # The number of a post decides its identifier. A repetition of this test on the same stack needs other posts.
-    base = int(RUN[:6], 16) * 10
-    text = f"Se perdió una perrita café mediana con collar rojo y placa {RUN} cerca del parque La Carolina"
-    copied = native("USER_A", description=text)
-    time.sleep(5)  # Deduplication reads the native report from Kafka before the posts arrive.
-    posts = [text + ". Contactar al 0987654321",
+    base = uuid.uuid4().int % 10**8 * 10
+    texts = [f"Se perdió una perrita café mediana con collar rojo y placa {RUN} cerca del parque La Carolina. Contactar al 0987654321",
              f"Se perdió un gato gris atigrado macho muy tímido con arnés azul {RUN} en Cumbayá",
              f"Vendo muebles de sala {RUN} en buen estado, precio negociable, entrega a domicilio"]
-    result = scrape([{"number": base + index, "text": value} for index, value in enumerate(posts)])
+    result = scrape([{"number": base + index, "text": text} for index, text in enumerate(texts)])
     check("the Scraper sends the three posts", (result["failed"], result["sent"], result["not_sent"]) == (0, 3, 0), result)
+    known = {}
 
-    def candidates():
-        rows = expect(200, "GET", f"{EXTERNAL}?size=50", "ADMIN")
-        return {number: row for row in rows for number in (base, base + 1) if row["sourceUrl"].endswith(f"/{1000 + number}/")}
+    def arrived():
+        found_rows = [row for row in details_of(expect(200, "GET", f"{EXTERNAL}?size=50", "ADMIN"), known)
+                      if any(source["url"].endswith(f"/{1000 + base + index}/") for source in row["sources"] for index in range(3))]
+        return found_rows if len(found_rows) == 3 else None
 
-    rows, seconds = wait("the two animals in the moderation of Reports", lambda: (lambda value: value if len(value) == 2 else None)(candidates()))
-    check(f"both animals reach the moderation ({seconds} s)", True)
-    duplicate, cat = rows[base], rows[base + 1]
-    check("the copy of a native report is recognized", duplicate["duplicateOf"]["id"] == copied, duplicate["result"])
-    check("nothing is published without a person", all(row["state"] == "PENDING" for row in rows.values()) and
-          found(f"tímido {RUN}") == set())
+    rows, seconds = wait("the three posts in the moderation of Reports", arrived)
+    check(f"the three posts cross the four services ({seconds} s)", True)
+    check("a doubtful analysis waits for a person", all(row["state"] == "PENDING" and row["needsReview"] and row["policyAction"] == "REVIEW"
+                                                        for row in rows), [row["reasons"] for row in rows])
+    check("the phone number of a post does not reach the moderation", "0987654321" not in json.dumps(rows))
+    check("nothing was published", found(RUN) == set())
+    check("no message ended in a dead letter queue", dead_letters() == before, dead_letters())
+
+
+def text_hash(text):
+    """The one that Enrichment writes (contracts/events/enrichment)."""
+    plain = "".join(item for item in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(item))
+    return hashlib.sha256(" ".join(re.findall("[a-z0-9]+", plain)).encode()).hexdigest()
+
+
+def enriched(text, **animal):
+    """The example of the contract, with a new post and high confidence."""
+    event = json.loads((ROOT / "contracts/events/enrichment/v1/post.enriched.json").read_text(encoding="utf-8"))
+    now, post = datetime.now(timezone.utc), str(uuid.uuid4())
+    moment = "%Y-%m-%dT%H:%M:%SZ"
+    event.update(eventId=str(uuid.uuid4()), aggregateId=post, occurredAt=now.strftime(moment))
+    event["payload"].update(
+        postId=post, correlationId=str(uuid.uuid4()), postedAt=(now - timedelta(hours=2)).strftime(moment), enrichedAt=now.strftime(moment),
+        textHash=text_hash(text), sourceUrl=f"https://www.facebook.com/groups/100/posts/{int(post[:8], 16)}/", sharedIn=[],
+        relevance={"relevant": True, "confidence": 0.97})
+    values = {"type": "LOST", "species": "DOG", "sex": "FEMALE", "size": "Mediano", "colors": ["café"], "ageRange": "Adulto",
+              "location": PLACE, "description": text, **animal}
+    for name, value in values.items():
+        event["payload"]["animal"][name] = {"value": value, "source": "AI", "confidence": 0.96,
+                                            "evidence": {"kind": "TEXT", "quote": "texto sintético"}}
+    return event
+
+
+PUBLISH = """
+import json, os, sys, pika
+connection = pika.BlockingConnection(pika.URLParameters(os.environ["RABBITMQ_URL"]))
+channel = connection.channel()
+channel.confirm_delivery()
+for event in json.load(sys.stdin):
+    channel.basic_publish("candidate.work", "post.enriched", json.dumps(event, ensure_ascii=False).encode(), pika.BasicProperties(
+        delivery_mode=2, message_id=event["eventId"], type=event["eventType"], correlation_id=event["payload"]["correlationId"],
+        headers={"idempotency-key": event["aggregateId"]}), mandatory=True)
+connection.close()
+"""
+
+
+def external_publication():
+    before = dead_letters()
+    text = f"Se perdió una perrita café mediana con collar rojo y placa {RUN} cerca del parque La Carolina en la mañana"
+    copied = native("USER_A", description=text)
+    wait("the native report in Search", lambda: copied in found(RUN))
+    time.sleep(5)  # Deduplication reads the same topic, and its own index is not visible from outside.
+    events = [enriched(text),
+              enriched(f"Se perdió un gato gris atigrado muy tímido con arnés azul en la zona de Cumbayá {RUN}", species="CAT", sex="MALE",
+                       colors=["gris"]),
+              enriched(f"Encontré una perrita café mediana con collar rojo y placa {RUN} cerca del parque La Carolina en la mañana", type="FOUND")]
+    posts = [event["aggregateId"] for event in events]
+    compose("exec", "-T", "enrichment-worker", "python", "-c", PUBLISH, data=json.dumps(events).encode())
+
+    def assessed():
+        answers = [call("GET", f"{EXTERNAL}/{post}", "ADMIN") for post in posts]
+        return [body for status, body in answers if status == 200] if all(status == 200 for status, _ in answers) else None
+
+    (duplicate, cat, related), seconds = wait("the three posts in the moderation of Reports", assessed)
+    check(f"the copy of a native report is an exact duplicate ({seconds} s)",
+          duplicate["result"] == "EXACT_DUPLICATE" and duplicate["duplicateOf"]["id"] == copied, duplicate["result"])
+    check("a FOUND post is related to the LOST one, not a duplicate",
+          related["result"] == "RELATED" and copied in {match["id"] for match in related["matches"]}, related["matches"])
+    check("nothing is published without a person, not even with high confidence",
+          all(row["state"] == "PENDING" for row in (duplicate, cat, related)) and found(RUN) == {copied})
     check("automatic publication cannot be turned on", call("PUT", f"{EXTERNAL}/settings", "ADMIN", {"autoPublish": True})[0] == 409)
     for service, path in (("enrichment", "/api/enrichment/posts?limit=1"), ("deduplication", "/api/deduplication/assessments?limit=1")):
         answers = [call("GET", path)[0], call("GET", path, "USER_A", service=service)[0], call("GET", path, "ADMIN", service=service)[0]]
@@ -174,16 +255,16 @@ def external_publication():
     check("only an administrator reads the moderation",
           [call("GET", EXTERNAL)[0], call("GET", EXTERNAL, "USER_A")[0], call("GET", EXTERNAL, "ORG")[0]] == [401, 403, 403])
 
-    def decide(row, action, wanted=200):
+    def decide(row, action, wanted=200, user="ADMIN"):
         current = expect(200, "GET", f"{EXTERNAL}/{row['postId']}", "ADMIN")
-        return expect(wanted, "POST", f"{EXTERNAL}/{row['postId']}/decisions", "ADMIN",
+        return expect(wanted, "POST", f"{EXTERNAL}/{row['postId']}/decisions", user,
                       {"action": action, "revision": current["revision"], "note": "Prueba del candidato"})
 
+    decide(cat, "PUBLISH", 403, "ORG")
     check("the copy only adds its source to the native report", decide(duplicate, "ADD_SOURCE")["reportId"] == copied)
     published = decide(cat, "PUBLISH")["reportId"]
     detail = expect(200, "GET", f"/api/reports/{published}")
-    check("the publication shows its source and no contact data",
-          detail["origin"]["external"] and "publisherId" not in detail and "0987654321" not in json.dumps(detail))
+    check("the publication shows its source and no publisher", detail["origin"]["external"] and "publisherId" not in detail)
     wait("the publication in Search and on the map", lambda: published in found(f"tímido {RUN}") and published in on_map())
     check("the publication reaches Search and the map", True)
     decide(cat, "PUBLISH", 409)
@@ -245,8 +326,9 @@ def organization_batch_and_export():
     listing = json.dumps(expect(200, "GET", "/api/reports?size=50"))
     check("the public list shows neither the organization nor the publisher",
           not any(word in listing for word in ("organizationId", "publisherId", path.rsplit("/", 1)[1])))
-    check("nobody reaches the internal operation from outside",
-          call("POST", "/api/reports/organization-reports", "ORG", {})[0] == 404)
+    # In QA the load balancer refuses it before. Here the request reaches Reports, which only accepts the identity of Organization.
+    check("Reports refuses the internal operation to a person",
+          [call("POST", "/api/reports/organization-reports", user, {})[0] for user in (None, "ORG", "ADMIN")] == [401, 403, 403])
 
     selected = {"types": ["FOUND"], "species": ["CAT"], "locality": f"Tumbaco{RUN}"}
     export = expect(202, "POST", f"{path}/exports", "ORG", selected, "organization")
@@ -290,6 +372,7 @@ def main():
         print(approved_organization().rsplit("/", 1)[1])
     elif not sys.argv[1:]:
         direct_publication()
+        external_collection()
         external_publication()
         organization_batch_and_export()
         print("PASS: HM-58 flows of the nine services")

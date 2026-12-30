@@ -69,6 +69,10 @@ services:
       timeout: 20s
       retries: 30
 
+  postgres:
+    # While it prepares its data it only answers on its socket, and new-databases connects over the network.
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U reports -d reports"], interval: 3s, retries: 40 }
+
   new-databases:
     image: postgis/postgis:16-3.4-alpine
     environment: { PGPASSWORD: candidate-only }
@@ -76,6 +80,13 @@ services:
     entrypoint: ["psql", "-h", "postgres", "-U", "reports", "-d", "reports", "-v", "ON_ERROR_STOP=1", "-f", "/init.sql"]
     command: []
     depends_on: { postgres: { condition: service_healthy } }
+
+  # In QA the data host creates it before any service. Deduplication does not create topics, and stops without this one.
+  new-topic:
+    image: apache/kafka:3.9.0
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--create", "--if-not-exists", "--topic", "reports.events", "--partitions", "1", "--replication-factor", "1"]
+    command: []
+    depends_on: { kafka: { condition: service_healthy } }
 
   new-buckets:
     image: amazon/aws-cli:2.27.49
@@ -187,6 +198,7 @@ services:
       pooler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
       kafka: { condition: service_healthy }
+      new-topic: { condition: service_completed_successfully }
       new-buckets: { condition: service_completed_successfully }
   dedup-reports:
     <<: *deduplication

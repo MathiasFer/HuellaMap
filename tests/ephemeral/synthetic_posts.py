@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 import types
 
 # The feed validates events with jsonschema, a test dependency that the image does not carry. This run does not validate them.
@@ -30,6 +31,8 @@ def stories(spec):
     result = []
     for post in spec:
         item = story(post["number"], photos=0)
+        # story() takes one minute from the date for each number, and here the numbers are large.
+        item["creation_time"] = int(time.time()) - 3600
         item["comet_sections"]["content"]["story"]["message"]["text"] = post["text"]
         result.append(item)
     return result

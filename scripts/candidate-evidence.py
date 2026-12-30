@@ -194,7 +194,7 @@ def accounts(env_file):
     if client_secret:
         # The identity of Organization Management. In QA the realm task does the same with the secret of SSM.
         client = call("GET", f"{realm}/clients?clientId=organization-service", token=token)[0]
-        call("PUT", f"{realm}/clients/{client['id']}", {**client, "secret": client_secret}, token=token)
+        call("PUT", f"{realm}/clients/{client['id']}", {**client, "enabled": True, "secret": client_secret}, token=token)
         service = call("GET", f"{realm}/clients/{client['id']}/service-account-user", token=token)
         call("POST", f"{realm}/users/{service['id']}/role-mappings/realm",
              [call("GET", f"{realm}/roles/ORGANIZATION_SERVICE", token=token)], token=token)

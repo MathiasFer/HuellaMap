@@ -81,8 +81,6 @@ server {
   location /api/organizations { proxy_pass http://organization-service:8080; }
   location /api/enrichment/ { proxy_pass http://enrichment-service:8080; }
   location /api/deduplication/ { proxy_pass http://deduplication-service:8080; }
-  # Only for the service, on the private network. In QA no route leads to it.
-  location /api/reports/organization-reports { return 404; }
   location /api/ { proxy_pass http://reports-service:8080; }
   location / { root /usr/share/nginx/html; try_files $uri /index.html; }
 }
