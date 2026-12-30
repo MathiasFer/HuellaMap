@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -212,8 +213,9 @@ public class IndicatorService implements QueryIndicatorsUseCase {
             return switch (dimension) {
                 case STATUS -> {
                     StatusView s = status();
+                    // A withheld value is null, which List.of refuses.
                     yield view(dimension, counts.total(), STATUSES,
-                            List.of(s.active(), s.expiredWithoutClosure(), s.validityUnknown(), s.closed()));
+                            Arrays.asList(s.active(), s.expiredWithoutClosure(), s.validityUnknown(), s.closed()));
                 }
                 case CLOSURE_REASON -> {
                     status();
