@@ -396,41 +396,48 @@ public class ReportRepository {
     public Optional<OutboxRecord> claimOutboxRecord() {
         return jdbc.query("""
                 WITH candidate AS (
-                    SELECT id FROM outbox_event
-                     WHERE published_at IS NULL
-                       AND (claimed_until IS NULL OR claimed_until < now())
-                     ORDER BY created_at
-                     FOR UPDATE SKIP LOCKED
-                     LIMIT 1
+                    SELECT pending.id FROM outbox_event pending
+                     WHERE pending.published_at IS NULL AND pending.parked_at IS NULL
+                       AND (pending.claimed_until IS NULL OR pending.claimed_until < now())
+                       AND NOT EXISTS (
+                           SELECT 1 FROM outbox_event earlier
+                           WHERE earlier.aggregate_id = pending.aggregate_id
+                             AND earlier.published_at IS NULL AND earlier.parked_at IS NULL
+                             AND (earlier.created_at, earlier.id) < (pending.created_at, pending.id)
+                       )
+                     ORDER BY pending.created_at, pending.id
+                     FOR UPDATE OF pending SKIP LOCKED
+                    LIMIT 1
                 )
                 UPDATE outbox_event event
                    SET claimed_until = now() + interval '2 minutes',
                        attempts = attempts + 1
                   FROM candidate
                  WHERE event.id = candidate.id
-                RETURNING event.id, event.aggregate_id, event.event_type, event.payload::text, event.created_at
+                RETURNING event.id, event.aggregate_id, event.event_type, event.payload::text, event.created_at, event.attempts
                 """, (rs, row) -> new OutboxRecord(
                 rs.getObject("id", UUID.class),
                 rs.getObject("aggregate_id", UUID.class),
                 rs.getString("event_type"),
-                rs.getString("payload"), rs.getTimestamp("created_at").toInstant())).stream().findFirst();
+                rs.getString("payload"), rs.getTimestamp("created_at").toInstant(), rs.getInt("attempts"))).stream().findFirst();
     }
 
     @Transactional
-    public void markOutboxPublished(UUID eventId) {
+    public void markOutboxPublished(OutboxRecord record) {
         jdbc.update("""
                 UPDATE outbox_event
                    SET published_at = now(), claimed_until = NULL, last_error = NULL
-                 WHERE id = ?
-                """, eventId);
+                 WHERE id = ? AND attempts = ? AND published_at IS NULL AND parked_at IS NULL
+                """, record.id(), record.attempts());
     }
 
     @Transactional
-    public void markOutboxFailure(UUID eventId, String diagnostic) {
+    public void markOutboxFailure(OutboxRecord record, String diagnostic, boolean terminal) {
         jdbc.update("""
-                UPDATE outbox_event SET claimed_until = NULL, last_error = ?
-                 WHERE id = ? AND published_at IS NULL
-                """, diagnostic.substring(0, Math.min(500, diagnostic.length())), eventId);
+                UPDATE outbox_event SET claimed_until = NULL, last_error = ?,
+                       parked_at = CASE WHEN ? THEN now() ELSE NULL END
+                 WHERE id = ? AND attempts = ? AND published_at IS NULL AND parked_at IS NULL
+                """, diagnostic, terminal, record.id(), record.attempts());
     }
 
     private UUID ensureLocality(String locality) {
@@ -544,8 +551,8 @@ public class ReportRepository {
     private void enqueue(UUID eventId, UUID aggregateId, String eventType, Map<String, ?> payload) {
         try {
             jdbc.update("""
-                    INSERT INTO outbox_event (id, aggregate_id, event_type, payload)
-                    VALUES (?, ?, ?, ?::jsonb)
+                    INSERT INTO outbox_event (id, aggregate_id, event_type, payload, created_at)
+                    VALUES (?, ?, ?, ?::jsonb, clock_timestamp())
                     """, eventId, aggregateId, eventType, objectMapper.writeValueAsString(payload));
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Could not serialize the report event.", exception);
@@ -582,7 +589,7 @@ public class ReportRepository {
 
     public record ImageObject(UUID publisherId, String key, String contentType, ReportStatus status,
                               Instant validUntil, boolean publicDisplay) {}
-    public record OutboxRecord(UUID id, UUID aggregateId, String eventType, String payload, Instant queuedAt) {}
+    public record OutboxRecord(UUID id, UUID aggregateId, String eventType, String payload, Instant queuedAt, int attempts) {}
     public record FailedEventRecord(UUID id, UUID eventId, String payload, int attempts, int unavailableRetries) {}
 
     public enum FailureKind { MALFORMED, UNAVAILABLE, TRANSIENT, PERMANENT }

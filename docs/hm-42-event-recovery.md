@@ -82,3 +82,40 @@ Require each partition to reach the recorded barrier, lag to remain within the a
 Local Kafka is configured for seven days or the partition size limit, whichever truncates first. Search and Analytics retain inbox and resolved quarantine rows for 30 days and open quarantine for 90 days by default. Verify actual settings and retained offsets before each operation. Current durable version ledgers and facts outlive the inbox. Older v2 events cannot overwrite newer state after inbox pruning. Identical equal versions are no-ops. Contradictory equal versions are quarantined. Legacy v1 carries less information and has no comparable aggregate version. Treat replays outside the supported retained window as a reviewed isolated recovery.
 
 n8n may receive eligible business events only after contract and authorization review. Snapshots and unsupported schema versions are excluded by the existing HTTP adapter on live and failed-event paths. The definitive workflow needs a persistent unique key per event and action, a durable execution state and an idempotent downstream side effect or recoverable result. Retain its key for at least the maximum authorized replay and retry window. Reject older operations unless the action can safely prove prior completion. Reports' Kafka inbox alone cannot make a remote side effect exactly once across a crash between the webhook and the local commit. HM-43 implements this in the n8n PostgreSQL `automation` schema; see the [n8n automation runbook](n8n-automation-runbook.md).
+
+## Reports publisher quarantine and replay
+
+Reports V11 adds an outbox parking timestamp without rewriting existing rows. Deploy
+the migration before starting the new publisher. During rollback to an older
+binary, keep the outbox disabled until parked events are resolved. Earlier binaries
+do not filter parked events.
+
+Inspect only event ID, aggregate ID, attempts, timestamps and reason. A contract
+failure is parked immediately. Broker delivery failures are parked after the
+configured maximum attempts (360 by default). Producer acknowledgement can be
+lost, so a replay preserves the original event ID and aggregate key. Consumers
+must continue to deduplicate and reject stale versions.
+
+To replay a transport failure, stop all Reports publishers and wait for any active
+claim to expire. In a reviewed, private database transaction run the following
+statement for exactly one previously inspected event ID. Check that one row was
+returned before committing. Restart the publishers and verify the event ID is
+acknowledged and the projections remain consistent. Invalid contract rows need
+source repair and a reviewed recovery snapshot, rather than automatic replay.
+
+```sql
+UPDATE outbox_event
+   SET parked_at = NULL, claimed_until = NULL, attempts = 0
+ WHERE id = :'event_id'::uuid
+   AND published_at IS NULL AND parked_at IS NOT NULL
+   AND last_error <> 'INVALID_EVENT_CONTRACT'
+   AND (claimed_until IS NULL OR claimed_until < now())
+RETURNING id, aggregate_id;
+```
+
+The service records pending count, parked count, and oldest pending age through
+Micrometer. The application logs REPORTS_OUTBOX_BACKLOG_ALERT when an event is
+parked or the pending age exceeds the configured threshold (120 seconds by
+default), and REPORTS_OUTBOX_BACKLOG_RECOVERED once both conditions clear. Set up a
+private alert route for those markers and verify delivery in the QA outage exercise.
+No monitoring endpoint is exposed by this change.

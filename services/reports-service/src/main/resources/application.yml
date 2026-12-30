@@ -32,6 +32,10 @@ spring:
       properties:
         enable.idempotence: true
         max.in.flight.requests.per.connection: 5
+        # Keep broker delivery inside the outbox claim even if the acknowledgement wait elapses.
+        max.block.ms: 10000
+        request.timeout.ms: 10000
+        delivery.timeout.ms: 30000
   rabbitmq:
     addresses: ${RABBITMQ_URL:amqp://localhost:5672}
     publisher-confirm-type: correlated
