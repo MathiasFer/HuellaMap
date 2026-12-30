@@ -22,6 +22,7 @@ import urllib.parse
 import urllib.request
 
 SERVICES = ("identity-service", "reports-service", "search-service", "analytics-service")
+EXTENDED = {"scraper-service", "enrichment-service", "deduplication-service", "map-service", "organization-service"}
 REQUIRED_JOBS = ("Unit Tests", "Functional Tests", "Load Tests", "End-to-End Tests")
 SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -37,28 +38,61 @@ def digest(path):
 def image_id(archive):
     """Config digest of a `docker save` archive (legacy and OCI layouts) = the image ID."""
     with tarfile.open(archive) as tar:
-        manifest = json.load(tar.extractfile("manifest.json"))
-    if len(manifest) != 1:
-        raise ValueError(f"{archive.name} must contain exactly one image")
-    config = manifest[0]["Config"]
-    match = re.search(r"([0-9a-f]{64})(\.json)?$", config)
-    if not match:
-        raise ValueError(f"{archive.name} has no content-addressed config")
-    return "sha256:" + match.group(1)
+        if "manifest.json" in tar.getnames():
+            manifest = json.load(tar.extractfile("manifest.json"))
+            if len(manifest) != 1:
+                raise ValueError(f"{archive.name} must contain exactly one image")
+            config = manifest[0]["Config"]
+        else:
+            def blob(descriptor):
+                digest = descriptor["digest"]
+                if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                    raise ValueError(f"{archive.name} has an invalid OCI descriptor digest")
+                name = "blobs/sha256/" + digest.split(":", 1)[1]
+                member = tar.getmember(name)
+                if not member.isfile() or member.size != descriptor["size"]:
+                    raise ValueError(f"{archive.name} has an invalid OCI blob")
+                with tar.extractfile(member) as stream:
+                    data = stream.read()
+                if hashlib.sha256(data).hexdigest() != digest.split(":", 1)[1]:
+                    raise ValueError(f"{archive.name} OCI blob does not match its digest")
+                return data
+
+            index = json.load(tar.extractfile("index.json"))
+            if len(index["manifests"]) != 1:
+                raise ValueError(f"{archive.name} must contain exactly one image")
+            manifest = json.loads(blob(index["manifests"][0]))
+            configuration = blob(manifest["config"])
+            return "sha256:" + hashlib.sha256(configuration).hexdigest()
+        match = re.search(r"([0-9a-f]{64})(\.json)?$", config)
+        if not match:
+            raise ValueError(f"{archive.name} has no content-addressed config")
+        member = tar.getmember(config)
+        if not member.isfile():
+            raise ValueError(f"{archive.name} image config must be a regular file")
+        with tar.extractfile(member) as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual != match.group(1):
+            raise ValueError(f"{archive.name} image config does not match its digest")
+    return "sha256:" + actual
 
 
 def record(directory, tree, head, base):
     if not all(SHA.fullmatch(value) for value in (tree, head, base)):
         raise ValueError("tree, head and base must be full SHA-1 identifiers")
     images = {}
-    for service in SERVICES:
+    for service in (*SERVICES, *sorted(EXTENDED)):
         archive = directory / "images" / f"{service}.tar"
         if not archive.exists():
             continue
         images[service] = {"image_id": image_id(archive), "archive_sha256": digest(archive)}
     if "identity-service" not in images:
         raise ValueError("The candidate must include Identity")
+    if {p.stem for p in (directory / "images").glob("*.tar")} != set(images):
+        raise ValueError("Unexpected image archive in candidate")
     fingerprints = directory / "build-inputs.json"
+    if set(images) & EXTENDED and not fingerprints.is_file():
+        raise ValueError("Extended candidate requires verified image fingerprints")
     if fingerprints.exists():
         inputs = json.loads(fingerprints.read_text(encoding="utf-8"))
         if set(inputs) != set(images) or any(not re.fullmatch("[a-f0-9]{64}", key) for key in inputs.values()):
@@ -76,12 +110,14 @@ def record(directory, tree, head, base):
 def verify_archives(directory):
     candidate = json.loads((directory / "candidate.json").read_text(encoding="utf-8"))
     images = set(candidate["images"])
-    if "identity-service" not in images or not images <= set(SERVICES):
+    if "identity-service" not in images or not images <= set(SERVICES) | EXTENDED:
         raise ValueError("Candidate requires Identity and can include only recognized services")
     if set(p.stem for p in (directory / "images").glob("*.tar")) != images:
         raise ValueError("Candidate archive scope differs from its manifest")
     for service, entry in candidate["images"].items():
         archive = directory / "images" / f"{service}.tar"
+        if service in EXTENDED and not re.fullmatch(r"[0-9a-f]{64}", entry.get("build_inputs_sha256", "")):
+            raise ValueError(f"Missing input provenance for {service}")
         if digest(archive) != entry["archive_sha256"] or image_id(archive) != entry["image_id"]:
             raise ValueError(f"{service} archive does not match candidate.json")
     web = directory / "frontend.tgz"
@@ -93,6 +129,8 @@ def verify_archives(directory):
 
 def verify_run(directory, pages, attempt, tree, head):
     candidate = verify_archives(directory)
+    if set(candidate["images"]) & EXTENDED:
+        raise ValueError("Extended service scope lacks protected Load and End-to-End evidence")
     if candidate["tree"] != tree or candidate["head_sha"] != head:
         raise ValueError("Candidate evidence was produced for a different tree or pull request head")
     jobs = [job for page in pages for job in page["jobs"]]

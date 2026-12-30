@@ -1,0 +1,44 @@
+# Local integration scenarios and release evidence
+
+Owner handoff for HM-65 (#203), HM-66 (#204), HM-74 (#212) and HM-76 (#214). The commands below exercise existing suites. These are local functional rehearsals. They cannot satisfy protected Load or End-to-End evidence.
+
+| Rehearsal | Existing entry point | What it establishes |
+|---|---|---|
+| External ingress and outbox | python scripts/new-service-ci.py functional scraper-service --scenario external-scraper | Synthetic posts, transaction boundaries, stable event delivery and handling of an unrouteable message. |
+| Enrichment retries and DLQ | python scripts/new-service-ci.py functional enrichment-service --scenario enrichment-recovery | Real RabbitMQ retry, terminal reason and recovery from lost acknowledgements with the existing synthetic provider. |
+| Assessment delivery and native feed | python scripts/new-service-ci.py functional deduplication-service --scenario deduplication-delivery | Broker-to-broker assessment, retained message identity on failure and native Kafka input. |
+| Native lifecycle | python scripts/new-service-ci.py functional reports-service --scenario reports-lifecycle | Existing HM-41 producer and actual Search and Analytics consumers over Kafka. Uses Maven Wrapper and local Testcontainers. |
+| Map | python scripts/new-service-ci.py functional map-service --scenario geographic-projection | Existing Map IT cases for moves, closures, ordering and quarantine. Run when PR #235 is in the reviewed tree. An absent service is an explicit error. |
+| Organization batch and export | Pending HM-71 | Select tests only after its implementation and contracts are reviewable. Verify authorization, partial batch replay, idempotent results and filtered export. |
+
+Run each Python service's unit command first in its environment to install its test dependencies. The rehearsals use local endpoints and disposable data. Preserve the fixtures and isolation of each original suite.
+
+## HM-65 and HM-74 — Business E2E
+
+Extend the existing Reports browser and QA integration harness. Use its authenticated report creation and cleanup rather than duplicating login or reports API helpers. Evidence must show:
+
+- Direct publication with assisted fields, location and owner. Poll the real listing and Search, then Map and Analytics where implemented. Retain timestamps and capture browser artifacts on failure.
+- External publication from a sanitized Scraper fixture through Enrichment and Deduplication to Reports. Inject a recoverable broker failure and a terminal message using the existing service fixtures and confirmed replay. Assert one persisted publication and its appearance in the real projections. This remains pending the Reports assessment consumer and publication policy. A successful assessment alone is not publication.
+- Organization bulk publication and filtered export with an authorized organization identity. Check denied access using a second organization and verify safe retry and cleanup. This remains pending HM-71.
+- Run the complete flows three times locally and once against the rebuilt QA environment when separately authorized. Capture business results, timestamps, scope and cleanup for the exact candidate.
+
+## HM-66 and HM-76 — Load and recovery
+
+Reuse tests/load/reports-api.js and tests/load/analytics-api.js. Run against a prepared local candidate, with 50 VUs for two minutes, and export each k6 summary. Use the existing organization token for Analytics without logging it. Record the profile and measured p95 and failure rate. Keep the current promotion thresholds; the optional 500 ms Analytics stress profile is separate. Search, Map and Organization require actual route-specific test coverage before their load scope can be credited.
+
+Reuse the reconstruction validator and the existing Kafka and projection retry cases for the recovery runbook. A protected resilience run must demonstrate continued Reports publication during a consumer outage, recovered Search and Map projections and no restored-data mismatches. Keep those claims pending until runtime evidence exists.
+
+Use a verified localhost origin from the existing candidate stack. With BASE_URL set to that origin, run the existing scripts:
+
+    k6 run --vus 50 --duration 2m --summary-export reports-load.json tests/load/reports-api.js
+    k6 run --vus 50 --duration 2m --summary-export analytics-load.json tests/load/analytics-api.js
+
+Supply Analytics TOKEN through the local process environment, never on the command line. Treat a missing token or an unreachable endpoint as a blocked run.
+
+## Evidence boundary
+
+Do not merge local rehearsal results into approved release evidence. Bind real Unit, Functional, Load and End-to-End runs to the exact merge tree, tested archives, manifest and workflow attempt. Preserve unaffected digests and existing environment approvals. Any missing flow keeps promotion of the extended scope blocked.
+
+## Local validation recorded
+
+Scraper, Enrichment and Deduplication passed three selected functional cases each on disposable local dependencies. Map passed three Testcontainers cases from the isolated PR #235 snapshot at a4b7e91. The Map source did not enter the HM-58 branch. These results are scoped integration evidence, not a joint business-flow run. Reports passed its existing Kafka lifecycle integration test against locally packaged Search and Analytics (one test, zero skips).
