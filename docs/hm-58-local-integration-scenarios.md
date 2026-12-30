@@ -76,3 +76,28 @@ Reports and Analytics reuse the [local baseline recorded in HM-66](https://githu
 ## Local validation recorded
 
 Scraper, Enrichment and Deduplication passed three selected functional cases each on disposable local dependencies. Map passed three Testcontainers cases from the isolated PR #235 snapshot at a4b7e91. The Map source did not enter the HM-58 branch. These results are scoped integration evidence, not a joint business-flow run. Reports passed its existing Kafka lifecycle integration test against locally packaged Search and Analytics (one test, zero skips).
+
+## Candidate of nine services, local run of 2026-12-30
+
+On the images that `candidate-images.py` built from `1db2ee7`, with `scripts/candidate-stack.sh`. One Windows computer with 7.6 GB for Docker. This is a rehearsal, not
+release evidence.
+
+**Business flows** (`tests/e2e/test_integrated_services_e2e.py`): three consecutive runs, 35 checks each, in 44, 48 and 48 seconds.
+
+| Flow | Result |
+|---|---|
+| Direct | Creation, edit and closure reach Search and Map. Another account cannot edit |
+| External collection | Three posts cross Scraper, Enrichment, Deduplication and Reports. With the test model, all wait for a person |
+| External publication | Exact duplicate, related case, source added, publication and withdrawal by an administrator. It starts from valid `post.enriched` events |
+| Organization | Approval, 40 rows with 2 wrong ones, safe repetition, filtered export and refusals |
+
+**Load** (`tests/load/new-services.sh`), with 5000 complete reports:
+
+| Profile | Requests | p95 | Failures |
+|---|---:|---:|---:|
+| Search, 50 VUs / 2 min | 5,867 | 40 ms | 0 |
+| Map, 50 VUs / 2 min | 5,917 | 48 ms | 0 |
+| Organization, 50 VUs / 2 min, a new organization without batches | 5,950 | 25 ms | 0 |
+| 50 posts from the Scraper to their assessment | | 13.8 s in total | 0 dead letters |
+
+The existing load of Identity, Reports and Analytics and the browser flows were not repeated on this stack. They run in the same workflow.
