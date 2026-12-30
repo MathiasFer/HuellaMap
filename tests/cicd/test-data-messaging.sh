@@ -71,7 +71,7 @@ messaging
 RUN
 SETUP
 
-inside -c 'bash /opt/huellamap/messaging-only.sh >/tmp/log 2>&1 || { cat /tmp/log; docker logs --tail 30 huellamap-rabbitmq; docker logs --tail 5 huellamap-mongodb; docker logs --tail 5 huellamap-proxy; exit 1; }' || fail "first start"
+inside -c 'bash /opt/huellamap/messaging-only.sh >/tmp/log 2>&1 || { cat /tmp/log; docker logs --tail 30 huellamap-mqtt; docker inspect -f "{{json .State}} {{json .HostConfig.Ulimits}}" huellamap-mqtt; docker exec huellamap-mqtt sh -c "id; ulimit -n; cat /etc/hosts; ls -ln /tls /access"; docker logs --tail 30 huellamap-rabbitmq; docker logs --tail 5 huellamap-mongodb; docker logs --tail 5 huellamap-proxy; exit 1; }' || fail "first start"
 pass "RabbitMQ, MongoDB and the credentials start"
 inside -c '. /opt/huellamap/functions.sh; verify_messaging' || fail "connections"
 
