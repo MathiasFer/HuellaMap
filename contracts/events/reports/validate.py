@@ -44,6 +44,12 @@ def validate_negative_cases():
         event = load(ROOT / "v2" / "created.json")
         mutate(event["payload"])
         assert not validator.is_valid(event)
+    external = load(ROOT / "v2" / "created-external.json")
+    for origin in (None, {"kind": "EXTERNAL"}, {"kind": "NATIVE", "postId": external["aggregateId"]},
+                   {"kind": "EXTERNAL", "postId": "invalid"},
+                   {"kind": "EXTERNAL", "postId": external["aggregateId"], "email": "synthetic"}):
+        external["payload"]["origin"] = origin
+        assert not validator.is_valid(external)
     closure = load(ROOT / "v2" / "closed.json")
     closure["payload"].pop("closedAt")
     assert not validator.is_valid(closure)
