@@ -169,9 +169,10 @@ def check_analytics_access(analytics_base, user_token, month, locality):
     print("PASS: Analytics rejects anonymous requests (401) and accepts a USER (200)")
 
 
-def check_same_figures(analytics_base, user_token, expected, month, locality):
+def check_same_figures(analytics_base, user_token, org_token, month, locality):
+    expected, _ = published_summary(analytics_base, org_token, month, locality)
     body, _ = published_summary(analytics_base, user_token, month, locality)
-    if body is None or body["data"] != expected["data"] or body["privacy"] != expected["privacy"]:
+    if body is None or expected is None or body["data"] != expected["data"] or body["privacy"] != expected["privacy"]:
         raise AssertionError("A USER does not receive the same figures as an ORGANIZATION user.")
     print("PASS: a USER receives the same figures and the same privacy protection")
 
@@ -284,7 +285,7 @@ def run():
         observed = check_analytics_counts(analytics_base, org_tokens["access_token"], month, locality, closed=False)
         quarantine_before = observed["dataStatus"].get("openQuarantine") or 0
         print(f"PASS: Analytics counts exactly {COHORT} new reports for the ORGANIZATION user")
-        check_same_figures(analytics_base, user_tokens["access_token"], observed, month, locality)
+        check_same_figures(analytics_base, user_tokens["access_token"], org_tokens["access_token"], month, locality)
 
         check_web(origin, nonce, month, locality, org)
         check_versions(origin, search_base, owner, ids[0], nonce)

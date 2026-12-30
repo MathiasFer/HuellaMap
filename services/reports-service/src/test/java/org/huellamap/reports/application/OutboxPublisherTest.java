@@ -50,4 +50,28 @@ class OutboxPublisherTest {
         verify(repository).markOutboxFailure(eventId, "ExecutionException");
         verify(repository).markOutboxPublished(eventId);
     }
+
+    @Test
+    void sendsEverythingPendingInOneRunAndStopsAtAFailure() {
+        var repository = mock(ReportRepository.class);
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, String> kafka = mock(KafkaTemplate.class);
+        var row = new ReportRepository.OutboxRecord(UUID.randomUUID(), UUID.randomUUID(), "ReportCreated",
+                "{\"schemaVersion\":1}", Instant.parse("2026-12-01T10:15:01Z"));
+        when(kafka.send(anyString(), anyString(), anyString())).thenReturn(CompletableFuture.completedFuture(null));
+        var publisher = new OutboxPublisher(repository, kafka, new ObjectMapper().registerModule(new JavaTimeModule()), "reports.events");
+
+        when(repository.claimOutboxRecord()).thenReturn(Optional.of(row), Optional.of(row), Optional.of(row), Optional.empty());
+        publisher.publishPending();
+        verify(kafka, times(3)).send(anyString(), anyString(), anyString());
+
+        when(repository.claimOutboxRecord()).thenReturn(Optional.of(row));
+        publisher.publishPending();
+        verify(kafka, times(3 + OutboxPublisher.MAXIMUM_PER_RUN)).send(anyString(), anyString(), anyString());
+
+        when(kafka.send(anyString(), anyString(), anyString()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("synthetic failure")));
+        publisher.publishPending();
+        verify(kafka, times(4 + OutboxPublisher.MAXIMUM_PER_RUN)).send(anyString(), anyString(), anyString());
+    }
 }

@@ -74,7 +74,8 @@ A failed message is tried 5 times, after 10, 30, 90 and 270 seconds, and keeps i
 
 - [ ] HM-54 (#192): approval of `post.assessed` and of `payload.origin`. HM-53 (#191): final names of the queues.
 - [ ] Definition of an authorized photo, and its private delivery.
-- [ ] HM-73 (#211): screens for the `ADMIN`, and the source in the lists. Today only the detail of a report shows it.
+- [x] HM-73 (#211): screens for the `ADMIN`.
+- [ ] The source in the lists needs a change in the API. Today only the detail of a report shows it.
 - [ ] HM-68 (#206): routes of the gateway, broker and variables. The HTTP API does not publish the administration routes today.
 - [ ] Deduplication does not learn that an external report was closed or withdrawn.
 - [ ] End to end with the real Scraper, Enrichment and Deduplication.
