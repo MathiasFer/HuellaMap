@@ -7,7 +7,7 @@ import threading
 import uuid
 from http.server import HTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -114,6 +114,17 @@ def assert_photo(page, selector):
     )
 
 
+def wait_until_listed(page, report_id, marker):
+    """The listing comes from Search, which receives a new report a few seconds after Reports saves it."""
+    query = urlencode({"q": marker, "page": 0, "size": 20})
+    for _ in range(60):
+        response = page.request.get(f"{FRONTEND}/api/search/reports?{query}")
+        if response.ok and any(item["id"] == report_id for item in response.json()["items"]):
+            return
+        page.wait_for_timeout(500)
+    raise AssertionError("The new report did not reach Search in 30 seconds.")
+
+
 def assert_no_overflow(page):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
@@ -153,6 +164,7 @@ def run():
             owner.wait_for_function("() => [...document.images].some(img => img.src.startsWith('blob:') && img.naturalWidth > 0)")
             assert anonymous.request.get(FRONTEND + image_path(private) + "/public-url").status == 404
 
+            wait_until_listed(anonymous, public["id"], marker)
             for width in (1280, 360):
                 anonymous.set_viewport_size({"width": width, "height": 800})
                 anonymous.goto(FRONTEND + "/reports")
