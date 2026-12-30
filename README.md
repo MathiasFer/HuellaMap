@@ -61,8 +61,10 @@ Terraform defines the target platform in `infrastructure/terraform/stacks/clean-
 | Restore validation, integrity checks and recovery evidence | [Reconstruction validation](docs/hm-57-reconstruction-validation.md) |
 | Public certificate renewal and recovery | [Certificate operations](docs/hm-45-domain-certificate-operations.md) |
 | Private PostgreSQL access without inbound SSH | [SSM database access](docs/hm-56-private-database-access.md) |
-| RabbitMQ dead-letter handling | [Messaging handoff](docs/hm-59-hm-60-messaging-handoff.md) |
+| RabbitMQ dead-letter handling | [RabbitMQ operations](infrastructure/rabbitmq/README.md#operations) |
 | Kafka replay and projection recovery | [Event recovery](docs/hm-42-event-recovery.md) |
+
+Reviewer, date and result of each one: [runbook reviews](docs/runbook-reviews.md).
 
 ## CI/CD and branch strategy
 

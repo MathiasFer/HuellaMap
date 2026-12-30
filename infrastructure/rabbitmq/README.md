@@ -13,7 +13,7 @@ docker compose exec -T rabbitmq rabbitmqctl import_definitions /tmp/hm53.json
 docker compose exec -T rabbitmq rabbitmqctl list_queues --formatter=json name messages_ready messages_unacknowledged
 ```
 
-The Compose broker has no published ports and uses an internal network. Attach authorized local workers to that network, or run a local test client in the broker network namespace using loopback. Use a fresh project for the integration test. Run `test_broker.py` with Pika installed and `AMQP_URL` pointing to the disposable local broker. The tests exercise actual RabbitMQ confirms, delays, manual acknowledgements, on-disk deduplication, and successful and rejected dead-letter replay. The single local quorum member does not establish availability guarantees.
+The Compose broker has no published ports and uses an internal network. Attach authorized local workers to that network, or run a local test client in the broker network namespace using loopback. Use a fresh project for the integration test. The network has no internet access, so install Pika before the client joins it. Run `test_broker.py` with Pika installed and `AMQP_URL` pointing to the disposable local broker. The tests exercise actual RabbitMQ confirms, delays, manual acknowledgements, on-disk deduplication, and successful and rejected dead-letter replay. The single local quorum member does not establish availability guarantees.
 
 ## Provisional routing under namespace local
 
