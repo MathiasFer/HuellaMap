@@ -93,9 +93,11 @@ application instance.
   is not in public answers, events or logs. The history says that the report came from a batch.
 - **Errors.** `{"code": …, "errors": [{"field": …, "code": …}]}`, never with the value.
 
-Pending: the role and the service account in Keycloak with the `reports-service` audience (HM-68), which are not in the realm
-file. The HTTP API does not list this route. **The nginx of the platform forwards every path below `/api/reports/`, so there it
-must be blocked for the public.** It is still protected by the role.
+**The route is not public.** The nginx of the platform and the public load balancer answer 404, and the HTTP API does not list it.
+The role protects it also inside the network.
+
+Pending: the role and the service account in Keycloak with the `reports-service` audience, and the internal address that the
+Organization Service uses (HM-68). They are not in the realm file.
 
 ## Images and optional Groq vision
 

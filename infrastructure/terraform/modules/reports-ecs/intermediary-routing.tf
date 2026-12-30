@@ -22,6 +22,24 @@ resource "aws_lb_target_group" "intermediary_api" {
   depends_on = [terraform_data.guard]
 }
 
+# Internal operation of the Organization Service (HM-81). It answers before the rule that publishes /api/reports/*.
+resource "aws_lb_listener_rule" "internal_operation" {
+  for_each     = { for key, route in local.intermediary_routes : key => route if route.forward }
+  listener_arn = each.value.public_listener_arn
+  priority     = 239
+
+  action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      status_code  = "404"
+    }
+  }
+  condition {
+    path_pattern { values = ["/api/reports/organization-reports*"] }
+  }
+}
+
 resource "aws_lb_listener_rule" "intermediary_public" {
   for_each     = local.intermediary_routes
   listener_arn = each.value.public_listener_arn
