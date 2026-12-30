@@ -99,19 +99,38 @@ class ReuseTests(unittest.TestCase):
     def test_config_digest_is_verified_from_archive_bytes(self):
         config = b'{"architecture":"amd64"}'
         digest = hashlib.sha256(config).hexdigest()
-        name = f"blobs/sha256/{digest}"
         archive = Path("scraper.tar")
-        for content in (config, config + b" "):
+
+        def write(members):
             with tarfile.open(archive, "w") as tar:
-                for member, data in [(name, content), ("manifest.json", json.dumps([{"Config": name}]).encode())]:
+                for member, data in members.items():
                     entry = tarfile.TarInfo(member)
                     entry.size = len(data)
                     tar.addfile(entry, io.BytesIO(data))
-            if content == config:
+
+        for name in (f"{digest}.json", f"blobs/sha256/{digest}"):
+            with self.subTest(config_path=name):
+                metadata = json.dumps([{"Config": name}]).encode()
+                write({name: config, "manifest.json": metadata})
                 self.assertEqual(evidence.image_id(archive), "sha256:" + digest)
-            else:
+                write({name: config + b" ", "manifest.json": metadata})
                 with self.assertRaisesRegex(ValueError, "config does not match"):
                     evidence.image_id(archive)
+
+        config_desc = {"digest": "sha256:" + digest, "size": len(config)}
+        manifest = json.dumps({"config": config_desc}).encode()
+        manifest_digest = hashlib.sha256(manifest).hexdigest()
+        manifest_desc = {"digest": "sha256:" + manifest_digest, "size": len(manifest)}
+        members = {
+            "index.json": json.dumps({"manifests": [manifest_desc]}).encode(),
+            f"blobs/sha256/{manifest_digest}": manifest,
+            f"blobs/sha256/{digest}": config,
+        }
+        write(members)
+        self.assertEqual(evidence.image_id(archive), "sha256:" + digest)
+        write({**members, f"blobs/sha256/{digest}": b"x" + config[1:]})
+        with self.assertRaisesRegex(ValueError, "OCI blob does not match"):
+            evidence.image_id(archive)
 
     def test_existing_gate_success_cannot_approve_extended_artifacts(self):
         candidate = {"images": {"identity-service": {}, "scraper-service": {}}, "tree": "a" * 40, "head_sha": "b" * 40}

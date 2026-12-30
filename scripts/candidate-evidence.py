@@ -38,11 +38,33 @@ def digest(path):
 def image_id(archive):
     """Config digest of a `docker save` archive (legacy and OCI layouts) = the image ID."""
     with tarfile.open(archive) as tar:
-        manifest = json.load(tar.extractfile("manifest.json"))
-        if len(manifest) != 1:
-            raise ValueError(f"{archive.name} must contain exactly one image")
-        config = manifest[0]["Config"]
-        match = re.search(r"([0-9a-f]{64})(\\.json)?$", config)
+        if "manifest.json" in tar.getnames():
+            manifest = json.load(tar.extractfile("manifest.json"))
+            if len(manifest) != 1:
+                raise ValueError(f"{archive.name} must contain exactly one image")
+            config = manifest[0]["Config"]
+        else:
+            def blob(descriptor):
+                digest = descriptor["digest"]
+                if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                    raise ValueError(f"{archive.name} has an invalid OCI descriptor digest")
+                name = "blobs/sha256/" + digest.split(":", 1)[1]
+                member = tar.getmember(name)
+                if not member.isfile() or member.size != descriptor["size"]:
+                    raise ValueError(f"{archive.name} has an invalid OCI blob")
+                with tar.extractfile(member) as stream:
+                    data = stream.read()
+                if hashlib.sha256(data).hexdigest() != digest.split(":", 1)[1]:
+                    raise ValueError(f"{archive.name} OCI blob does not match its digest")
+                return data
+
+            index = json.load(tar.extractfile("index.json"))
+            if len(index["manifests"]) != 1:
+                raise ValueError(f"{archive.name} must contain exactly one image")
+            manifest = json.loads(blob(index["manifests"][0]))
+            configuration = blob(manifest["config"])
+            return "sha256:" + hashlib.sha256(configuration).hexdigest()
+        match = re.search(r"([0-9a-f]{64})(\.json)?$", config)
         if not match:
             raise ValueError(f"{archive.name} has no content-addressed config")
         member = tar.getmember(config)
