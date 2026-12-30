@@ -49,13 +49,18 @@ def validate_negative_cases():
     assert not validator.is_valid(closure)
 
 
-for directory in ("v1", "v2", "webhook"):
-    Draft202012Validator.check_schema(load(ROOT / directory / "schema.json"))
-    for fixture in sorted((ROOT / directory).glob("*.json")):
-        if fixture.name != "schema.json":
-            validate(load(fixture), directory)
-validate_negative_cases()
-for capture in sys.argv[1:]:
-    for line in Path(capture).read_text(encoding="utf-8").splitlines():
-        validate(json.loads(line), "v2")
-print("Canonical event schemas and examples validated.")
+def main(captures=()):
+    for directory in ("v1", "v2", "webhook"):
+        Draft202012Validator.check_schema(load(ROOT / directory / "schema.json"))
+        for fixture in sorted((ROOT / directory).glob("*.json")):
+            if fixture.name != "schema.json":
+                validate(load(fixture), directory)
+    validate_negative_cases()
+    for capture in captures:
+        for line in Path(capture).read_text(encoding="utf-8").splitlines():
+            validate(json.loads(line), "v2")
+    print("Canonical event schemas and examples validated.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

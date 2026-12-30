@@ -141,7 +141,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install jsonschema
-          if [[ -f contracts/events/reports/validate.py ]]; then python3 contracts/events/reports/validate.py; fi
+          if [[ -f contracts/events/validate.py ]]; then
+            python3 contracts/events/validate.py
+          elif [[ -f contracts/events/reports/validate.py ]]; then
+            python3 contracts/events/reports/validate.py
+          fi
           java=$(for svc in reports-service search-service analytics-service; do
             if [[ -f "services/$svc/Dockerfile" ]]; then echo "$svc"; fi
           done | jq -Rsc 'split("\n") | map(select(length > 0))')
