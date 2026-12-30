@@ -3,12 +3,12 @@ import { check } from "k6";
 
 const baseUrl = (__ENV.BASE_URL || "").replace(/\/+$/, "");
 if (!baseUrl) {
-  throw new Error("BASE_URL must point to the deployed HuellaMap QA host.");
+  throw new Error("BASE_URL must point to the intended HuellaMap test host.");
 }
 
 export const options = {
-  vus: 20,
-  duration: "60s",
+  vus: Number(__ENV.VUS || 20),
+  duration: __ENV.DURATION || "60s",
   thresholds: {
     http_req_duration: ["p(95)<1000"],
     http_req_failed: ["rate<0.01"],
