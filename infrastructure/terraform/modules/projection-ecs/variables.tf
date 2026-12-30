@@ -12,6 +12,7 @@ variable "config" {
     image_digest         = string
     execution_role_arn   = string
     database_user        = string
+    external_migrations  = optional(bool, false)
     database_secret_arn  = string
     kafka_bootstrap      = string
     consumer_enabled     = optional(bool, false)

@@ -4,6 +4,7 @@ variable "projection_ecs" {
     execution_role_arn   = string
     database_user        = string
     database_secret_arn  = string
+    external_migrations  = optional(bool, false)
     kafka_bootstrap      = string
     cors_origins         = set(string)
     expose               = optional(bool, false)
@@ -57,6 +58,9 @@ resource "terraform_data" "projection_guard" {
     precondition {
       condition = alltrue([
         for service, config in var.projection_ecs :
+        (config.external_migrations == (service == "search" && try(var.database_bootstrap.search_role_isolation, false))) &&
+        (!config.external_migrations || (var.environment == "qa" && config.database_user == "search_runtime" &&
+        endswith(config.database_secret_arn, ":parameter/${var.project_name}/qa/search/db-password"))) &&
         contains(keys(var.ecr_repositories), "${service}-service") &&
         startswith(config.database_secret_arn, "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/${var.environment}/${service}/") &&
         (service != "search" || try(startswith(config.elasticsearch_secret, "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/${var.environment}/search/"), false)) &&
@@ -65,7 +69,7 @@ resource "terraform_data" "projection_guard" {
         )) &&
         startswith(config.execution_role_arn, "arn:aws:iam::${var.expected_account_id}:role/")
       ])
-      error_message = "Provision each ECR repository and use only same-account, service-scoped SSM and execution role references."
+      error_message = "Provision each ECR repository and use only same-account, service-scoped SSM and execution role references. Isolated Search requires its runtime login and external migrations."
     }
   }
 }
