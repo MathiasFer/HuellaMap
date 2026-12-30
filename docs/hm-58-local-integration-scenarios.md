@@ -22,6 +22,8 @@ Extend the existing Reports browser and QA integration harness. Use its authenti
 - Organization bulk publication and filtered export with an authorized organization identity. Check denied access using a second organization and verify safe retry and cleanup. This remains pending HM-71.
 - Run the complete flows three times locally and once against the rebuilt QA environment when separately authorized. Capture business results, timestamps, scope and cleanup for the exact candidate.
 
+[HM-73 PR #257](https://github.com/MathiasFer/HuellaMap/pull/257) records nine successful local business flows with the real services and Keycloak, including the updated Search propagation wait and Analytics comparison. Reuse that run for local functional evidence. The issue-specific repeated runs and the reconstructed QA candidate still need their own recorded evidence.
+
 ## HM-66 and HM-76 — Load and recovery
 
 Reuse tests/load/reports-api.js and tests/load/analytics-api.js. Run against a prepared local candidate, with 50 VUs for two minutes, and export each k6 summary. Use the existing organization token for Analytics without logging it. Record the profile and measured p95 and failure rate. Keep the current promotion thresholds; the optional 500 ms Analytics stress profile is separate. Search, Map and Organization require actual route-specific test coverage before their load scope can be credited.
@@ -47,6 +49,10 @@ Run in a dedicated disposable Compose project after the functional integration o
 | Restore to a fresh local stack | Use the existing reconstruction validator against the dedicated synthetic backup. | Execute the smoke subset and compare backup and restored snapshots for zero mismatches. |
 
 Keep timestamped readiness, request and projection results and the exact candidate identity. Compare 50 VU / two-minute load runs to HM-66 using the same endpoint mix, seeded data and pacing. HM-76 requires p95 below 500 ms, failure rate below 1%, and no p95 regression above 20%, or the stricter thresholds already configured for the release. Repeat the fault cases and restore smoke in rebuilt QA only with separate runtime authorization.
+
+The focused Map integration test passed against Kafka 3.9.0 and PostGIS. While the listener was stopped, two deliveries for the same report waited on the topic. After restart, the public API showed one report and PostgreSQL recorded one projection row.
+
+The shared synthetic Reports database was locally dumped and restored into a temporary PostgreSQL database. The ordered row counts and checksums matched for all 503 reports and 548 outbox events. The temporary database was then removed. This checks the logical database copy. The full reconstruction smoke still requires QA evidence.
 
 ## Evidence boundary
 
