@@ -9,7 +9,7 @@ import {
 } from './analyticsCriteria'
 import { bucketLabel, formatCount, formatHours, formatPercentage, formatPeriod, formatRate, WITHHELD_LABEL } from './analyticsFormat'
 import { canViewAnalytics, hasAnalyticsAudience, tokenAudiences, tokenRealmRoles } from '../auth/accessClaims'
-import { ADMIN_TOKEN, dashboardFixture, fakeToken, ORGANIZATION_TOKEN, USER_TOKEN } from './testFixtures'
+import { ADMIN_TOKEN, dashboardFixture, fakeToken, ORGANIZATION_TOKEN, TOKEN_WITHOUT_ROLE, USER_TOKEN, USER_WITHOUT_AUDIENCE } from './testFixtures'
 import { ApiError, getAnalyticsDashboard } from '../api'
 import { getAccessToken } from '../auth'
 
@@ -80,15 +80,16 @@ describe('analytics formatting', () => {
 describe('access claims', () => {
   it('reads realm roles and audiences from the access token', () => {
     expect(tokenRealmRoles(ORGANIZATION_TOKEN)).toEqual(['USER', 'ORGANIZATION'])
-    expect(tokenAudiences(USER_TOKEN)).toEqual(['reports-service'])
+    expect(tokenAudiences(USER_WITHOUT_AUDIENCE)).toEqual(['reports-service'])
     expect(hasAnalyticsAudience(ADMIN_TOKEN)).toBe(true)
-    expect(hasAnalyticsAudience(USER_TOKEN)).toBe(false)
+    expect(hasAnalyticsAudience(USER_WITHOUT_AUDIENCE)).toBe(false)
   })
 
-  it('offers analytics only to ADMIN and ORGANIZATION', () => {
+  it('offers analytics to the three roles and to nobody else', () => {
     expect(canViewAnalytics(ADMIN_TOKEN)).toBe(true)
     expect(canViewAnalytics(ORGANIZATION_TOKEN)).toBe(true)
-    expect(canViewAnalytics(USER_TOKEN)).toBe(false)
+    expect(canViewAnalytics(USER_TOKEN)).toBe(true)
+    expect(canViewAnalytics(TOKEN_WITHOUT_ROLE)).toBe(false)
     expect(canViewAnalytics(fakeToken({ realm_access: { roles: 'ADMIN' } }))).toBe(false)
     expect(canViewAnalytics('not-a-jwt')).toBe(false)
     expect(canViewAnalytics(undefined)).toBe(false)

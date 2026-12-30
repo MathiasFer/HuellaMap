@@ -3,7 +3,7 @@
  * the token signature is not verified here, and every service authorizes each request itself.
  */
 
-export const ANALYTICS_ROLES = ['ADMIN', 'ORGANIZATION'] as const
+export const ANALYTICS_ROLES = ['USER', 'ORGANIZATION', 'ADMIN'] as const
 export const ANALYTICS_AUDIENCE = 'analytics-service'
 /** Optional Keycloak client scope that adds the analytics-service audience (HM-44). */
 export const ANALYTICS_SCOPE: string = import.meta.env.VITE_ANALYTICS_OIDC_SCOPE || 'analytics-service-audience'

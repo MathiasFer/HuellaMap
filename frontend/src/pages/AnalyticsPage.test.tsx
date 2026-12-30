@@ -13,6 +13,8 @@ import {
   NOTICE,
   ORGANIZATION_TOKEN,
   ORGANIZATION_WITHOUT_AUDIENCE,
+  TOKEN_WITHOUT_ROLE,
+  USER_WITHOUT_AUDIENCE,
   USER_TOKEN,
 } from '../analytics/testFixtures'
 import AnalyticsPage from './AnalyticsPage'
@@ -89,14 +91,14 @@ describe('analytics access', () => {
     expect(screen.queryByRole('link', { name: 'Estadísticas' })).toBeNull()
   })
 
-  it('shows an access-denied state to a USER without calling the service', async () => {
-    renderApp('/analytics', USER_TOKEN)
+  it('shows an access-denied state to an account without a role, without calling the service', async () => {
+    renderApp('/analytics', TOKEN_WITHOUT_ROLE)
     expect(await screen.findByText('No tienes acceso a las estadísticas de reportes.')).toBeTruthy()
     expect(fetchMock).not.toHaveBeenCalled()
     expect(screen.queryByRole('link', { name: 'Estadísticas' })).toBeNull()
   })
 
-  it.each([['ORGANIZATION', ORGANIZATION_TOKEN], ['ADMIN', ADMIN_TOKEN]])('offers navigation to %s users', async (_role, token) => {
+  it.each([['USER', USER_TOKEN], ['ORGANIZATION', ORGANIZATION_TOKEN], ['ADMIN', ADMIN_TOKEN]])('offers navigation to %s users', async (_role, token) => {
     fetchMock.mockImplementation(async () => json(dashboardFixture()))
     renderApp('/analytics', token)
     expect(await screen.findByRole('link', { name: 'Estadísticas' })).toBeTruthy()
@@ -109,9 +111,9 @@ describe('analytics access', () => {
     expect(await screen.findByText('No tienes acceso a las estadísticas de reportes.')).toBeTruthy()
   })
 
-  it('asks for a fresh PKCE sign-in with the analytics audience scope when the token lacks it', async () => {
+  it.each([['USER', USER_WITHOUT_AUDIENCE], ['ORGANIZATION', ORGANIZATION_WITHOUT_AUDIENCE]])('asks %s for a fresh PKCE sign-in with the analytics audience scope when the token lacks it', async (_role, token) => {
     fetchMock.mockImplementation(async () => { throw new TypeError('Failed to fetch') })
-    renderApp('/analytics?granularity=MONTH', ORGANIZATION_WITHOUT_AUDIENCE)
+    renderApp('/analytics?granularity=MONTH', token)
     fireEvent.click(await screen.findByRole('button', { name: 'Confirmar acceso' }))
     expect(signIn).toHaveBeenCalledWith('/analytics?granularity=MONTH', undefined, ['analytics-service-audience'])
   })
