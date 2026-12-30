@@ -35,7 +35,7 @@ A state is never copied between accounts, and an RDS or volume snapshot is not s
 | `QA_ECS_BINDINGS`, in both | Names, without an account number. Add the five new services | Owner |
 | `QA_E2E_*` | The users come back with the database. See [qa-promotion.md](qa-promotion.md) | Owner |
 
-These do not change: the plan keys, `PROJECTION_RDS_CA_SHA256`, the approved candidate variables, and `platform` with its `env.tfvars` and scripts of the
+These do not change: the plan keys, `PROJECTION_RDS_CA_SHA256`, and `platform` with its `env.tfvars` and scripts of the
 first account (485209667102), which the clean stack does not use.
 
 ## Two releases, in this order
@@ -47,17 +47,19 @@ verified with a known release, and the nine services come later. A test simulate
 |---|---|
 | Backup `20261225T002245Z` (last one, services stopped) | On the computer of the owner. 145 files with correct hashes. Not decrypted in this check |
 | Sealed candidate, run 49589065196 attempt 2 | Verified on the same computer. **The GitHub artifact expires on 2027-01-14** |
-| Nine-service candidate | From the last run of `QA Candidate` on the final tree |
+| Nine-service candidate | Run 52856815592 attempt 1: the four gates passed on `9f97e28`, before the change of `targets.json` |
 
 ## Before the first session
 
 1. Make a second copy of the backup folder and of the sealed candidate on another disk. Keep the passphrase apart. The S3 copy of the previous account
    disappears if that account is closed.
 2. Rehearse the backup without AWS: `python scripts/clean_account.py verify --input <backup> --rehearse`. It asks for the passphrase.
-3. Change `targets.json` and its test in a pull request to `dev`. It changes the tree, so the four gates run again on the promotion. Merge it only
-   after that.
-4. Save the credentials of the new account under a **new** local AWS profile. Do not overwrite the one of the previous account.
-5. Keep the deployment workflows frozen.
+3. Set the repository variables `QA_APPROVED_CANDIDATE_RUN`, `_ATTEMPT` and `_SHA256` to the nine-service candidate, after its review. Then the next run
+   reuses its nine images. Without this it builds them again, with other digests.
+4. Change `targets.json` and its test in a pull request to `dev`. It changes the tree, so the four gates run again on the promotion. Merge the
+   promotion only after that.
+5. Save the credentials of the new account under a **new** local AWS profile. Do not overwrite the one of the previous account.
+6. Keep the deployment workflows frozen.
 
 ## Session 1: restore and verify
 
