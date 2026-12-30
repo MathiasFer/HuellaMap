@@ -7,7 +7,7 @@ Run `docker compose -f contracts/openapi/compose.yaml up -d` and open `http://12
 | Identity | GET /auth/realms/huellamap/.well-known/openid-configuration | Public OIDC metadata. Discover authorization, token and JWKS URLs. Use Authorization Code with PKCE S256 and the appropriate service audience. |
 | Reports | GET /api/reports?page=0&size=5 | Public listing. Mutations and own reports use a Bearer token; ownership and roles are enforced by the API. |
 | Search | GET /api/search/reports?q=dog&page=0&size=5 | Anonymous reads, or a valid Bearer token when one is sent. |
-| Analytics | GET /api/analytics/reports/summary?from=2026-01-01&to=2026-01-07 | Bearer token for the service audience with USER, ORGANIZATION or ADMIN. |
+| Analytics | GET /api/analytics/reports/summary?from=2026-01-01&to=2026-01-31 | Bearer token for the service audience with USER, ORGANIZATION or ADMIN. |
 | Scraper | GET /api/scraper/status | Status endpoint as implemented; keep the service private. |
 | Enrichment | GET /api/enrichment/posts?limit=1 | Keycloak service-audience token and ADMIN. |
 | Map | GET /api/map/reports?west=-78.52&south=-0.23&east=-78.48&north=-0.18&zoom=13 | Public viewport and density queries. Coordinates are approximate. |

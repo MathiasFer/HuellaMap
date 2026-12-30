@@ -556,7 +556,7 @@
           "name": "Organization distribution",
           "request": {
             "method": "GET",
-            "url": "{{ANALYTICS_BASE}}/api/analytics/reports/distribution?from={{DATE_FROM}}&to={{DATE_TO}}",
+            "url": "{{ANALYTICS_BASE}}/api/analytics/reports/distribution?from={{DATE_FROM}}&to={{DATE_TO}}&dimension=LOCALITY",
             "auth": {
               "type": "bearer",
               "bearer": [
