@@ -22,7 +22,7 @@ PERSISTENT = {
     "aws_ecr_repository", "aws_internet_gateway", "aws_route", "aws_route_table", "aws_route_table_association",
     "aws_s3_bucket_lifecycle_configuration", "aws_s3_bucket_ownership_controls", "aws_s3_bucket_policy",
     "aws_s3_bucket_public_access_block", "aws_s3_bucket_server_side_encryption_configuration", "aws_subnet", "aws_vpc",
-    "aws_vpc_endpoint",
+    "aws_vpc_endpoint", "aws_ssm_document",
 }
 # (address in clean-platform, address in clean-persistent)
 MOVES = (
@@ -74,9 +74,17 @@ def check_destroy(document, account, environment, persistent):
         reasons = []
         if row["change"]["actions"] != ["delete"]:
             reasons.append("it is not a deletion")
-        if row["type"] in PERSISTENT:
+        bastion_disposable = environment == "qa" and (
+            (row["type"] == "aws_vpc_endpoint" and row["address"] in {
+                'aws_vpc_endpoint.database_bastion_ssm["ssm"]',
+                'aws_vpc_endpoint.database_bastion_ssm["ssmmessages"]',
+            } and before.get("vpc_endpoint_type") == "Interface")
+            or (row["type"] == "aws_ssm_document" and row["address"] == "aws_ssm_document.database_bastion[0]"
+                and before.get("document_type") == "Session")
+        )
+        if row["type"] in PERSISTENT and not bastion_disposable:
             reasons.append("it is persistent")
-        elif row["type"] not in DISPOSABLE:
+        elif row["type"] not in DISPOSABLE and not bastion_disposable:
             reasons.append("its type is not classified")
         if {before.get("id"), before.get("arn")} & kept:
             reasons.append("the persistent state owns it")

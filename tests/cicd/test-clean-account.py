@@ -1738,6 +1738,29 @@ class DisposableTest(CleanAccountTest):
 
 
 @unittest.skipUnless(shutil.which("terraform"), "Terraform is not installed")
+class BastionTeardownTest(unittest.TestCase):
+    def test_only_the_exact_disposable_qa_bastion_resources_can_be_destroyed(self):
+        endpoint = {
+            "address": 'aws_vpc_endpoint.database_bastion_ssm["ssm"]',
+            "type": "aws_vpc_endpoint",
+            "change": {"actions": ["delete"], "before": {"id": "vpce-test", "vpc_endpoint_type": "Interface"}},
+        }
+        document = {
+            "address": "aws_ssm_document.database_bastion[0]",
+            "type": "aws_ssm_document",
+            "change": {"actions": ["delete"], "before": {"document_type": "Session"}},
+        }
+        rows = {"resource_changes": [endpoint, document]}
+        self.assertEqual(disposable.check_destroy(rows, FIRST, "qa", {}), [endpoint["address"], document["address"]])
+        with self.assertRaises(SystemExit):
+            disposable.check_destroy(rows, FIRST, "prod", {})
+        with self.assertRaises(SystemExit):
+            disposable.check_destroy(rows, FIRST, "qa", {"id": "vpce-test"})
+        endpoint["address"] = "module.networking.aws_vpc_endpoint.s3[0]"
+        with self.assertRaises(SystemExit):
+            disposable.check_destroy(rows, FIRST, "qa", {})
+
+
 class TerraformStateTest(unittest.TestCase):
     def test_the_real_terraform_separates_the_state(self):
         """Only local files: "terraform state mv" needs neither a provider nor credentials."""
