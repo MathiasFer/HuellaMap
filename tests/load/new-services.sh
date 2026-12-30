@@ -7,7 +7,7 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && { pwd -W 2>/dev/null || pwd; })"
 set -a; . "${1:?candidate.env}"; set +a
-stack() { docker compose -p hm-candidate "$@"; }
+stack() { docker compose -p "${COMPOSE_PROJECT_NAME:-hm-candidate}" "$@"; }
 # Only what these measurements use. Analytics is measured alone, before.
 stack stop analytics-service dedup-posts dedup-reports enrichment-worker >/dev/null 2>&1
 stack start postgres elasticsearch s3mock rabbitmq mongo dedup-db pooler geocoder >/dev/null 2>&1

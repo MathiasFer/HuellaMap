@@ -3,6 +3,9 @@
 This ends the [deployment freeze](hm-57-reconstruction-validation.md#deployment-freeze). Every step needs the owner. PROD does not take part.
 Prepared on 2026-12-24. Only step 1 is done; everything after it is pending.
 
+> **Changed by HM-58:** `dev` now has code of the services and the web, and a candidate for `qa` holds nine images. The approved candidate has four, so the
+> five new ones and every changed one are built. The checks of 2026-12-24 below describe the earlier tree. See [the candidate of nine services](hm-58-selective-service-candidates.md).
+
 ## What was checked, without AWS
 
 | Point | Result |

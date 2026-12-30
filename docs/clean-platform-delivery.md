@@ -8,8 +8,20 @@ QA is destroyed between sessions ([ephemeral-qa.md](ephemeral-qa.md)). Validatio
 
 - Confirm the bootstrap backend bucket and key match clean_account.py, the private origin and public ALB have verified HTTPS, and all five ECS services have healthy tasks. Obtain the actual bucket, task and route mappings from the bootstrap owner.
 - Set the output of `python scripts/clean_account.py inputs --environment qa --account <number>` as QA_CLEAN_TFVARS_JSON in both qa and qa-terraform-apply. The workflow checks the expected account, host, project and region and binds the canonical JSON hash to the staged manifest. Both environments must provide the same values.
-- Set QA_ECS_BINDINGS in both environments to the actual cluster, service and container for identity-service, reports-service, search-service, analytics-service and web. Use QA-only credentials with read access to ECS, ECR, ELB and API Gateway for verification. Staging also requires ECR upload permissions. Keep the Terraform apply environment's owner approval, QA-only branch policy, disabled admin bypass and existing GPG plan keys.
+- Set QA_ECS_BINDINGS in both environments to the actual cluster, service and container for identity-service, reports-service, search-service, analytics-service and web. A release with the nine services (HM-58) also needs the five entries below. Use QA-only credentials with read access to ECS, ECR, ELB and API Gateway for verification. Staging also requires ECR upload permissions. Keep the Terraform apply environment's owner approval, QA-only branch policy, disabled admin bypass and existing GPG plan keys.
 - Supply the authorized disposable QA E2E accounts. Full consumer propagation and n8n are separate live scopes and remain unverified unless exercised. Do not enable the real outbox for a release just to satisfy the pipeline.
+
+## Bindings of the new services
+
+The cluster is `huellamap-qa-reports` for all of them. These are names, not secrets.
+
+| Manifest name | Service | Container |
+|---|---|---|
+| map-service | huellamap-qa-map | map |
+| organization-service | huellamap-qa-organization | organization |
+| enrichment-service | huellamap-qa-enrichment | api |
+| deduplication-service | huellamap-qa-deduplication | api |
+| scraper-service | huellamap-qa-scraper (task definition: it has no ECS service) | collect |
 
 ## Manual release and rollback
 
