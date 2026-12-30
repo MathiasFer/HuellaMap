@@ -43,6 +43,14 @@ export interface PublicReport {
   createdAt: string
   updatedAt: string
   images: PublicReportImage[]
+  /** Only in the detail of a report with external sources. */
+  origin?: ReportOrigin
+}
+
+export interface ReportOrigin {
+  /** True when the report comes from an external post: approximate place and contact in the original. */
+  external: boolean
+  sources: { platform: string; url: string; name?: string; publishedAt: string }[]
 }
 
 export interface PrivateReport {

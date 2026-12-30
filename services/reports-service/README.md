@@ -159,6 +159,11 @@ npx.cmd nx run-many -p frontend -t test lint build --skip-nx-cache
 py tests/e2e/test_optional_image_analysis_browser.py
 ```
 
+## External posts
+
+Reports can receive posts that Deduplication assessed. It is disabled by default. See
+[External reports](../../docs/external-reports.md).
+
 ## Kafka and n8n
 
 `ReportCreated`, `ReportUpdated`, and `ReportClosed` events are written to `outbox_event` in the

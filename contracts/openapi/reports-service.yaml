@@ -67,6 +67,75 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/PrivateReport'}}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/reports/admin/external-posts:
+    get:
+      operationId: listExternalPosts
+      description: Requires ADMIN. Without filters, only the exceptional cases that need a person.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - {name: state, in: query, schema: {$ref: '#/components/schemas/ExternalPostState'}}
+        - {name: needsReview, in: query, schema: {type: boolean}}
+      responses:
+        '200': {description: The oldest first., content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/ExternalPost'}}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/reports/admin/external-posts/{postId}:
+    get:
+      operationId: getExternalPost
+      description: Requires ADMIN. Includes the decisions.
+      parameters:
+        - {name: postId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: The post., content: {application/json: {schema: {$ref: '#/components/schemas/ExternalPost'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/reports/admin/external-posts/{postId}/decisions:
+    post:
+      operationId: decideExternalPost
+      description: Requires ADMIN. Stores who, when and why.
+      parameters:
+        - {name: postId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ExternalDecision'}}}
+      responses:
+        '200': {description: The post after the decision., content: {application/json: {schema: {$ref: '#/components/schemas/ExternalPost'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {description: A required value is unknown or the text seems to have contact data.}
+  /api/reports/admin/external-posts/settings:
+    get:
+      operationId: getExternalSettings
+      description: Requires ADMIN.
+      responses:
+        '200': {description: Automatic publication., content: {application/json: {schema: {$ref: '#/components/schemas/ExternalSettings'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    put:
+      operationId: updateExternalSettings
+      description: Requires ADMIN. Turning it off works at once, without a deployment.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [autoPublish], properties: {autoPublish: {type: boolean}}}}}
+      responses:
+        '200': {description: Automatic publication., content: {application/json: {schema: {$ref: '#/components/schemas/ExternalSettings'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: Automatic publication is not approved in this environment.}
+  /api/reports/admin/external-posts/evaluation:
+    get:
+      operationId: evaluateExternalPolicy
+      description: Requires ADMIN. Compares what the policy would have done with what was decided.
+      responses:
+        '200': {description: Posts for each policy version, action and state., content: {application/json: {schema: {type: array, items: {type: object}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
   /api/reports/{reportId}:
     parameters:
       - $ref: '#/components/parameters/ReportId'
@@ -294,6 +363,77 @@ components:
         updatedAt: {type: string, format: date-time}
         status: {type: string, const: PUBLISHED}
         images: {type: array, items: {$ref: '#/components/schemas/PublicImage'}}
+        origin: {$ref: '#/components/schemas/ExternalInfo'}
+    ExternalInfo:
+      type: object
+      description: Only in the detail of a report with external sources. Lists omit it.
+      additionalProperties: false
+      required: [external, sources]
+      properties:
+        external: {type: boolean, description: True when the report comes from an external post. Its place is approximate and contact happens in the original publication.}
+        sources: {type: array, items: {$ref: '#/components/schemas/ExternalSource'}}
+    ExternalSource:
+      type: object
+      additionalProperties: false
+      required: [platform, url, publishedAt]
+      properties:
+        platform: {type: string, enum: [FACEBOOK]}
+        url: {type: string, format: uri}
+        name: {type: string, maxLength: 120, description: Name of the group. The name of a profile is never kept.}
+        publishedAt: {type: string, format: date-time}
+    ExternalPost:
+      type: object
+      required: [postId, revision, state, needsReview, result, policyAction, policyVersion, reasons, matches, versions, sources, postedAt, receivedAt, updatedAt]
+      properties:
+        postId: {type: string, format: uuid}
+        revision: {type: integer, minimum: 1}
+        state: {$ref: '#/components/schemas/ExternalPostState'}
+        needsReview: {type: boolean}
+        result: {type: string, enum: [EXACT_DUPLICATE, PROBABLE_DUPLICATE, RELATED, NEW]}
+        duplicateOf: {type: object, properties: {kind: {type: string, enum: [NATIVE, EXTERNAL]}, id: {type: string, format: uuid}}}
+        policyAction: {type: string, enum: [PUBLISH, ADD_SOURCE, REVIEW], description: What the policy would do. It is stored also while automatic publication is disabled.}
+        policyVersion: {type: string}
+        reasons: {type: array, items: {type: string}}
+        matches: {type: array, items: {type: object}}
+        versions: {type: object, additionalProperties: {type: string}}
+        proposal: {type: object, description: Fields read from the post. A missing field is unknown. Absent after a withdrawal.}
+        sources: {type: array, items: {$ref: '#/components/schemas/ExternalSource'}}
+        postedAt: {type: string, format: date-time}
+        reportId: {type: string, format: uuid}
+        receivedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        decisions: {type: array, items: {type: object}, description: Who decided, when and why. Only in the detail.}
+    ExternalPostState: {type: string, enum: [PENDING, PUBLISHED, SOURCE_ADDED, REJECTED, WITHDRAWN]}
+    ExternalDecision:
+      type: object
+      additionalProperties: false
+      required: [action, revision, note]
+      properties:
+        action: {type: string, enum: [PUBLISH, ADD_SOURCE, LINK, REJECT, WITHDRAW, KEEP]}
+        revision: {type: integer, minimum: 1, description: The revision that the administrator read. A newer one gives 409.}
+        reportId: {type: string, format: uuid, description: The report that receives the source or the link.}
+        note: {type: string, minLength: 1, maxLength: 1000}
+        changes:
+          type: object
+          additionalProperties: false
+          description: Corrections before publishing.
+          properties:
+            type: {$ref: '#/components/schemas/ReportType'}
+            species: {$ref: '#/components/schemas/Species'}
+            sex: {$ref: '#/components/schemas/Sex'}
+            size: {type: string, maxLength: 80}
+            ageRange: {type: string, maxLength: 80}
+            colors: {type: array, minItems: 1, maxItems: 5, items: {type: string, maxLength: 32}}
+            description: {type: string, maxLength: 2000}
+            locality: {type: string, maxLength: 100}
+            latitude: {$ref: '#/components/schemas/Latitude'}
+            longitude: {$ref: '#/components/schemas/Longitude'}
+    ExternalSettings:
+      type: object
+      required: [autoPublish, allowed]
+      properties:
+        autoPublish: {type: boolean}
+        allowed: {type: boolean, description: Approval of the owner in the deployment. Without it autoPublish cannot be turned on.}
     PrivateReport:
       type: object
       additionalProperties: false
