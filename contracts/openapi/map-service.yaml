@@ -1,0 +1,258 @@
+openapi: 3.0.3
+info:
+  title: HuellaMap Map
+  version: 1.0.0
+  description: Public geographic views of currently active reports. Positions are
+    approximate and low-count density cells are suppressed.
+security: []
+paths:
+  /api/map/reports:
+    get:
+      summary: List approximate markers and clusters
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapReports'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '304':
+          description: The conditional request matches the current representation.
+      parameters:
+      - &id003
+        name: west
+        in: query
+        required: true
+        schema:
+          type: number
+          minimum: -180
+          maximum: 180
+          example: -78.52
+      - &id004
+        name: south
+        in: query
+        required: true
+        schema:
+          type: number
+          minimum: -90
+          maximum: 90
+          example: -0.23
+      - &id005
+        name: east
+        in: query
+        required: true
+        schema:
+          type: number
+          minimum: -180
+          maximum: 180
+          example: -78.48
+      - &id006
+        name: north
+        in: query
+        required: true
+        schema:
+          type: number
+          minimum: -90
+          maximum: 90
+          example: -0.18
+      - &id007
+        name: zoom
+        in: query
+        required: true
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 19
+          example: 13
+      - &id008
+        name: type
+        in: query
+        required: false
+        schema:
+          type: array
+          items: &id001
+            type: string
+      - &id009
+        name: species
+        in: query
+        required: false
+        schema:
+          type: array
+          items: *id001
+      - &id010
+        name: publishedFrom
+        in: query
+        required: false
+        schema: &id002
+          type: string
+          format: date
+      - &id011
+        name: publishedTo
+        in: query
+        required: false
+        schema: *id002
+      - &id012
+        name: source
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+            description: Reserved; supplying values is rejected.
+      security:
+      - {}
+      - bearerAuth: []
+  /api/map/density:
+    get:
+      summary: List privacy-filtered density cells and top areas
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Density'
+        '400':
+          description: Invalid request
+        '401':
+          description: Missing or invalid access token
+        '304':
+          description: The conditional request matches the current representation.
+      parameters:
+      - *id003
+      - *id004
+      - *id005
+      - *id006
+      - *id007
+      - *id008
+      - *id009
+      - *id010
+      - *id011
+      - *id012
+      security:
+      - {}
+      - bearerAuth: []
+components:
+  schemas:
+    Bounds:
+      type: object
+      properties:
+        west: &id013
+          type: number
+        south: *id013
+        east: *id013
+        north: *id013
+      required:
+      - west
+      - south
+      - east
+      - north
+    Pin:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type: *id001
+        species: *id001
+        locality: *id001
+        publishedAt:
+          type: string
+          format: date-time
+      required:
+      - id
+      - type
+      - species
+      - publishedAt
+    Group:
+      type: object
+      properties:
+        latitude: *id013
+        longitude: *id013
+        count: &id014
+          type: integer
+        bounds:
+          $ref: '#/components/schemas/Bounds'
+        reports:
+          type: array
+          items:
+            $ref: '#/components/schemas/Pin'
+      required:
+      - latitude
+      - longitude
+      - count
+      - reports
+    MapReports:
+      type: object
+      properties:
+        basis: &id015
+          type: string
+          enum:
+          - ACTIVE_REPORTS
+        approximateLocations: &id016
+          type: boolean
+        notice: *id001
+        total: *id014
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/Group'
+      required:
+      - basis
+      - approximateLocations
+      - notice
+      - total
+      - groups
+    Cell:
+      type: object
+      properties:
+        bounds:
+          $ref: '#/components/schemas/Bounds'
+        count: *id014
+      required:
+      - bounds
+      - count
+    Area:
+      type: object
+      properties:
+        bounds:
+          $ref: '#/components/schemas/Bounds'
+        count: *id014
+        locality: *id001
+      required:
+      - bounds
+      - count
+    Density:
+      type: object
+      properties:
+        basis: *id015
+        notice: *id001
+        minimumReports: *id014
+        withheld: *id016
+        cellMeters: *id014
+        cells:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cell'
+        topAreas:
+          type: array
+          items:
+            $ref: '#/components/schemas/Area'
+      required:
+      - basis
+      - notice
+      - minimumReports
+      - withheld
+      - cellMeters
+      - cells
+      - topAreas
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
