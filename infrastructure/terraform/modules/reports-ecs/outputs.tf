@@ -7,6 +7,16 @@ output "pilot" {
   }
 }
 
+output "private_target_group_arn" {
+  description = "Target group of the private load balancer."
+  value       = one([for group in aws_lb_target_group.intermediary_api : group.arn])
+}
+
 output "cluster_arn" {
   value = aws_ecs_cluster.this.arn
+}
+
+output "event_ports" {
+  description = "Ports of the data host that the task can reach."
+  value       = { for name, rule in aws_vpc_security_group_egress_rule.events : name => rule.from_port }
 }

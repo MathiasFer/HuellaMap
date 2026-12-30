@@ -5,26 +5,58 @@ locals {
 
   name  = "${var.project_name}-${var.environment}-data"
   files = "${path.module}/../../../data-host"
+  # RabbitMQ, MongoDB and temporary S3 credentials (HM-68). Without it the host is the same as before. User data is limited
+  # to 16 KiB, so these files are one object of the private bucket, and the host checks its content.
+  messaging = var.config.messaging == null ? {} : { live = var.config.messaging }
+  messaging_files = jsonencode({
+    for name, path in {
+      "messaging.yaml" = "messaging.yaml"
+      "messaging.sh"   = "messaging.sh"
+      "rabbitmq.conf"  = "rabbitmq.conf"
+      "storage.conf"   = "storage.conf"
+      "topology.py"    = "../rabbitmq/topology.py"
+    } : name => replace(file("${local.files}/${path}"), "\r\n", "\n")
+  })
+  messaging_key = "platform/data-host-${substr(sha256(local.messaging_files), 0, 12)}.json.gz"
+  host_env      = <<-ENV
+    PROJECT=${var.project_name}
+    ENVIRONMENT=${var.environment}
+    AWS_REGION=${var.region}
+    PRIVATE_IP=${var.config.private_ip}
+    DATA_DIR=/mnt/huellamap-data
+    N8N_IMAGE=${var.config.n8n_image}
+    N8N_DB_HOST=${var.rds_host}
+    N8N_DB_CA_SHA256=${var.config.rds_ca_sha256}
+  ENV
+  messaging_env = var.config.messaging == null ? "" : <<-ENV
+    MESSAGING=1
+    STORAGE_BUCKET=${var.config.messaging.bucket}
+    STORAGE_ROLE_ARN=${var.config.messaging.role_arn}
+  ENV
   user_data = templatefile("${path.module}/user-data.sh.tftpl", {
     volume_id = local.volume_id
+    messaging = var.config.messaging == null ? null : {
+      address = "s3://${var.config.messaging.bucket}/${local.messaging_key}"
+      sha256  = sha256(local.messaging_files)
+    }
     files = { for name, content in {
       "compose.yaml"  = file("${local.files}/compose.yaml")
       "nginx.conf"    = file("${local.files}/nginx.conf")
       "data-host.sh"  = file("${local.files}/data-host.sh")
       "n8n.yaml"      = file("${path.module}/../../../../automation/n8n/compose.yaml")
       "workflow.json" = file("${path.module}/../../../../automation/n8n/huellamap-report-webhook.json")
-      "host.env"      = <<-ENV
-        PROJECT=${var.project_name}
-        ENVIRONMENT=${var.environment}
-        AWS_REGION=${var.region}
-        PRIVATE_IP=${var.config.private_ip}
-        DATA_DIR=/mnt/huellamap-data
-        N8N_IMAGE=${var.config.n8n_image}
-        N8N_DB_HOST=${var.rds_host}
-        N8N_DB_CA_SHA256=${var.config.rds_ca_sha256}
-      ENV
-    } : name => trimsuffix(replace(content, "\r\n", "\n"), "\n") }
+      "host.env"      = "${local.host_env}${local.messaging_env}"
+      } : name => trimsuffix(replace(content, "\r\n", "\n"), "\n")
+    }
   })
+}
+
+resource "aws_s3_object" "messaging" {
+  for_each       = local.messaging
+  bucket         = each.value.bucket
+  key            = local.messaging_key
+  content_base64 = base64gzip(local.messaging_files)
+  content_type   = "application/gzip"
 }
 
 data "aws_subnet" "this" {
@@ -75,6 +107,8 @@ resource "aws_instance" "this" {
       error_message = "EC2 user data is limited to 16 KiB."
     }
   }
+
+  depends_on = [aws_s3_object.messaging]
 }
 
 resource "aws_volume_attachment" "this" {

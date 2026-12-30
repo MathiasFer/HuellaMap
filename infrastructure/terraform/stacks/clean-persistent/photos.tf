@@ -52,3 +52,24 @@ resource "aws_s3_bucket_policy" "report_photos" {
   })
   depends_on = [aws_s3_bucket_public_access_block.report_photos]
 }
+
+# The uploads for the image Lambda still have their metadata, such as the place, so they are deleted the next day.
+resource "aws_s3_bucket_lifecycle_configuration" "uploads" {
+  count  = contains(var.integration_repositories, "scraper-image-lambda") ? 1 : 0
+  bucket = var.photo_bucket_name
+  rule {
+    id     = "original-uploads"
+    status = "Enabled"
+    filter {
+      prefix = "incoming/"
+    }
+    expiration {
+      days = 1
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+
+  depends_on = [terraform_data.account_guard]
+}

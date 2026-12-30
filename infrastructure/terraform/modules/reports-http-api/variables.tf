@@ -51,8 +51,8 @@ variable "projection_routes" {
   default     = []
 
   validation {
-    condition     = alltrue([for service in var.projection_routes : contains(["search", "analytics"], service)])
-    error_message = "Projection routes support only Search and Analytics."
+    condition     = alltrue([for service in var.projection_routes : contains(["search", "analytics", "map"], service)])
+    error_message = "Projection routes support only Search, Analytics and Map."
   }
 }
 

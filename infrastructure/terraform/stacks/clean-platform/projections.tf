@@ -1,5 +1,5 @@
 variable "projection_ecs" {
-  description = "Optional Search and Analytics tasks. Route exposure is a separate opt-in."
+  description = "Optional Search, Analytics and Map tasks. Route exposure is a separate opt-in."
   type = map(object({
     execution_role_arn   = string
     database_user        = string
@@ -28,7 +28,7 @@ variable "projection_ecs" {
   validation {
     condition = alltrue([
       for service, config in var.projection_ecs :
-      contains(["search", "analytics"], service) &&
+      contains(["search", "analytics", "map"], service) &&
       can(regex("^arn:aws:iam::[0-9]{12}:role/.+$", config.execution_role_arn)) &&
       can(regex("^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter/.+$", config.database_secret_arn)) &&
       can(regex("^${service}(_[a-z0-9]+)*$", config.database_user)) &&
@@ -61,7 +61,8 @@ resource "terraform_data" "projection_guard" {
         (config.external_migrations == (service == "search" && try(var.database_bootstrap.search_role_isolation, false))) &&
         (!config.external_migrations || (var.environment == "qa" && config.database_user == "search_runtime" &&
         endswith(config.database_secret_arn, ":parameter/${var.project_name}/qa/search/db-password"))) &&
-        contains(keys(var.ecr_repositories), "${service}-service") &&
+        (contains(keys(var.ecr_repositories), "${service}-service") || try(contains(keys(var.persistent.ecr_repository_urls), "${service}-service"), false)) &&
+        (service != "map" || (var.environment == "qa" && contains(try(var.database_bootstrap.extra_databases, []), "map"))) &&
         startswith(config.database_secret_arn, "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/${var.environment}/${service}/") &&
         (service != "search" || try(startswith(config.elasticsearch_secret, "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/${var.environment}/search/"), false)) &&
         (service != "search" || config.elasticsearch_ca_arn == null || try(
@@ -69,7 +70,7 @@ resource "terraform_data" "projection_guard" {
         )) &&
         startswith(config.execution_role_arn, "arn:aws:iam::${var.expected_account_id}:role/")
       ])
-      error_message = "Provision each ECR repository and use only same-account, service-scoped SSM and execution role references. Isolated Search requires its runtime login and external migrations."
+      error_message = "Provision each ECR repository and use only same-account, service-scoped SSM and execution role references. Isolated Search requires its runtime login and external migrations. Map is only for QA and needs its database in the bootstrap."
     }
   }
 }

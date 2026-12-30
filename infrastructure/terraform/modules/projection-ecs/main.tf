@@ -8,7 +8,7 @@ locals {
     format("%s_SWAGGER_UI_ENABLED", local.prefix)               = "false"
     KAFKA_BOOTSTRAP_SERVERS                                     = var.config.kafka_bootstrap
     OIDC_ISSUER_URI                                             = var.issuer
-    OIDC_AUDIENCES                                              = "${var.service}-service"
+    OIDC_AUDIENCES                                              = var.service == "map" ? "map-service,reports-service" : "${var.service}-service"
     API_CORS_ORIGINS                                            = join(",", sort(tolist(var.config.cors_origins)))
     DB_POOL_SIZE                                                = "5"
     }, var.config.external_migrations ? { SPRING_FLYWAY_ENABLED = "false" } : {}, local.search ? {
@@ -126,7 +126,7 @@ resource "aws_lb_target_group" "this" {
 resource "aws_lb_listener_rule" "this" {
   for_each     = var.paths
   listener_arn = var.origin_listener_arn
-  priority     = (local.search ? 250 : 251) + index(sort(tolist(var.paths)), each.key)
+  priority     = { search = 250, analytics = 251, map = 260 }[var.service] + index(sort(tolist(var.paths)), each.key)
   tags         = var.tags
 
   action {

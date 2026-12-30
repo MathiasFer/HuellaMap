@@ -26,6 +26,10 @@ variable "config" {
       backfill        = bool
       n8n_webhook_url = optional(string)
     }))
+    # Consumer of external posts (HM-80). Null leaves the task without access to RabbitMQ.
+    external = optional(object({
+      namespace = string
+    }))
     autoscaling = optional(object({
       scale_out_cooldown = optional(number, 60)
       scale_in_cooldown  = optional(number, 180)

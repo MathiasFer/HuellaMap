@@ -7,6 +7,7 @@ locals {
       "/api/analytics/reports/summary",
       "/api/analytics/reports/trend",
     ])
+    map = toset(["/api/map/density", "/api/map/reports"])
   }
   projection_routes = merge({}, [
     for service in var.projection_routes : {

@@ -17,13 +17,17 @@ TLS="$DATA_DIR/tls"
 PREFIX="/$PROJECT/$ENVIRONMENT"
 TOPIC=reports.events
 CLIENTS=(reports search analytics)
+# HM-68: RabbitMQ, MongoDB and temporary S3 credentials for the services that need them. Off unless host.env says so.
+MESSAGING="${MESSAGING:-0}"
+FILES=(-f "$ROOT/compose.yaml" -f "$ROOT/n8n.yaml")
+if [[ "$MESSAGING" == 1 ]]; then CLIENTS+=(map organization scraper enrichment deduplication); FILES+=(-f "$ROOT/messaging.yaml"); . "$ROOT/messaging.sh"; fi
 RENEW_SECONDS=$((60 * 24 * 3600))
 
 fail() { echo "ERROR: $1" >&2; exit 1; }
 secret() { aws ssm get-parameter --region "$AWS_REGION" --name "$PREFIX/$1" --with-decryption --query Parameter.Value --output text; }
 compose() {
   docker compose --project-name huellamap-data --project-directory "$ROOT" --env-file "$RUNTIME/data.env" \
-    -f "$ROOT/compose.yaml" -f "$ROOT/n8n.yaml" "$@"
+    "${FILES[@]}" "$@"
 }
 kafka() { docker exec huellamap-kafka "/opt/kafka/bin/$1.sh" --bootstrap-server localhost:9092 "${@:2}"; }
 
@@ -119,7 +123,9 @@ configure() {
   kafka kafka-acls --add --allow-principal "$principal-reports" --operation Write --operation Read --operation Describe \
     --operation DescribeConfigs --topic "$TOPIC" >/dev/null
   kafka kafka-acls --add --allow-principal "$principal-reports" --operation Read --group reports-n8n-adapter >/dev/null
-  for name in search analytics; do
+  local readers=(search analytics)
+  if [[ "$MESSAGING" == 1 ]]; then readers+=(map deduplication); fi
+  for name in "${readers[@]}"; do
     kafka kafka-acls --add --allow-principal "$principal-$name" --operation Read --operation Describe --topic "$TOPIC" >/dev/null
     kafka kafka-acls --add --allow-principal "$principal-$name" --operation Read --group "$name-service" \
       --resource-pattern-type prefixed >/dev/null
@@ -174,12 +180,14 @@ apply() {
   mountpoint -q "$DATA_DIR" || fail "$DATA_DIR is not mounted; refusing to write on the root volume"
   environment_file
   certificates
+  if [[ "$MESSAGING" == 1 ]]; then messaging_files; fi
   install -d -o 1000 -g 1000 -m 750 "$DATA_DIR/kafka" "$DATA_DIR/n8n"
   install -d -o 1000 -g 0 -m 770 "$DATA_DIR/elasticsearch"
   compose up --detach --remove-orphans --wait --wait-timeout 600 kafka elasticsearch
   configure
   compose up --detach
   workflow
+  if [[ "$MESSAGING" == 1 ]]; then messaging; fi
   # Other services read these values when their tasks start, so publish them only once everything works.
   publish kafka/ca-pem SecureString "$TLS/ca.pem"
   publish search/elasticsearch-ca-pem SecureString "$TLS/ca.pem"
@@ -237,6 +245,7 @@ verify() {
 
 case "${1:-}" in
   apply) apply ;;
-  verify) verify ;;
-  *) fail "usage: data-host.sh apply|verify" ;;
+  verify) verify; if [[ "$MESSAGING" == 1 ]]; then verify_messaging; fi ;;
+  credentials) [[ "$MESSAGING" == 1 ]] || fail "this host has no storage credentials"; storage_credentials ;;
+  *) fail "usage: data-host.sh apply|verify|credentials" ;;
 esac

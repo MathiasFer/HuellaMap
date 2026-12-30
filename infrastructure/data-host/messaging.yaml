@@ -1,0 +1,44 @@
+# RabbitMQ and MongoDB of HM-68, on the data host. Only their TLS ports are published, on the private address.
+services:
+  rabbitmq:
+    image: rabbitmq:4.1.8-alpine@sha256:2a9fb5a6f038b482dda21de3adb25c250db2dcfbfdc489832071cf62309f93d6
+    container_name: huellamap-rabbitmq
+    # The node name, and with it the data, must not depend on the container.
+    hostname: rabbitmq
+    restart: unless-stopped
+    ports: ["${PRIVATE_IP}:5671:5671"]
+    volumes:
+      - ${DATA_DIR}/rabbitmq:/var/lib/rabbitmq
+      - ${DATA_DIR}/tls/rabbitmq:/tls:ro
+      - ./rabbitmq.conf:/etc/rabbitmq/conf.d/20-huellamap.conf:ro
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 15s
+      timeout: 15s
+      retries: 20
+    logging: &logging
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  mongodb:
+    image: mongo:8.0.40@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
+    container_name: huellamap-mongodb
+    restart: unless-stopped
+    command: ["--auth", "--bind_ip_all", "--tlsMode", "requireTLS", "--tlsCertificateKeyFile", "/tls/mongo.pem", "--wiredTigerCacheSizeGB", "0.25"]
+    ports: ["${PRIVATE_IP}:27017:27017"]
+    volumes:
+      - ${DATA_DIR}/mongodb:/data/db
+      - ${DATA_DIR}/tls/mongodb:/tls:ro
+    mem_limit: 640m
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--host", "localhost", "--tls", "--tlsCAFile", "/tls/ca.pem", "--eval", "db.hello().ok"]
+      interval: 15s
+      timeout: 15s
+      retries: 20
+    logging: *logging
+
+  proxy:
+    volumes:
+      - ./storage.conf:/etc/nginx/messaging/storage.conf:ro
+      - /run/huellamap/storage:/run/huellamap/storage:ro

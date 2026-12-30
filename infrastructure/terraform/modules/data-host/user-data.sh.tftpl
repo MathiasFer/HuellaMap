@@ -31,6 +31,21 @@ ${content}
 HUELLAMAP_FILE
 %{ endfor ~}
 
+%{ if messaging != null ~}
+# The credentials of the instance can take a moment.
+for attempt in $(seq 1 30); do
+  aws s3 cp --only-show-errors ${messaging.address} /opt/huellamap/messaging.json.gz && break
+  sleep 5
+done
+gunzip -f /opt/huellamap/messaging.json.gz
+echo "${messaging.sha256}  /opt/huellamap/messaging.json" | sha256sum -c -
+python3 - <<'PY'
+import json, pathlib
+root = pathlib.Path("/opt/huellamap")
+for name, content in json.loads((root / "messaging.json").read_text()).items():
+    (root / name).write_text(content)
+PY
+%{ endif ~}
 # Containers are started by this unit and not by Docker alone, so a start without the volume is refused.
 cat > /etc/systemd/system/huellamap-data.service <<'UNIT'
 [Unit]
@@ -58,4 +73,19 @@ printf '[Unit]\nRequiresMountsFor=/mnt/huellamap-data\n' > /etc/systemd/system/d
 systemctl daemon-reload
 systemctl enable --now docker
 systemctl enable huellamap-data
+%{ if messaging != null ~}
+cat > /etc/systemd/system/huellamap-storage.service <<'UNIT'
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/huellamap/data-host.sh credentials
+UNIT
+cat > /etc/systemd/system/huellamap-storage.timer <<'UNIT'
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=15min
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl enable --now huellamap-storage.timer
+%{ endif ~}
 systemctl start --no-block huellamap-data

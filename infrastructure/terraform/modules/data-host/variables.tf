@@ -27,6 +27,11 @@ variable "config" {
     n8n_image             = string
     instance_type         = string
     volume_gib            = number
+    # RabbitMQ, MongoDB and temporary S3 credentials for the services of HM-68, limited to prefixes of this bucket.
+    messaging = optional(object({
+      bucket   = string
+      role_arn = string
+    }))
   })
   validation {
     condition = (
