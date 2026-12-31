@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -22,6 +23,10 @@ location / { default_type text/plain; return 200 "$host|$request_uri|$http_autho
 
 def docker(*args, check=True):
     return subprocess.run(["docker", *args], check=check, capture_output=True, text=True).stdout.strip()
+
+
+# The public load balancer sends these paths to Reports, before the web container.
+LOAD_BALANCER = {"reports", "geocoding"}
 
 
 class WebImageTest(unittest.TestCase):
@@ -88,6 +93,16 @@ class WebImageTest(unittest.TestCase):
     def test_map_and_organizations_go_to_the_api(self):
         for path in ("/api/map/density?zoom=5", "/api/organizations", "/api/organizations/mine"):
             self.assertEqual(self.get(path), ("200", f"api.test|/stage{path}||"), path)
+
+    def test_every_service_that_the_web_uses_has_a_route(self):
+        """The candidate stack has its own gateway, so only this test sees a path that the web container does not forward."""
+        self.assertEqual(self.get("/api/scraper/status"), ("200", "api.test|/stage/api/scraper/status||"))
+        source = "".join(file.read_text(encoding="utf-8") for file in (ROOT / "frontend/src").rglob("*.ts*")
+                         if ".test." not in file.name)
+        used = set(re.findall(r"""['"`]/api/([a-z-]+)""", source))
+        self.assertLessEqual({"reports", "search", "analytics", "map", "organizations", "scraper"}, used)
+        for service in sorted(used - LOAD_BALANCER):
+            self.assertEqual(self.get(f"/api/{service}/x")[0], "200", service)
 
     def test_a_batch_is_accepted_and_a_larger_body_is_not(self):
         for size, expected in ((2_500_000, "200"), (3_500_000, "413")):
