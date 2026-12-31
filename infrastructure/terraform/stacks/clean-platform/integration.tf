@@ -175,7 +175,9 @@ module "organization" {
   http = merge(local.private_http, {
     health_path = "/actuator/health/readiness"
     rules = {
-      "270" = { paths = ["/api/organizations", "/api/organizations/*"], methods = ["GET", "POST", "PUT", "DELETE"] }
+      # A rule of the load balancer admits five values, so the four methods need two.
+      "270" = { paths = ["/api/organizations", "/api/organizations/*"], methods = ["GET", "POST", "PUT"] }
+      "271" = { paths = ["/api/organizations", "/api/organizations/*"], methods = ["DELETE"] }
     }
   })
 
