@@ -11,15 +11,15 @@ stack() { docker compose -p "${COMPOSE_PROJECT_NAME:-hm-candidate}" "$@"; }
 # Only what these measurements use. The post pipeline starts later.
 stack stop dedup-posts dedup-reports enrichment-worker >/dev/null 2>&1
 stack start postgres elasticsearch s3mock rabbitmq mongo dedup-db pooler geocoder >/dev/null 2>&1
-stack start analytics-service reports-service search-service map-service organization-service enrichment-service deduplication-service >/dev/null 2>&1
+stack start analytics-service reports-service search-service map-service organization-service enrichment-service deduplication-service scraper-service >/dev/null 2>&1
 # A container that starts again can have another address. nginx reads the names only once, and does not start if one is missing.
 stack restart gateway >/dev/null 2>&1
-# Analytics is measured alone, before.
+# Analytics is measured alone, before. The Scraper has no public load: nginx only needs its name.
 until curl -fsS --max-time 5 --cacert "$SSL_CERT_FILE" "$CANDIDATE_ORIGIN/" >/dev/null 2>&1; do
   if ((SECONDS > 300)); then echo "::error::The gateway did not start"; stack logs --tail 5 gateway; exit 1; fi
   sleep 2
 done
-stack stop analytics-service >/dev/null 2>&1
+stack stop analytics-service scraper-service >/dev/null 2>&1
 
 # answers <what> <seconds> <command>
 answers() {

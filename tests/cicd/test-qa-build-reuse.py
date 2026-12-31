@@ -309,6 +309,17 @@ class CandidateStackTests(unittest.TestCase):
             block = compose.split(f"\n  {service}-service:\n", 1)[1].split("\n\n", 1)[0]
             self.assertIn(f"\n      OIDC_AUDIENCES: {service}-service\n", block)
 
+    def test_the_load_starts_every_service_that_the_gateway_names(self):
+        # The profile of Analytics stops the others, and nginx does not start if one of its names is missing.
+        gateway = (ROOT / "scripts/candidate-stack.sh").read_text(encoding="utf-8")
+        load = (ROOT / "tests/load/new-services.sh").read_text(encoding="utf-8")
+        started = {name for line in load.split("stack restart gateway")[0].splitlines() if line.startswith("stack start ")
+                   for name in line.split()}
+        # The profile of Analytics needs Identity, so it never stops it.
+        named = set(re.findall(r"proxy_pass http://([a-z-]+):8080", gateway)) - {"identity-service"}
+        self.assertIn("scraper-service", named)
+        self.assertEqual(named - started, set())
+
 
 if __name__ == "__main__":
     unittest.main()
