@@ -117,7 +117,7 @@ The last known budget was about USD 43 of 50 used. **It must be read again befor
 
 1. HM-58: the sealed release must contain the five images. Today the QA workflows only accept four services and the web. `clean_account.py` refuses to continue
    without them. The candidate does not build the image of the Lambda.
-2. Store these SecureString parameters under `/huellamap/qa/`. Nobody can generate them, and `up` stops before it creates anything if one is missing:
+2. Store these SecureString parameters under `/huellamap/qa/`, with `scripts/provision-integration-secrets.ps1` ([steps](qa-migration-session-2.md#1-secrets-on-the-computer-of-the-owner)). Nobody can generate them, and `up` stops before it creates anything if one is missing:
 
    | Parameter | Content |
    |---|---|

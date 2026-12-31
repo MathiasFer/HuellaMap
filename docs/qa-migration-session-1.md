@@ -1,6 +1,6 @@
 # Session 1 in account 190932707962: preflight and commands
 
-**Nothing here has run in AWS. Block 3 and the following ones need the authorization of the owner.** The context is in
+**This ran on 2026-12-30.** The findings and their corrections are in [session 2](qa-migration-session-2.md#what-session-1-left). The context is in
 [qa-account-migration.md](qa-account-migration.md). All commands are for one PowerShell window, which stays open.
 
 Goal: restore the backup `20261225T002245Z` with the sealed release of four services, compare it, and destroy QA with a new verified backup.

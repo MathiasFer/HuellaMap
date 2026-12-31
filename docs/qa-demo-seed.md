@@ -217,5 +217,7 @@ documentar por separado la liberación controlada de los eventos; este seed no l
 - No se llamó a Groq ni a servicios externos.
 - Las fotos son sintéticas y no representan animales reales.
 - La liberación de outbox queda fuera de este cambio para evitar notificaciones no deseadas.
+- Desde la versión V11 de Reports, un evento retenido bloquea los eventos posteriores de su reporte, también los del backfill.
+  Antes del backfill hay que apartarlos con `scripts/park-seed-events.py`, sin publicarlos.
 - El seed no crea usuarios de Identity: usa UUID de publicadores sintéticos. Las relaciones con
   identidad no aplican en la base de Reports.

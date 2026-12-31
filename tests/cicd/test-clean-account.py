@@ -1094,6 +1094,50 @@ class DisposableTest(CleanAccountTest):
             reply["failures"].clear()
             self.assertEqual(account.running_tasks(), 0)
 
+    def test_a_task_that_ecs_forgets_after_an_hour_stays_confirmed(self):
+        """Session 1 in the new account: the bootstrap task was STOPPED in every check, and the teardown refused one hour later because ECS
+        still listed it but no longer described it."""
+        cluster = "huellamap-qa-reports"
+        listed, described = {"RUNNING": [], "STOPPED": ["task/old"]}, {}
+
+        def aws(_service, operation, *args):
+            if operation == "describe-clusters":
+                return {"clusters": [{"clusterName": cluster}],
+                        "failures": [{"arn": name, "reason": "MISSING"} for name in args[1:] if name != cluster]}
+            if operation == "list-tasks":
+                return {"taskArns": list(listed[args[-1]])}
+            tasks = args[args.index("--tasks") + 1:]
+            return {"tasks": [{"taskArn": task, "lastStatus": described[task]} for task in tasks if task in described],
+                    "failures": [{"arn": task, "reason": "MISSING"} for task in tasks if task not in described]}
+
+        def account():
+            new = clean_account.Account("qa", FIRST)
+            new.aws = aws
+            return new
+
+        described["task/old"] = "STOPPED"
+        seen = account()
+        self.assertEqual(seen.running_tasks(), 0)
+        described.clear()
+        self.assertEqual(seen.running_tasks(), 0, "it was STOPPED, and a stopped task never starts again")
+        seen.require_stopped_tasks()
+
+        # Another process never saw it STOPPED: MISSING is not a proof, so it refuses and says which task it is.
+        with self.assertRaisesRegex(SystemExit, "unconfirmed for 1 ECS tasks: old"):
+            account().require_stopped_tasks()
+        # A new task blocks, also when ECS forgets it before anybody saw it STOPPED.
+        listed["RUNNING"], described["task/new"] = ["task/new"], "DEPROVISIONING"
+        self.assertEqual(seen.running_tasks(), 1)
+        listed["RUNNING"] = []
+        described.clear()
+        with self.assertRaisesRegex(SystemExit, "unconfirmed for 1 ECS tasks: new"):
+            seen.require_stopped_tasks()
+        described["task/new"] = "STOPPED"
+        self.assertEqual(seen.running_tasks(), 0)
+        # An earlier confirmation is not trusted if ECS says that the task should run.
+        listed["RUNNING"], described["task/old"] = ["task/old"], "RUNNING"
+        self.assertEqual(seen.running_tasks(), 1)
+
     def test_teardown_rechecks_checksum_and_version_after_confirmation(self):
         for change, error in (("checksum", "checksum mismatch"), ("version", "version changed"),
                               ("multipart", "checksum or version mismatch")):
