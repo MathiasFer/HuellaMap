@@ -1,0 +1,6 @@
+# PROD is not provisioned for this service. These are the intended hardened defaults.
+springdoc:
+  api-docs:
+    enabled: ${ORGANIZATION_API_DOCS_ENABLED:false}
+  swagger-ui:
+    enabled: false

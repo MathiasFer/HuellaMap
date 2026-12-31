@@ -4,7 +4,7 @@ output "persistent" {
     vpc_id              = module.networking.vpc_id
     public_subnet_ids   = module.networking.public_subnet_ids
     private_subnet_ids  = module.networking.private_subnet_ids
-    ecr_repository_urls = module.ecr.repository_urls
+    ecr_repository_urls = merge(module.ecr.repository_urls, module.integration_ecr[*].repository_urls...)
     data_volume_id      = aws_ebs_volume.data.id
   }
 }

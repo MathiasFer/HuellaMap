@@ -13,7 +13,7 @@ const config = JSON.parse(readFileSync(resolve(desktopDir, 'config', `${target}.
 for (const key of ['apiOrigin', 'issuer']) {
   if (!/^https:\/\//.test(config.main?.[key] ?? '')) throw new Error(`main.${key} must be an HTTPS URL`)
 }
-for (const key of ['searchBaseUrl', 'analyticsBaseUrl']) {
+for (const key of ['searchBaseUrl', 'analyticsBaseUrl', 'mapBaseUrl', 'organizationBaseUrl']) {
   const value = config.main?.[key] ?? ''
   if (value && !/^https:\/\//.test(value)) throw new Error(`main.${key} must be empty or an HTTPS URL`)
 }

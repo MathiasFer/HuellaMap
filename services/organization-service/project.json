@@ -1,0 +1,61 @@
+{
+  "name": "organization-service",
+  "projectType": "application",
+  "sourceRoot": "services/organization-service/src",
+  "tags": ["scope:organizations", "type:service"],
+  "namedInputs": {
+    "default": [
+      "{projectRoot}/**/*",
+      "!{projectRoot}/.env*",
+      "!{projectRoot}/target/**/*"
+    ]
+  },
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node services/organization-service/scripts/maven.mjs build"
+      },
+      "inputs": ["default"]
+    },
+    "test-unit": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node services/organization-service/scripts/maven.mjs test-unit"
+      },
+      "inputs": ["default"]
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node services/organization-service/scripts/maven.mjs test"
+      },
+      "inputs": ["default"]
+    },
+    "serve": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose -f services/organization-service/compose.yaml up -d --build --wait"
+      },
+      "inputs": ["default"]
+    },
+    "container-logs": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose -f services/organization-service/compose.yaml logs -f organization-service"
+      }
+    },
+    "stop": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "docker compose -f services/organization-service/compose.yaml down"
+      }
+    }
+  }
+}

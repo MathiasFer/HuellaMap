@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { ApiError, getAnalyticsDashboard, isRouteUnavailable, type AnalyticsDashboard } from '../api'
 import { signIn } from '../auth'
-import { ANALYTICS_SCOPE, canViewAnalytics, hasAnalyticsAudience } from '../auth/accessClaims'
+import { ANALYTICS_SCOPE, canViewAnalytics, hasAnalyticsAudience, scopesWith } from '../auth/accessClaims'
 import { useAuth } from '../auth/useAuth'
 import {
   parseAnalyticsParams,
@@ -50,7 +50,7 @@ function AccessDenied() {
       <h1 className="page-title">Estadísticas</h1>
       <div className="message message-warning" role="alert">
         <p>No tienes acceso a las estadísticas de reportes.</p>
-        <p>Están disponibles para cuentas de organizaciones y administradores de HuellaMap.</p>
+        <p>Tu cuenta no tiene el permiso necesario. Si crees que es un error, contacta con HuellaMap.</p>
       </div>
       <Link className="button button-light" to="/reports">Ver reportes</Link>
     </section>
@@ -129,7 +129,7 @@ export default function AnalyticsPage() {
               <p className="message message-info" role="status">
                 Para ver las estadísticas necesitamos confirmar tu acceso con HuellaMap una vez más.
               </p>
-              <button className="button button-primary" type="button" onClick={() => void signIn(returnTo, undefined, [ANALYTICS_SCOPE])}>
+              <button className="button button-primary" type="button" onClick={() => void signIn(returnTo, undefined, scopesWith(token, ANALYTICS_SCOPE))}>
                 Confirmar acceso
               </button>
             </>
@@ -137,7 +137,7 @@ export default function AnalyticsPage() {
           {failure.kind === 'session' && (
             <>
               <p className="message message-error" role="alert">Tu sesión expiró. Inicia sesión nuevamente para continuar.</p>
-              <button className="button button-primary" type="button" onClick={() => void signIn(returnTo, undefined, [ANALYTICS_SCOPE])}>
+              <button className="button button-primary" type="button" onClick={() => void signIn(returnTo, undefined, scopesWith(token, ANALYTICS_SCOPE))}>
                 Iniciar sesión
               </button>
             </>

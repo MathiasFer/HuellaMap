@@ -34,6 +34,17 @@ variable "repositories" {
   type    = set(string)
   default = ["identity-service", "reports-service", "search-service", "analytics-service", "storage-renewer", "web"]
 }
+variable "integration_repositories" {
+  description = "Registries of the services of HM-68. Names can be added, never removed."
+  type        = set(string)
+  default     = []
+  validation {
+    condition = length(setsubtract(var.integration_repositories, [
+      "map-service", "organization-service", "scraper-service", "enrichment-service", "deduplication-service", "scraper-image-lambda"
+    ])) == 0
+    error_message = "Unknown service."
+  }
+}
 variable "certificate_domains" {
   description = "Public host names. The first one is the main name."
   type        = list(string)

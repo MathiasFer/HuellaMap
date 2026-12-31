@@ -9,6 +9,8 @@ import subprocess
 import sys
 
 SERVICES = ("identity-service", "reports-service", "search-service", "analytics-service")
+EXTENDED = ("scraper-service", "enrichment-service", "deduplication-service", "map-service", "organization-service")
+PYTHON = {"scraper-service", "enrichment-service", "deduplication-service"}
 FROM = re.compile(r"^FROM (\S+)(.*)$", re.MULTILINE)
 SHA = re.compile(r"sha256:[a-f0-9]{64}")
 
@@ -21,11 +23,14 @@ def fingerprint(context, dockerfile, arguments):
     root = context.as_posix()
     paths = ("Dockerfile", ".dockerignore", "realm/huellamap-realm.json") if context.name == "identity-service" else (
         "Dockerfile", ".dockerignore", "pom.xml", "src")
+    if context.name in PYTHON:
+        paths = ("Dockerfile", ".dockerignore", "pyproject.toml", "src")
     tracked = git("ls-tree", "-r", "-z", "HEAD", "--", *(f"{root}/{path}" for path in paths))
     paths = ["contracts/events/reports/v1", "contracts/events/reports/v2"]
     if context.name == "reports-service":
         paths.append("contracts/events/reports/webhook")
-    contracts = git("ls-tree", "-r", "-z", "HEAD", "--", *paths) if context.name != "identity-service" else b""
+    # New image contexts do not COPY shared contract directories. Vendored schemas are under src.
+    contracts = git("ls-tree", "-r", "-z", "HEAD", "--", *paths) if context.name in SERVICES[1:] else b""
     return hashlib.sha256(b"\0".join((b"linux/amd64:v1", tracked, contracts,
                                      dockerfile.encode(), json.dumps(arguments, sort_keys=True).encode()))).hexdigest()
 
@@ -55,14 +60,20 @@ def main():
     (out / "images").mkdir(parents=True, exist_ok=True)
     fingerprints = {}
     ca = os.environ.get("PROJECTION_RDS_CA_SHA256", "")
-    for service in SERVICES:
+    extension = json.loads(os.environ.get("CANDIDATE_EXTENSIONS", "[]"))
+    if (not isinstance(extension, list) or any(name not in EXTENDED for name in extension)
+            or len(set(extension)) != len(extension)):
+        raise ValueError("Invalid candidate extension scope")
+    for service in (*SERVICES, *extension):
         context = Path("services") / service
         if not (context / "Dockerfile").is_file():
+            if service in extension:
+                raise ValueError(f"Selected extension is not in the candidate tree: {service}")
             continue
         dockerfile = (context / "Dockerfile").read_text(encoding="utf-8")
         dockerfile = FROM.sub(pin, dockerfile)
         args = {}
-        if service in {"search-service", "analytics-service"}:
+        if service in {"search-service", "analytics-service", "map-service", "organization-service"}:
             if not re.fullmatch(r"[a-f0-9]{64}", ca):
                 raise ValueError("Missing projection RDS CA fingerprint")
             args["RDS_CA_SHA256"] = ca

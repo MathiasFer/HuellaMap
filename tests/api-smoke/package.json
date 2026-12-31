@@ -1,0 +1,11 @@
+{
+  "name": "huellamap-api-smoke",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "smoke": "node run.cjs"
+  },
+  "dependencies": {
+    "newman": "6.2.1"
+  }
+}

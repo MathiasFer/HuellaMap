@@ -30,17 +30,59 @@ CLEAN_LIVE = {
     "analytics-service": (f"{PREFIX}-reports", f"{PREFIX}-analytics", "analytics", {f"{PREFIX}-analytics"}),
     "web": (f"{PREFIX}-identity-fargate", f"{PREFIX}-web", "web", {f"{PREFIX}-web"}),
 }
+# HM-58: the services of HM-68, only in QA. A release has none of them or all.
+NEW_LIVE = {
+    f"{name}-service": (f"{PREFIX}-reports", f"{PREFIX}-{name}", container, {f"{PREFIX}-{name}"})
+    for name, container in {"map": "map", "organization": "organization", "enrichment": "api", "deduplication": "api"}.items()
+}
+# A task that its schedule starts. There is no replica to check, only the revision that the next run will use.
+SCRAPER = {"cluster": f"{PREFIX}-reports", "service": f"{PREFIX}-scraper", "container": "collect"}
+# Containers of the same task that also run the image of the service. "migrate" ends before them.
+WORKERS = {"enrichment-service": {"worker"}, "deduplication-service": {"posts", "reports"}}
+RENEWER = "storage-credentials"
+# One rule of the private load balancer for each one: paths, methods, and prefix of its gateway routes.
+NEW_RULES = {
+    f"{PREFIX}-organization": ({"/api/organizations", "/api/organizations/*"}, {"GET", "POST", "PUT", "DELETE"}, "/api/organizations"),
+    f"{PREFIX}-enrichment": ({"/api/enrichment/posts", "/api/enrichment/posts/*"}, {"GET"}, "/api/enrichment/"),
+    f"{PREFIX}-deduplication": ({"/api/deduplication/assessments", "/api/deduplication/assessments/*"}, {"GET"}, "/api/deduplication/"),
+}
 PROJECTION_PATHS = {
+    f"{PREFIX}-map": {"/api/map/density", "/api/map/reports"},
     f"{PREFIX}-search": {"/api/search/reports"},
     f"{PREFIX}-analytics": {f"/api/analytics/reports/{name}" for name in
                                 ("dashboard", "distribution", "summary", "trend")},
 }
 
+def live_topology(manifest):
+    """The approved services of this manifest."""
+    new = set(NEW_LIVE) | {"scraper-service"}
+    if ENVIRONMENT == "qa" and new & {entry["name"] for entry in manifest["projections"]}:
+        return {**CLEAN_LIVE, **NEW_LIVE, "scraper-service": tuple(SCRAPER.values())}
+    return CLEAN_LIVE
+
+
+def require_images(containers, image, names):
+    """Each container of a new service runs the approved image, except the one that renews its storage credentials."""
+    own = {item["name"]: item["image"] for item in containers if item["name"] != RENEWER}
+    if not names <= set(own) or set(own.values()) != {image}:
+        raise ValueError("Task definition digest differs from the clean manifest")
+
+
+def verify_scraper(entry, binding):
+    if binding != SCRAPER:
+        raise ValueError("Binding does not identify the approved scraper task")
+    definition = aws("ecs", "describe-task-definition", "--task-definition", SCRAPER["service"])["taskDefinition"]
+    image = f"{TARGET['account_id']}.dkr.ecr.us-east-1.amazonaws.com/{entry['repository']}@{entry['digest']}"
+    require_images(definition["containerDefinitions"], image, {"migrate", SCRAPER["container"]})
+    return {"binding": binding, "revision": definition["taskDefinitionArn"], "digest": entry["digest"]}
+
+
 def clean_services(manifest):
     if manifest.get("deployment_target") != TARGET:
         raise ValueError("Manifest is bound to a different QA deployment target")
     entries = manifest["services"] + manifest["projections"] + [manifest["web"]]
-    if {entry["name"] for entry in entries} != set(CLEAN_LIVE) or len(entries) != len(CLEAN_LIVE):
+    topology = live_topology(manifest)
+    if {entry["name"] for entry in entries} != set(topology) or len(entries) != len(topology):
         raise ValueError("Incomplete clean QA runtime scope")
     return entries
 
@@ -59,7 +101,7 @@ def require_serving_rule(group, name):
         raise ValueError("Expected one ALB for the approved IP target group")
     listeners = aws("elbv2", "describe-listeners", "--load-balancer-arn",
                     data[0]["LoadBalancerArns"][0])["Listeners"]
-    private = name == f"{PREFIX}-reports-api" or name in PROJECTION_PATHS
+    private = name == f"{PREFIX}-reports-api" or name in PROJECTION_PATHS or name in NEW_RULES
     path = "/auth" if name == f"{PREFIX}-identity-ecs" else "/api/reports"
     paths = set(REPORTS_PATHS) if path == "/api/reports" else {path, path + "/*"}
     if name in PROJECTION_PATHS:
@@ -67,6 +109,8 @@ def require_serving_rule(group, name):
     expected = {} if name == f"{PREFIX}-web" else {"path-pattern": paths}
     if not private:
         expected["host-header"] = {TARGET["public_host"]}
+    if name in NEW_RULES:
+        expected = {"path-pattern": NEW_RULES[name][0], "http-request-method": NEW_RULES[name][1]}
     matched = []
     projection_matches = {}
     fields = {"path-pattern": "PathPatternConfig", "host-header": "HostHeaderConfig",
@@ -108,6 +152,11 @@ def require_serving_rule(group, name):
             expected_keys = {f"{method} {path}" for method in ("GET", "OPTIONS") for path in paths}
             if not expected_keys <= {route["RouteKey"] for route in routes if route.get("Target") in targets}:
                 raise ValueError("Projection routes do not target the canonical listener")
+            return matched[0]
+        if name in NEW_RULES:
+            own = [route for route in routes if route["RouteKey"].split(" ", 1)[-1].startswith(NEW_RULES[name][2])]
+            if not own or any(route.get("Target") not in targets for route in own):
+                raise ValueError("Routes of a new service do not target the canonical listener")
             return matched[0]
         reports = [route for route in routes if route["RouteKey"].split(" ", 1)[-1].startswith("/api/reports")]
         if (not {"GET /api/reports", "GET /api/reports/{reportId}", "POST /api/reports"}
@@ -166,8 +215,8 @@ def main():
         if manifest["environment"] != ENVIRONMENT or aws("sts", "get-caller-identity")["Account"] != TARGET["account_id"]:
             raise ValueError("Runtime verification is restricted to the QA account")
         clean = TARGET["stack"] == "clean-platform"
-        topology = CLEAN_LIVE if clean else LIVE
         entries = clean_services(manifest) if clean else manifest["services"]
+        topology = live_topology(manifest) if clean else LIVE
         if {entry["name"] for entry in entries} != set(bindings):
             raise ValueError("Every candidate service needs an approved ECS runtime binding")
         if set(bindings) != set(topology) or len(entries) != len(topology):
@@ -175,6 +224,10 @@ def main():
         revisions = {}
         for entry in entries:
             binding = bindings[entry["name"]]
+            if entry["name"] == "scraper-service":
+                revisions[entry["name"]] = verify_scraper(entry, binding)
+                print("scraper-service: verified the task of its next run")
+                continue
             cluster, name, container, groups = topology[entry["name"]]
             if (binding["cluster"], binding["service"], binding["container"]) != (cluster, name, container):
                 raise ValueError("Binding does not identify the approved live service")
@@ -196,6 +249,9 @@ def main():
                 image = f"{TARGET['account_id']}.dkr.ecr.us-east-1.amazonaws.com/{entry['repository']}@{entry['digest']}"
                 if [item["image"] for item in definition["containerDefinitions"] if item["name"] == container] != [image]:
                     raise ValueError("Task definition digest differs from the clean manifest")
+                workers = WORKERS.get(entry["name"], set())
+                if entry["name"] in NEW_LIVE:
+                    require_images(definition["containerDefinitions"], image, {container, *workers})
                 platform = aws("ecr", "batch-get-image", "--repository-name", entry["repository"],
                                "--image-ids", f"imageDigest={entry['digest']}")["images"]
                 if len(platform) != 1:
@@ -212,7 +268,8 @@ def main():
                 actual = {item["imageDigest"] for task in tasks for item in task["containers"] if item["name"] == container}
                 if len(actual) != 1 or not actual <= allowed:
                     raise ValueError("Unexpected running platform digest")
-                require_replicas(service, tasks, binding["container"], next(iter(actual)))
+                for running in (binding["container"], *sorted(workers)):
+                    require_replicas(service, tasks, running, next(iter(actual)))
             else:
                 require_replicas(service, tasks, binding["container"], entry["digest"])
             revisions[entry["name"]] = {"binding": binding, "revision": service["taskDefinition"],

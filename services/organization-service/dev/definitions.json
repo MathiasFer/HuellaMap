@@ -1,0 +1,15 @@
+{
+  "exchanges": [
+    {"name": "local.work", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "local.dead", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "queues": [
+    {"name": "local.organization.work", "vhost": "/", "durable": true, "auto_delete": false,
+     "arguments": {"x-queue-type": "quorum", "x-dead-letter-exchange": "local.dead", "x-dead-letter-routing-key": "organization"}},
+    {"name": "local.organization.dlq", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "quorum"}}
+  ],
+  "bindings": [
+    {"source": "local.work", "vhost": "/", "destination": "local.organization.work", "destination_type": "queue", "routing_key": "organization.batch.requested", "arguments": {}},
+    {"source": "local.dead", "vhost": "/", "destination": "local.organization.dlq", "destination_type": "queue", "routing_key": "organization", "arguments": {}}
+  ]
+}

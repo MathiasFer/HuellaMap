@@ -9,6 +9,8 @@
     "VITE_OIDC_POST_LOGOUT_REDIRECT_URI": "com.huellamap.app://auth/logout",
     "VITE_SEARCH_API_BASE_URL": "",
     "VITE_ANALYTICS_API_BASE_URL": "",
+    "VITE_MAP_API_BASE_URL": "",
+    "VITE_ORGANIZATION_API_BASE_URL": "",
     "VITE_MAP_TILE_URL": "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
   }
 }

@@ -1,14 +1,19 @@
 import http from "k6/http";
-import { check } from "k6";
+import { check, sleep } from "k6";
 
 const baseUrl = (__ENV.BASE_URL || "").replace(/\/+$/, "");
 if (!baseUrl) {
-  throw new Error("BASE_URL must point to the deployed HuellaMap QA host.");
+  throw new Error("BASE_URL must point to the intended HuellaMap test host.");
+}
+
+const pacing = Number(__ENV.THINK_TIME_SECONDS || 0);
+if (!Number.isFinite(pacing) || pacing < 0) {
+  throw new Error("THINK_TIME_SECONDS must be a nonnegative number.");
 }
 
 export const options = {
-  vus: 20,
-  duration: "60s",
+  vus: Number(__ENV.VUS || 20),
+  duration: __ENV.DURATION || "60s",
   thresholds: {
     http_req_duration: ["p(95)<1000"],
     http_req_failed: ["rate<0.01"],
@@ -26,4 +31,5 @@ export default function () {
     "public reports response is JSON": (result) =>
       result.headers["Content-Type"]?.includes("application/json") === true,
   });
+  if (pacing > 0) sleep(pacing);
 }

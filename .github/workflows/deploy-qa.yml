@@ -855,7 +855,8 @@ jobs:
               exit 1
             fi
           else
-            aws ssm put-parameter --name "$base/$release_id" --type String --value "$manifest_value" > /dev/null
+            # The manifest of the nine services is over the 4 KB of a standard parameter; only then it becomes an advanced one.
+            aws ssm put-parameter --name "$base/$release_id" --type String --tier Intelligent-Tiering --value "$manifest_value" > /dev/null
           fi
 
           if [[ "$DEPLOYMENT_STACK" == clean-platform ]]; then

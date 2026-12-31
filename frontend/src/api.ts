@@ -43,6 +43,14 @@ export interface PublicReport {
   createdAt: string
   updatedAt: string
   images: PublicReportImage[]
+  /** Only in the detail of a report with external sources. */
+  origin?: ReportOrigin
+}
+
+export interface ReportOrigin {
+  /** True when the report comes from an external post: approximate place and contact in the original. */
+  external: boolean
+  sources: { platform: string; url: string; name?: string; publishedAt: string }[]
 }
 
 export interface PrivateReport {
@@ -123,6 +131,49 @@ export interface SearchPage {
   totalElements: number
   totalPages: number
   sort: 'RELEVANCE' | 'NEWEST' | 'OLDEST' | 'EXPIRING_SOON' | 'DISTANCE'
+}
+
+export interface MapBounds {
+  west: number
+  south: number
+  east: number
+  north: number
+}
+
+export interface MapPin {
+  id: string
+  type: ReportType
+  species: Species
+  locality?: string
+  publishedAt: string
+}
+
+/** One location when `bounds` is absent (then `reports` lists it, up to 20); otherwise a cluster. */
+export interface MapGroup {
+  latitude: number
+  longitude: number
+  count: number
+  bounds?: MapBounds
+  reports: MapPin[]
+}
+
+export interface MapReports {
+  total: number
+  groups: MapGroup[]
+}
+
+export interface MapArea {
+  locality?: string
+  count: number
+  bounds: MapBounds
+}
+
+export interface MapDensity {
+  minimumReports: number
+  /** Some cells were left out because they have fewer reports than the minimum. */
+  withheld: boolean
+  cells: { bounds: MapBounds; count: number }[]
+  topAreas: MapArea[]
 }
 
 export interface ImageAnalysis {
@@ -217,7 +268,7 @@ async function authorizedHeaders(initHeaders: HeadersInit | undefined, authMode:
   return headers
 }
 
-async function request<T>(path: string, init: RequestInit = {}, authMode: AuthMode = 'none'): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}, authMode: AuthMode = 'none'): Promise<T> {
   const headers = await authorizedHeaders(init.headers, authMode)
   let response = await fetchResponse(path, { ...init, headers })
   if (authMode === 'optional' && headers.has('Authorization') && response.status === 401) {
@@ -351,10 +402,10 @@ export interface AnalyticsDashboard {
   data: AnalyticsDashboardData | null
 }
 
-const UNREADABLE_RESPONSE = 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.'
+export const UNREADABLE_RESPONSE = 'No pudimos leer la respuesta de HuellaMap. Inténtalo nuevamente.'
 
 /**
- * Report indicators for ADMIN and ORGANIZATION users. The service authorizes every request; the
+ * Report indicators for every signed-in account. The service authorizes every request; the
  * caller's role check only decides what the interface offers.
  */
 export async function getAnalyticsDashboard(query: URLSearchParams, signal?: AbortSignal): Promise<AnalyticsDashboard> {
@@ -386,6 +437,25 @@ export async function searchReports(query: URLSearchParams, signal?: AbortSignal
   return page
 }
 
+function mapRequest<T>(path: string, query: URLSearchParams, signal?: AbortSignal): Promise<T> {
+  return request<T>(serviceUrl(import.meta.env.VITE_MAP_API_BASE_URL, `/api/map/${path}?${query.toString()}`), { signal }, 'none')
+}
+
+/** Active reports of a viewport, public like Search: no bearer token is sent. */
+export async function getMapReports(query: URLSearchParams, signal?: AbortSignal): Promise<MapReports> {
+  const reports = await mapRequest<MapReports>('reports', query, signal)
+  if (!reports || !Array.isArray(reports.groups)) throw new ApiError(200, UNREADABLE_RESPONSE, UNREADABLE_RESPONSE_CODE)
+  return reports
+}
+
+export async function getMapDensity(query: URLSearchParams, signal?: AbortSignal): Promise<MapDensity> {
+  const density = await mapRequest<MapDensity>('density', query, signal)
+  if (!density || !Array.isArray(density.cells) || !Array.isArray(density.topAreas)) {
+    throw new ApiError(200, UNREADABLE_RESPONSE, UNREADABLE_RESPONSE_CODE)
+  }
+  return density
+}
+
 export function listMyReports(page = 0): Promise<PrivateReport[]> {
   return request(`/api/reports/mine?page=${page}&size=20`, {}, 'required')
 }
@@ -404,6 +474,17 @@ export function getPublicImageUrl(
     { signal, cache: 'no-store' },
     'none',
   )
+}
+
+/** Body of a file that needs the session of the caller, for example a CSV. */
+export async function fetchPrivateFile(url: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetchResponse(url, { headers: await authorizedHeaders(undefined, 'required'), signal, cache: 'no-store' })
+  if (!response.ok) throw await readApiError(response)
+  // The SPA fallback of a host without this route would otherwise be saved as the file.
+  if ((response.headers.get('Content-Type') ?? '').includes('text/html')) {
+    throw new ApiError(response.status, UNREADABLE_RESPONSE, UNREADABLE_RESPONSE_CODE)
+  }
+  return response.blob()
 }
 
 export async function fetchPrivateImage(

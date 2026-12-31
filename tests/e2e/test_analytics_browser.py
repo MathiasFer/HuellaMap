@@ -27,8 +27,9 @@ def token(claims):
 
 
 ORGANIZATION = token({"aud": ["reports-service", "analytics-service"], "realm_access": {"roles": ["ORGANIZATION"]}})
-ORGANIZATION_WITHOUT_AUDIENCE = token({"aud": "reports-service", "realm_access": {"roles": ["ORGANIZATION"]}})
-USER = token({"aud": "reports-service", "realm_access": {"roles": ["USER"]}})
+USER = token({"aud": ["reports-service", "analytics-service"], "realm_access": {"roles": ["USER"]}})
+USER_WITHOUT_AUDIENCE = token({"aud": "reports-service", "realm_access": {"roles": ["USER"]}})
+WITHOUT_ROLE = token({"aud": ["reports-service", "analytics-service"], "realm_access": {"roles": ["offline_access"]}})
 
 
 def dashboard(**overrides):
@@ -118,15 +119,25 @@ def run():
             context.close()
             print("PASS unauthenticated redirect to login")
 
-            # A USER sees access denied and no navigation entry; the service is not called.
+            # An account without a role sees access denied and no navigation entry; the service is not called.
             requests = []
-            context, page = new_page(browser, frontend, USER, lambda request: (200, dashboard()), requests)
+            context, page = new_page(browser, frontend, WITHOUT_ROLE, lambda request: (200, dashboard()), requests)
             page.goto(frontend + "/analytics")
             expect(page.get_by_text("No tienes acceso a las estadísticas de reportes.")).to_be_visible()
             expect(page.get_by_role("link", name="Estadísticas")).to_have_count(0)
             assert not requests
             context.close()
-            print("PASS access denied for USER")
+            print("PASS access denied without a role")
+
+            # A USER opens the dashboard from the navigation.
+            requests = []
+            context, page = new_page(browser, frontend, USER, lambda request: (200, dashboard()), requests)
+            page.goto(frontend + "/reports")
+            page.get_by_role("link", name="Estadísticas").click()
+            expect(page.locator(".stat-value").first).to_have_text("128")
+            assert requests[-1]["authorization"] == f"Bearer {USER}"
+            context.close()
+            print("PASS dashboard for USER")
 
             # ORGANIZATION: navigation, charts, withheld values, filters through the URL.
             requests = []
@@ -204,7 +215,7 @@ def run():
             print("PASS unavailable and retry")
 
             # A token without the analytics audience triggers a fresh PKCE request for the optional scope.
-            context, page = new_page(browser, frontend, ORGANIZATION_WITHOUT_AUDIENCE, lambda request: (401, {}), [])
+            context, page = new_page(browser, frontend, USER_WITHOUT_AUDIENCE, lambda request: (401, {}), [])
             authorize = []
             page.route(re.compile(r".*/protocol/openid-connect/auth\?.*"), lambda route: (
                 authorize.append(route.request.url), route.fulfill(status=200, body="redirected")))

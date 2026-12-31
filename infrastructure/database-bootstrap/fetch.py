@@ -24,8 +24,8 @@ def fetch(url, target, sha256):
 try:
     fetch(os.environ["RDS_CA_URL"], WORK / "rds.pem", os.environ["RDS_CA_SHA256"])
     for dump in DUMPS:
-        if dump["name"] not in {"keycloak", "reports", "n8n"}:
-            raise SystemExit("Only keycloak, reports and n8n are restored; the projections are rebuilt")
+        if dump["name"] not in {"keycloak", "reports", "n8n", "map", "organizations", "scraper"}:
+            raise SystemExit("Search and Analytics are not restored; they are rebuilt from Reports")
         fetch(dump["url"], WORK / f"{dump['name']}.dump", dump["sha256"])
 except OSError as error:
     # The address is a temporary credential: never print it.

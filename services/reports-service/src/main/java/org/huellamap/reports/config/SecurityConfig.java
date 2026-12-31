@@ -6,6 +6,10 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.authorization.AuthenticatedAuthorizationManager;
+import org.springframework.security.authorization.AuthorityAuthorizationManager;
+import org.springframework.security.authorization.AuthorizationManager;
+import org.springframework.security.authorization.AuthorizationManagers;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.core.GrantedAuthority;
@@ -20,6 +24,7 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -31,17 +36,24 @@ import java.time.Instant;
 @Configuration
 @EnableMethodSecurity
 public class SecurityConfig {
+    /** Realm role of the service account of the Organization Service. It is not for people. */
+    static final String SERVICE = "ORGANIZATION_SERVICE";
+    private static final AuthorizationManager<RequestAuthorizationContext> PEOPLE = AuthorizationManagers.allOf(
+            AuthenticatedAuthorizationManager.authenticated(), AuthorizationManagers.not(AuthorityAuthorizationManager.hasRole(SERVICE)));
+
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/actuator/health/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/reports/mine").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/reports/mine").access(PEOPLE)
                         .requestMatchers(HttpMethod.GET, "/api/reports", "/api/reports/{reportId}",
                                 "/api/reports/{reportId}/images/{imageId}/public-url",
                                 "/api/geocoding/search", "/api/geocoding/reverse").permitAll()
-                        .anyRequest().authenticated())
+                        .requestMatchers(HttpMethod.POST, "/api/reports/organization-reports").hasRole(SERVICE)
+                        // The account of the Organization Service only has that operation and what is public.
+                        .anyRequest().access(PEOPLE))
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .build();
     }
@@ -91,7 +103,7 @@ public class SecurityConfig {
                 roles.stream()
                         .filter(String.class::isInstance)
                         .map(String.class::cast)
-                        .filter(role -> role.equals("USER") || role.equals("ADMIN") || role.equals("ORGANIZATION"))
+                        .filter(role -> role.equals("USER") || role.equals("ADMIN") || role.equals("ORGANIZATION") || role.equals(SERVICE))
                         .map(role -> new SimpleGrantedAuthority("ROLE_" + role))
                         .forEach(authorities::add);
             }

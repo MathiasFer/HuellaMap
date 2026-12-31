@@ -110,6 +110,139 @@ class ReportsServiceIntegrationTest {
     org.springframework.transaction.PlatformTransactionManager transactions;
 
     @Test
+    @org.springframework.transaction.annotation.Transactional
+    void outboxClaimsKeepAggregateOrderAndIgnoreStaleCompletion() throws Exception {
+        UUID aggregate = UUID.fromString(createReport(UUID.randomUUID(), false));
+        UUID otherAggregate = UUID.fromString(createReport(UUID.randomUUID(), false));
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        UUID independent = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO outbox_event (id, aggregate_id, event_type, payload, created_at)
+                VALUES (?, ?, 'ReportClosed', '{}', '1970-01-01T00:00:01Z'),
+                       (?, ?, 'ReportClosed', '{}', '1970-01-01T00:00:02Z'),
+                       (?, ?, 'ReportClosed', '{}', '1970-01-01T00:00:03Z')
+                """, first, aggregate, second, aggregate, independent, otherAggregate);
+
+        var claimed = repository.claimOutboxRecord().orElseThrow();
+        assertEquals(first, claimed.id());
+        assertEquals(independent, repository.claimOutboxRecord().orElseThrow().id());
+        jdbc.update("UPDATE outbox_event SET claimed_until = now() - interval '1 second' WHERE id = ?", first);
+        var reclaimed = repository.claimOutboxRecord().orElseThrow();
+        assertEquals(first, reclaimed.id());
+        assertEquals(claimed.attempts() + 1, reclaimed.attempts());
+        repository.markOutboxPublished(claimed);
+        repository.markOutboxFailure(reclaimed, "INVALID_EVENT_CONTRACT", true);
+
+        assertEquals(Boolean.TRUE, jdbc.queryForObject("""
+                SELECT published_at IS NULL AND parked_at IS NOT NULL FROM outbox_event WHERE id = ?
+                """, Boolean.class, first));
+        assertEquals(second, repository.claimOutboxRecord().orElseThrow().id());
+    }
+
+    @Test
+    void outboxRecoversFiftyQueuedEventsWithTwoPublishersAndReplaysTheOriginalId() throws Exception {
+        UUID aggregate = UUID.fromString(createReport(UUID.randomUUID(), false));
+        try {
+            // History of an isolated aggregate. Keep the fixture count independent of the create endpoint.
+            jdbc.update("DELETE FROM outbox_event WHERE aggregate_id = ?", aggregate);
+            // The other tests of this class leave real events. All of them must meet the contract, and none may
+            // stay pending: a publisher would take them instead of the fixture.
+            @SuppressWarnings("unchecked")
+            org.springframework.kafka.core.KafkaTemplate<String, String> online =
+                    org.mockito.Mockito.mock(org.springframework.kafka.core.KafkaTemplate.class);
+            when(online.send(anyString(), anyString(), anyString()))
+                    .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+            var drain = new org.huellamap.reports.application.OutboxPublisher(repository, online, json, "reports.events", 3);
+            while (drain.publishOne()) {
+                // One event for each call.
+            }
+            var quarantined = jdbc.queryForList(
+                    "SELECT event_type, payload::text FROM outbox_event WHERE last_error = 'INVALID_EVENT_CONTRACT'");
+            assertTrue(quarantined.isEmpty(), () -> "Real events were parked: " + quarantined);
+            var ids = new java.util.ArrayList<UUID>();
+            String payload = json.createObjectNode().put("reportId", aggregate.toString())
+                    .put("reason", "REUNITED").toString();
+            for (int index = 0; index < 50; index++) {
+                UUID id = UUID.randomUUID();
+                ids.add(id);
+                jdbc.update("""
+                        INSERT INTO outbox_event (id, aggregate_id, event_type, payload, created_at)
+                        VALUES (?, ?, 'ReportClosed', ?::jsonb, to_timestamp(?))
+                        """, id, aggregate, payload, index + 1);
+            }
+            @SuppressWarnings("unchecked")
+            org.springframework.kafka.core.KafkaTemplate<String, String> kafka =
+                    org.mockito.Mockito.mock(org.springframework.kafka.core.KafkaTemplate.class);
+            var state = new java.util.concurrent.atomic.AtomicReference<>("OFFLINE");
+            var entered = new java.util.concurrent.CountDownLatch(1);
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var delivered = new java.util.concurrent.CopyOnWriteArrayList<UUID>();
+            when(kafka.send(eq("reports.events"), eq(aggregate.toString()), anyString())).thenAnswer(call -> {
+                UUID id = UUID.fromString(json.readTree(call.getArgument(2, String.class)).get("eventId").asText());
+                if (state.get().equals("OFFLINE")) {
+                    return java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("broker unavailable"));
+                }
+                if (state.compareAndSet("BLOCK_FIRST", "ONLINE")) {
+                    entered.countDown();
+                    assertTrue(release.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                }
+                delivered.add(id);
+                return java.util.concurrent.CompletableFuture.completedFuture(null);
+            });
+            var publisher = new org.huellamap.reports.application.OutboxPublisher(repository, kafka, json, "reports.events", 3);
+            var second = new org.huellamap.reports.application.OutboxPublisher(repository, kafka, json, "reports.events", 3);
+
+            publisher.publishPending();
+            assertEquals(50, jdbc.queryForObject("""
+                    SELECT count(*) FROM outbox_event WHERE aggregate_id = ? AND published_at IS NULL
+                    """, Integer.class, aggregate));
+            assertTrue(delivered.isEmpty());
+
+            state.set("BLOCK_FIRST");
+            try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                var firstSend = workers.submit(publisher::publishPending);
+                try {
+                    assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                    assertTrue(!second.publishOne(), "A second publisher must not overtake the in-flight row");
+                    assertTrue(delivered.isEmpty());
+                } finally {
+                    release.countDown();
+                }
+                firstSend.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            assertEquals(ids, delivered);
+            assertEquals(50, jdbc.queryForObject("""
+                    SELECT count(*) FROM outbox_event WHERE aggregate_id = ? AND published_at IS NOT NULL
+                    """, Integer.class, aggregate));
+
+            UUID replayId = UUID.randomUUID();
+            jdbc.update("""
+                    INSERT INTO outbox_event (id, aggregate_id, event_type, payload, attempts)
+                    VALUES (?, ?, 'ReportClosed', ?::jsonb, 2)
+                    """, replayId, aggregate, payload);
+            state.set("OFFLINE");
+            publisher.publishPending();
+            assertEquals(Boolean.TRUE, jdbc.queryForObject("""
+                    SELECT parked_at IS NOT NULL AND published_at IS NULL FROM outbox_event WHERE id = ?
+                    """, Boolean.class, replayId));
+            assertEquals(1, jdbc.update("""
+                    UPDATE outbox_event SET parked_at = NULL, claimed_until = NULL, attempts = 0
+                     WHERE id = ? AND parked_at IS NOT NULL AND published_at IS NULL
+                       AND last_error <> 'INVALID_EVENT_CONTRACT'
+                       AND (claimed_until IS NULL OR claimed_until < now())
+                    """, replayId));
+            state.set("ONLINE");
+            publisher.publishPending();
+            assertEquals(replayId, delivered.getLast());
+            assertEquals(51, delivered.size());
+        } finally {
+            jdbc.update("DELETE FROM outbox_event WHERE aggregate_id = ?", aggregate);
+            jdbc.update("DELETE FROM reports WHERE id = ?", aggregate);
+        }
+    }
+
+    @Test
     void snapshotReadsVersionAndStateAfterAConcurrentReportUpdateCommits() throws Exception {
         UUID owner = UUID.randomUUID();
         UUID id = UUID.fromString(createReport(owner, false));
@@ -366,7 +499,7 @@ class ReportsServiceIntegrationTest {
                 UUID owner = UUID.randomUUID();
                 UUID id = UUID.fromString(createReport(owner, false));
                 var publisher = new org.huellamap.reports.application.OutboxPublisher(repository,
-                        new org.springframework.kafka.core.KafkaTemplate<>(producer), json, topic);
+                        new org.springframework.kafka.core.KafkaTemplate<>(producer), json, topic, 360);
                 publisher.publishOne();
                 assertProjection(id, "PUBLISHED", 0, elasticUrl, search, analytics, logs);
                 mockMvc.perform(patch("/api/reports/{id}", id)

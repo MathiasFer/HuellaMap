@@ -19,6 +19,22 @@ test('forwards API routes to the configured HTTPS origins', () => {
     'https://qa.huellamap.dynv6.net/api/search/reports?q=perro&type=LOST&type=FOUND')
   assert.equal(upstreamUrl(config, app('/api/analytics/reports/dashboard?granularity=WEEK')),
     'https://gateway.example/pilot/api/analytics/reports/dashboard?granularity=WEEK')
+  assert.equal(upstreamUrl(config, app('/api/map/density?zoom=12')), 'https://qa.huellamap.dynv6.net/api/map/density?zoom=12')
+  assert.equal(upstreamUrl({ ...config, mapBaseUrl: 'https://gateway.example/pilot' }, app('/api/map/reports?zoom=12')),
+    'https://gateway.example/pilot/api/map/reports?zoom=12')
+})
+
+test('forwards the organization routes, also without a final slash', () => {
+  const other = { ...config, organizationBaseUrl: 'https://gateway.example/pilot' }
+  assert.equal(upstreamUrl(config, app('/api/organizations')), 'https://qa.huellamap.dynv6.net/api/organizations')
+  assert.equal(upstreamUrl(other, app('/api/organizations')), 'https://gateway.example/pilot/api/organizations')
+  assert.equal(upstreamUrl(other, app('/api/organizations/mine')), 'https://gateway.example/pilot/api/organizations/mine')
+  assert.equal(upstreamUrl(other, app('/api/organizationsx')), 'https://qa.huellamap.dynv6.net/api/organizationsx')
+  assert.equal(upstreamUrl(config, app('/organizations/mine')), null)
+})
+
+test('keeps the Map page inside the bundled UI', () => {
+  assert.equal(upstreamUrl(config, app('/map?zoom=12')), null)
 })
 
 test('forwards only discovery and back-channel Keycloak endpoints', () => {

@@ -24,7 +24,7 @@ command="$(sed -nE 's/^ *command *= *\[("bootstrap-admin".*)\]$/\1/p' "$ROOT/inf
 reconcile() {
   # shellcheck disable=SC2086
   docker run --rm --network "$NAME" "${database[@]}" -e ADMIN_SECRET=only-for-this-test "$NAME" $command >/dev/null || return 1
-  docker run --rm --network "$NAME" -e "BASE_URL=$BASE" -e "ENVIRONMENT=$1" -e ADMIN_SECRET=only-for-this-test \
+  docker run --rm --network "$NAME" -e "BASE_URL=$BASE" -e "ENVIRONMENT=$1" -e ADMIN_SECRET=only-for-this-test ${SERVICE_SECRET:+-e "ORGANIZATION_CLIENT_SECRET=$SERVICE_SECRET"} \
     -e "REALM=$(gzip -c "$ROOT/services/identity-service/realm/huellamap-realm.json" | base64 -w0)" \
     -v "$ROOT/infrastructure/realm/reconcile.py:/reconcile.py:ro" "$PYTHON" python /reconcile.py
 }
@@ -61,6 +61,24 @@ grep -q 'search-service-audience' <<<"$(kcadm get "clients/$id/optional-client-s
 grep -q '"accessTokenLifespan" : 300' <<<"$(kcadm get realms/huellamap)" || fail "policy not repaired"
 kcadm get "users/$user" -r huellamap >/dev/null || fail "a user was lost"
 pass "a changed realm is repaired and its users are kept"
+
+# Service account of Organization: disabled without its secret, and with only its own role.
+service="$(kcadm get clients -r huellamap -q clientId=organization-service --fields id,enabled)"
+grep -q '"enabled" : false' <<<"$service" || fail "the service account must be disabled without its secret: $service"
+SERVICE_SECRET=only-for-this-test-service
+output="$(reconcile qa)" || fail "service account: $output"
+if grep -q "$SERVICE_SECRET" <<<"$output"; then fail "the secret was printed"; fi
+output="$(reconcile qa)" && grep -q 'Realm ready; 0 changes' <<<"$output" || fail "repeated service account: $output"
+claims="$(docker run --rm --network "$NAME" -e "BASE=$BASE" -e "SECRET=$SERVICE_SECRET" "$PYTHON" python -c "
+import base64, json, os, urllib.parse, urllib.request
+form = urllib.parse.urlencode({'grant_type': 'client_credentials', 'client_id': 'organization-service', 'client_secret': os.environ['SECRET']}).encode()
+token = json.load(urllib.request.urlopen(os.environ['BASE'] + '/realms/huellamap/protocol/openid-connect/token', form))['access_token']
+body = token.split('.')[1]
+claims = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
+print(claims['aud'], sorted(set(claims['realm_access']['roles']) & {'ADMIN', 'ORGANIZATION', 'ORGANIZATION_SERVICE'}))")" || fail "service token"
+[[ "$claims" == *reports-service* && "$claims" == *"['ORGANIZATION_SERVICE']" ]] || fail "service token: $claims"
+pass "the service account of Organization needs its secret and only has its role"
+unset SERVICE_SECRET
 
 # The role of the dedicated E2E account: the same task with another text in its second container.
 grant() {

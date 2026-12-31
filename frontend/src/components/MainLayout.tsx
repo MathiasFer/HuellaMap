@@ -1,13 +1,14 @@
 import { useState } from 'react'
-import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { getAccountConsoleUrl, signOut } from '../auth'
 import { useAuth } from '../auth/useAuth'
-import { canViewAnalytics } from '../auth/accessClaims'
+import { canViewAnalytics, isAdmin, isOrganizationAccount } from '../auth/accessClaims'
 import { IS_NATIVE } from '../platform/platform'
 
 export default function MainLayout() {
   const { user, loading, error, setError, setSigningOut } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const [signOutBusy, setSignOutBusy] = useState(false)
   const displayName =
     (user?.profile.name as string | undefined) ||
@@ -41,6 +42,9 @@ export default function MainLayout() {
           <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/reports">
             Reportes
           </NavLink>
+          <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/map">
+            Mapa
+          </NavLink>
           {user && (
             <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/dashboard">
               Mis reportes
@@ -49,6 +53,16 @@ export default function MainLayout() {
           {user && canViewAnalytics(user.access_token) && (
             <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/analytics">
               Estadísticas
+            </NavLink>
+          )}
+          {user && isOrganizationAccount(user.access_token) && (
+            <NavLink className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} to="/organizations">
+              Organización
+            </NavLink>
+          )}
+          {user && isAdmin(user.access_token) && (
+            <NavLink className={() => location.pathname.startsWith('/admin') ? 'nav-link active' : 'nav-link'} to="/admin/external-posts">
+              Administración
             </NavLink>
           )}
           {user && (

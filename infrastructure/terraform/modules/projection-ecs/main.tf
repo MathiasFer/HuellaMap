@@ -2,20 +2,20 @@ locals {
   search = var.service == "search"
   prefix = upper(var.service)
   environments = merge({
-    format("%s_DB_URL", local.prefix)             = "jdbc:postgresql://${var.rds_host}:5432/${var.service}?sslmode=verify-full&sslrootcert=/app/rds/bundle.pem"
-    format("%s_DB_USER", local.prefix)            = var.config.database_user
-    format("%s_CONSUMER_ENABLED", local.prefix)   = tostring(var.config.consumer_enabled)
-    format("%s_SWAGGER_UI_ENABLED", local.prefix) = "false"
-    KAFKA_BOOTSTRAP_SERVERS                       = var.config.kafka_bootstrap
-    OIDC_ISSUER_URI                               = var.issuer
-    OIDC_AUDIENCES                                = "${var.service}-service"
-    API_CORS_ORIGINS                              = join(",", sort(tolist(var.config.cors_origins)))
-    DB_POOL_SIZE                                  = "5"
-    }, local.search ? {
-    SEARCH_ELASTICSEARCH_URIS     = var.config.elasticsearch_url
-    SEARCH_ELASTICSEARCH_USERNAME = var.config.elasticsearch_user
-    SEARCH_INDEX_READ_ALIAS       = "${var.name}-reports"
-    SEARCH_INDEX_INITIAL          = "huellamap-reports-${trimprefix(var.name, "huellamap-")}-v1"
+    format("%s_DB_URL", local.prefix)                           = "jdbc:postgresql://${var.rds_host}:5432/${var.service}?sslmode=verify-full&sslrootcert=/app/rds/bundle.pem"
+    format("%s_DB_USER", local.prefix)                          = var.config.database_user
+    format("%s_CONSUMER_ENABLED", local.prefix)                 = tostring(var.config.consumer_enabled)
+    format("%s_SWAGGER_UI_ENABLED", local.prefix)               = "false"
+    KAFKA_BOOTSTRAP_SERVERS                                     = var.config.kafka_bootstrap
+    OIDC_ISSUER_URI                                             = var.issuer
+    OIDC_AUDIENCES                                              = var.service == "map" ? "map-service,reports-service" : "${var.service}-service"
+    API_CORS_ORIGINS                                            = join(",", sort(tolist(var.config.cors_origins)))
+    DB_POOL_SIZE                                                = "5"
+    }, var.config.external_migrations ? { SPRING_FLYWAY_ENABLED = "false" } : {}, local.search ? {
+    SEARCH_ELASTICSEARCH_URIS                                   = var.config.elasticsearch_url
+    SEARCH_ELASTICSEARCH_USERNAME                               = var.config.elasticsearch_user
+    SEARCH_INDEX_READ_ALIAS                                     = "${var.name}-reports"
+    SEARCH_INDEX_INITIAL                                        = "huellamap-reports-${trimprefix(var.name, "huellamap-")}-v1"
     } : {}, local.search && var.config.elasticsearch_ca_arn != null ? {
     SPRING_ELASTICSEARCH_RESTCLIENT_SSL_BUNDLE = "qasearch"
     } : {}, var.config.kafka_tls != null ? {
@@ -126,7 +126,7 @@ resource "aws_lb_target_group" "this" {
 resource "aws_lb_listener_rule" "this" {
   for_each     = var.paths
   listener_arn = var.origin_listener_arn
-  priority     = (local.search ? 250 : 251) + index(sort(tolist(var.paths)), each.key)
+  priority     = { search = 250, analytics = 251, map = 260 }[var.service] + index(sort(tolist(var.paths)), each.key)
   tags         = var.tags
 
   action {

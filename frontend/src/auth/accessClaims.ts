@@ -3,10 +3,14 @@
  * the token signature is not verified here, and every service authorizes each request itself.
  */
 
-export const ANALYTICS_ROLES = ['ADMIN', 'ORGANIZATION'] as const
+export const ANALYTICS_ROLES = ['USER', 'ORGANIZATION', 'ADMIN'] as const
 export const ANALYTICS_AUDIENCE = 'analytics-service'
 /** Optional Keycloak client scope that adds the analytics-service audience (HM-44). */
 export const ANALYTICS_SCOPE: string = import.meta.env.VITE_ANALYTICS_OIDC_SCOPE || 'analytics-service-audience'
+
+export const ORGANIZATION_AUDIENCE = 'organization-service'
+/** Optional Keycloak client scope that adds the organization-service audience (HM-68). */
+export const ORGANIZATION_SCOPE: string = import.meta.env.VITE_ORGANIZATION_OIDC_SCOPE || 'organization-service-audience'
 
 function decodePayload(token: string | null | undefined): Record<string, unknown> | null {
   if (!token) return null
@@ -43,4 +47,25 @@ export function canViewAnalytics(token: string | null | undefined): boolean {
 
 export function hasAnalyticsAudience(token: string | null | undefined): boolean {
   return tokenAudiences(token).includes(ANALYTICS_AUDIENCE)
+}
+
+export function hasOrganizationAudience(token: string | null | undefined): boolean {
+  return tokenAudiences(token).includes(ORGANIZATION_AUDIENCE)
+}
+
+export function isAdmin(token: string | null | undefined): boolean {
+  return tokenRealmRoles(token).includes('ADMIN')
+}
+
+export function isOrganizationAccount(token: string | null | undefined): boolean {
+  return tokenRealmRoles(token).includes('ORGANIZATION')
+}
+
+/** Optional scopes for the next sign-in: the needed one and those already granted, which a new session would lose. */
+export function scopesWith(token: string | null | undefined, needed: string): string[] {
+  const granted = [
+    ...(hasAnalyticsAudience(token) ? [ANALYTICS_SCOPE] : []),
+    ...(hasOrganizationAudience(token) ? [ORGANIZATION_SCOPE] : []),
+  ]
+  return [...new Set([...granted, needed])]
 }

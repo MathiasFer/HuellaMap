@@ -74,4 +74,23 @@ describe('API base URL', () => {
     expect(apiUrl('/api/reports?page=0')).toBe('https://qa.example/api/reports?page=0')
     expect(apiUrl('https://gateway.example/api/search/reports')).toBe('https://gateway.example/api/search/reports')
   })
+
+  it('saves a file with a download, or with the share sheet on Android', async () => {
+    const createObjectURL = vi.fn(() => 'blob:x')
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    await (await loadPlatform('desktop')).saveFile('a.csv', new Blob(['hola']))
+    expect(click).toHaveBeenCalledTimes(1)
+    vi.resetModules()
+
+    const writeFile = vi.fn(async () => ({ uri: 'file:///cache/a.csv' }))
+    const share = vi.fn(async () => { throw new Error('Share canceled') })
+    ;(window as unknown as { Capacitor: unknown }).Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: { writeFile }, Share: { share } } }
+    await (await loadPlatform('android')).saveFile('a.csv', new Blob(['hola']))
+    expect(writeFile).toHaveBeenCalledWith({ path: 'a.csv', data: btoa('hola'), directory: 'CACHE' })
+    expect(share).toHaveBeenCalledWith({ title: 'a.csv', files: ['file:///cache/a.csv'] })
+    expect(click).toHaveBeenCalledTimes(1)
+    share.mockRejectedValueOnce(new Error('No activity'))
+    await expect((await loadPlatform('android')).saveFile('a.csv', new Blob(['hola']))).rejects.toThrow('No pudimos compartir')
+  })
 })

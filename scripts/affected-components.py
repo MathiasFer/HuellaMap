@@ -6,9 +6,20 @@ import re
 import subprocess
 import sys
 
-SERVICES = {"identity-service", "reports-service", "search-service", "analytics-service"}
+CORE_SERVICES = {"identity-service", "reports-service", "search-service", "analytics-service"}
+PYTHON_SERVICES = {"scraper-service", "enrichment-service", "deduplication-service"}
+NEW_SERVICES = PYTHON_SERVICES | {"map-service", "organization-service"}
+SERVICES = CORE_SERVICES | NEW_SERVICES
+EVENT_DEPENDENTS = {
+    "reports": {"reports-service", "search-service", "analytics-service", "map-service", "deduplication-service"},
+    "scraper": {"scraper-service", "enrichment-service"},
+    "scraper-telemetry": {"scraper-service"},
+    "enrichment": {"enrichment-service", "deduplication-service"},
+    "deduplication": {"deduplication-service", "reports-service"},
+    "organization": {"organization-service"},
+}
 PROJECTIONS = {"reports-service", "search-service", "analytics-service", "n8n"}
-RUNTIME = SERVICES | {"frontend"}
+RUNTIME = CORE_SERVICES | {"frontend"}
 
 
 NATIVE_PACKAGES = {"android", "desktop"}
@@ -65,7 +76,14 @@ def affected(paths):
         elif path.startswith("automation/n8n/"):
             result.update({"n8n", "reports-service"})
         elif path.startswith("contracts/events/"):
-            result.update(PROJECTIONS | {"contracts"})
+            result.add("contracts")
+            family = parts[2]
+            if path.startswith("contracts/events/reports/webhook/"):
+                result.update({"reports-service", "n8n"})
+            elif path.startswith("contracts/events/reports/v1/"):
+                result.update({"reports-service", "search-service", "analytics-service"})
+            else:
+                result.update(EVENT_DEPENDENTS.get(family, set()))
         elif path.startswith("contracts/openapi/"):
             result.update(SERVICES | {"frontend", "contracts"})
         elif path.startswith("infrastructure/terraform/"):
@@ -78,6 +96,8 @@ def affected(paths):
             "compose.yaml", "nx.json", "package.json", "package-lock.json", ".env.example",
         }:
             result.update(RUNTIME | {"n8n", "contracts", "tooling"})
+            if path in {"scripts/affected-components.py", "scripts/new-service-ci.py", ".github/workflows/ci.yml"}:
+                result.update(NEW_SERVICES)
             if path.startswith(".github/workflows/terraform"):
                 result.add("terraform")
         else:
@@ -92,7 +112,8 @@ def deliverable(paths):
         if path.lower().endswith(".md"):
             continue
         if len(parts) > 2 and parts[0] == "services" and parts[1] in SERVICES:
-            if not path.startswith(f"services/{parts[1]}/src/test/"):
+            root = f"services/{parts[1]}/"
+            if not path.startswith((root + "src/test/", root + "tests/", root + "dev/", root + "compose.yaml")):
                 result.add(parts[1])
         elif path.startswith("frontend/"):
             if not path.endswith(FRONTEND_TEST_SUFFIXES):
@@ -146,21 +167,21 @@ def main():
     if args.increment:
         complete, selected = selected, testable(selected, Path.cwd())
         print("Not in this increment yet: " + (", ".join(sorted(complete - selected)) or "nothing"), file=sys.stderr)
-    services = sorted(selected & SERVICES)
+    services = sorted(name for name in selected & SERVICES if (Path("services") / name / "Dockerfile").is_file())
     print("components=" + json.dumps(sorted(selected), separators=(",", ":")))
     print("services=" + json.dumps(services, separators=(",", ":")))
     if args.qa:
         print("change_kinds=" + json.dumps(sorted(change_kinds(paths)), separators=(",", ":")))
         artifacts = deliverable(paths)
         print("build_components=" + json.dumps(sorted(artifacts), separators=(",", ":")))
-        print("build_services=" + json.dumps(sorted(artifacts & SERVICES), separators=(",", ":")))
+        print("build_services=" + json.dumps(sorted(artifacts.intersection(services)), separators=(",", ":")))
         print("runtime_changed=" + str(bool(artifacts or selected & {"contracts", "tooling"})).lower())
     else:
         native = native_affected(paths)
         for app in sorted(NATIVE_PACKAGES):
             print(f"has_{app}=" + str(app in native).lower())
         print("has_services=" + str(bool(services)).lower())
-        print("has_java=" + str(bool(set(services) - {"identity-service"})).lower())
+        print("has_java=" + str(bool(set(services) - PYTHON_SERVICES - {"identity-service"})).lower())
         print("has_frontend=" + str("frontend" in selected).lower())
         print("frontend_manager=" + ("npm" if "frontend" in selected else ""))
 

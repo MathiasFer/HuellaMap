@@ -104,6 +104,22 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           token: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Setup Terraform for local state tests
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+
+      - name: Unload the AppArmor profile of the runner for mosquitto
+        # Ubuntu's profile only lets /usr/sbin/mosquitto read /etc/mosquitto. It also applies to the broker of the data host
+        # test, because the containers of a privileged Docker-in-Docker have no profile of their own.
+        run: |
+          if sudo grep '^mosquitto ' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser -R /etc/apparmor.d/mosquitto
+          else
+            echo "The runner has no loaded profile for mosquitto"
+          fi
+
       - name: Run bash test suite
         shell: bash
         run: |
@@ -166,11 +182,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: python -m pip install jsonschema
-      - run: python contracts/events/reports/validate.py
+      - name: Validate schemas and compatibility with the PR base fixtures
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          baseline="$(mktemp -d)"
+          trap 'rm -r "$baseline"' EXIT
+          if git cat-file -e "$BASE_SHA:contracts/events"; then
+            git archive "$BASE_SHA" contracts/events | tar -x -C "$baseline"
+          fi
+          if [[ -f contracts/events/validate.py ]]; then
+            python contracts/events/validate.py --baseline "$baseline/contracts/events"
+          else
+            python contracts/events/reports/validate.py
+          fi
 
   service-images:
     name: Service image validation
@@ -202,6 +235,31 @@ jobs:
           for service in $(jq -r '.[]' <<< "$SERVICES"); do
             echo "docker build --check services/$service"
             docker build --check "services/$service"
+          done
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        if: contains(fromJSON(needs.detect-changes.outputs.services), 'scraper-service') || contains(fromJSON(needs.detect-changes.outputs.services), 'enrichment-service') || contains(fromJSON(needs.detect-changes.outputs.services), 'deduplication-service')
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        if: contains(fromJSON(needs.detect-changes.outputs.services), 'map-service') || contains(fromJSON(needs.detect-changes.outputs.services), 'organization-service')
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Unit and functional tests for affected new services
+        env:
+          SERVICES: ${{ needs.detect-changes.outputs.services }}
+        run: |
+          set -euo pipefail
+          for service in $(jq -r '.[]' <<< "$SERVICES"); do
+            case "$service" in
+              scraper-service|enrichment-service|deduplication-service|map-service|organization-service)
+                python3 scripts/new-service-ci.py unit "$service"
+                python3 scripts/new-service-ci.py functional "$service"
+                ;;
+            esac
           done
 
   frontend:

@@ -82,6 +82,15 @@ certificates are rejected. On Windows the same three hosts were checked with Ele
 `ERR_CERT_DATE_INVALID` and `ERR_CERT_AUTHORITY_INVALID`. Windows sets `HUELLAMAP_CAPTURE_EXTERNAL_URLS=1` so the authorization
 URL is printed instead of opening a browser.
 
+## Files (HM-73)
+
+Templates and exports are saved as a normal download on Windows. Android's WebView has no downloads, so the app writes the file to its cache
+and opens the share sheet (`@capacitor/filesystem`, `@capacitor/share`); neither plugin adds a permission.
+
+Checked on 2026-12-30 against local services over HTTP, with real Keycloak tokens placed in the session: navigation by role, a CSV batch, an
+export and the rejection of an external candidate, in Electron and on an Android 14 emulator. **Not checked:** the native sign-in with the
+Organization scope, the installer and the unmodified APK with these screens, HTTPS, QA, and physical devices.
+
 ## Not done, and why
 
 - **A complete sign-in** needs a QA account; none is available to automation, so token exchange
@@ -95,8 +104,9 @@ URL is printed instead of opening a browser.
 - **Search and Analytics in QA** are not routed by the QA host: it answers `/api/search` and
   `/api/analytics` with the SPA page. The apps detect this and show the existing Reports fallback
   and the "not available in this environment" state. When the services are exposed, set
-  `VITE_SEARCH_API_BASE_URL`/`VITE_ANALYTICS_API_BASE_URL` (Android) or
-  `searchBaseUrl`/`analyticsBaseUrl` (Windows) in the target config.
+  `VITE_SEARCH_API_BASE_URL`/`VITE_ANALYTICS_API_BASE_URL`/`VITE_MAP_API_BASE_URL`/
+  `VITE_ORGANIZATION_API_BASE_URL` (Android) or
+  `searchBaseUrl`/`analyticsBaseUrl`/`mapBaseUrl`/`organizationBaseUrl` (Windows) in the target config.
 - **Analytics scope in QA.** The QA realm answers `invalid_scope` for
   `analytics-service-audience`; it must be reconciled before analytics sign-in works there.
 - **Icons** are the Capacitor and Electron defaults.

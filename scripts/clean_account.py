@@ -62,7 +62,17 @@ STAGES = ("foundation", "data", "identity", "services", "running")
 DATABASES = ("keycloak", "reports", "n8n")
 PROJECTIONS = ("search", "analytics")
 SERVICES = ("identity-service", "reports-service", "search-service", "analytics-service")
-EVENTS = ("search_consumer", "analytics_consumer", "outbox", "backfill", "n8n")
+EVENTS = ("search_consumer", "analytics_consumer", "outbox", "backfill", "n8n",
+          "map_consumer", "external_reports", "organization_batches")
+# Services of HM-68, all off by default: {service: its database in the existing RDS}. Deduplication uses Supabase, which is outside
+# AWS, and Enrichment uses MongoDB, in the data volume.
+INTEGRATION = {"map": "map", "organization": "organizations", "scraper": "scraper", "enrichment": None, "deduplication": None}
+# Secrets that nobody can generate. Without the ones of a service, "up" stops before anything is billed.
+INTEGRATION_SECRETS = {"scraper": ("scraper/session", "scraper/sources"), "deduplication": (
+    "deduplication/url", "deduplication/migration-url", "deduplication/database-ca-pem")}
+ENRICHMENT_KEY = "enrichment/groq-api-key"
+# Not in the photo backup: uploads that still have their metadata, kept for one day, and files that Terraform writes.
+NOT_PHOTOS = ("incoming/", "platform/")
 # Losing one of these means losing data, the public address or the approved images.
 PROTECTED = {"aws_db_instance", "aws_ebs_volume", "aws_lb", "aws_vpc", "aws_acm_certificate", "aws_ecr_repository",
              "aws_apigatewayv2_api"}
@@ -73,6 +83,28 @@ BROKER_PARAMETERS = tuple(
 N8N_KEY = "automation/N8N_ENCRYPTION_KEY"
 GROQ_KEY = "reports-service/ecs/GROQ_API_KEY"
 DNS_TOKEN = "dns/DYNV6_TOKEN"
+
+
+def enabled(state):
+    return [name for name in INTEGRATION if state.get("integration", {}).get(name)]
+
+
+def integration_databases(state):
+    """Also the ones of a service that was turned off: its data stays in RDS, and in the backups."""
+    return tuple(database for name, database in INTEGRATION.items() if database and name in state.get("integration", {}))
+
+
+def integration_parameters(state):
+    """What the data host publishes for the enabled services."""
+    names, found = enabled(state), []
+    if names:
+        found += [f"kafka/{name}/{part}-pem" for name in names for part in ("certificate", "key")]
+        found += [f"rabbitmq/{name}/url" for name in (*names, "reports") if name != "map"]
+        found += ["mongodb/enrichment/url"] if "enrichment" in names else []
+        found += ["mqtt/scraper/url"] if "scraper" in names else []
+    return tuple(found)
+
+
 HOSTS = ("data", "storage-broker-primary", "storage-broker-secondary")
 HOST_READY = "data/host-ready"
 RELEASES = "app/releases"
@@ -163,9 +195,18 @@ def variables(settings, environment, account, state, stage):
         # The script protects the temporary bucket itself, so a backup never applies Terraform.
         "database_restore_storage": False,
     }
+    services, databases = enabled(state), integration_databases(state)
+    if databases:
+        values["database_bootstrap"]["extra_databases"] = sorted(databases)
+    if environment == "qa" and network.get("database_bastion_instance_profile"):
+        values["database_bastion"] = {
+            "ami_id": state["ami_id"], "instance_profile_name": network["database_bastion_instance_profile"],
+        }
     if reached >= STAGES.index("data"):
         values["data_host"] = {"private_ip": network["data_host_ip"], "ami_id": state["ami_id"],
                                "instance_profile_name": "LabInstanceProfile", "rds_ca_sha256": ca}
+        if services:
+            values["data_host"]["messaging_role_arn"] = role
     if reached >= STAGES.index("identity"):
         values |= {
             "lb_https_enabled": True, "lb_certificate_arn": state["certificate_arn"],
@@ -206,6 +247,17 @@ def variables(settings, environment, account, state, stage):
             "web_ecs": {"execution_role_arn": role},
             "release_images": {name: images[name] for name in (*SERVICES, "web")},
         }
+        if "map" in services:
+            values["projection_ecs"]["map"] = projection("map")
+        if others := [name for name in services if name != "map"]:
+            values["integration_ecs"] = {name: {"execution_role_arn": role, "desired_count": int(running)} for name in others}
+        if "enrichment" in others and state.get("enrichment_groq"):
+            values["enrichment_provider"] = "groq"
+        if "scraper" in others:
+            values["integration_ecs"]["scraper"]["start_at"] = state["scraper_start"]
+            if running and state.get("scraper_schedule"):
+                values["scraper_schedule"] = {"scheduler_role_arn": role, "expression": state["scraper_schedule"], "enabled": True}
+        values["release_images"] |= {f"{name}-service": images[f"{name}-service"] for name in services}
         if running:
             values["events"] = {name: bool(state.get("events", {}).get(name)) for name in EVENTS}
     return values
@@ -220,7 +272,9 @@ def workflow_inputs(values):
 def persistent_variables(settings, environment, account, state):
     """Terraform input of the resources that survive a teardown."""
     network = settings[environment]
+    repositories = sorted(f"{name}-service" for name in state.get("integration", {}))
     return {
+        **({"integration_repositories": repositories} if repositories else {}),
         "project_name": settings["project"], "environment": environment, "aws_region": settings["region"],
         "expected_account_id": account, "certificate_domains": [state["host"]],
         **{name: network[name] for name in ("vpc_cidr", "public_subnet_cidrs", "private_subnet_cidrs")},
@@ -363,6 +417,12 @@ def wrapped_inputs(values):
     """The workflows without the separation look for the account at the first level, so they refuse this value before sealing or
     activating a release. Deploy QA runs no Terraform, so the closed state path alone would not stop it."""
     return {SEPARATED: workflow_inputs(values)}
+
+
+def complete_release(names, *others):
+    """The four services, and optionally the ones of HM-68, each one once."""
+    required = {*SERVICES, *others}
+    return len(set(names)) == len(names) and required <= set(names) <= required | {f"{name}-service" for name in INTEGRATION}
 
 
 def same_release(candidate, manifest):
@@ -846,7 +906,7 @@ class Account:
         if (manifest.get("release_id") != active or manifest.get("environment") != self.environment
                 or manifest.get("validated") is not True
                 or manifest.get("deployment_target", {}).get("account_id") != self.account
-                or sorted(row.get("name", "") for row in entries) != sorted((*SERVICES, "web"))
+                or not complete_release([row.get("name", "") for row in entries], "web")
                 or any(row["repository"] != f"{self.project}/{row['name']}" or
                        not re.fullmatch(r"sha256:[a-f0-9]{64}", row["digest"]) for row in entries)):
             raise SystemExit(f"The manifest of {active} is not a validated release of this account")
@@ -868,6 +928,9 @@ class Account:
             if not self.aws("ecr", "batch-get-image", "--repository-name", f"{self.project}/{name}",
                             "--image-ids", f"imageDigest={digest}").get("images"):
                 raise SystemExit(f"{name}: the registry does not hold the sealed image {digest}")
+        if missing := [name for name in enabled(self.state) if f"{name}-service" not in images]:
+            raise SystemExit(f"The sealed release {manifest['release_id']} has no image of: {', '.join(missing)}. Seal a release that has them, "
+                             "or turn them off with the integration command")
         if images != self.state["images"] or self.state.get("release") != manifest["source_commit"]:
             self.save(images=images, release=manifest["source_commit"])
         print(f"Sealed release: {manifest['release_id']}")
@@ -892,8 +955,11 @@ class Account:
         """Copy the verified release to the registry of this account. Images that are already there are kept."""
         release = Path(release).resolve()
         candidate = script("candidate-evidence").verify_archives(release)
-        if set(candidate["images"]) != set(SERVICES) or not candidate["frontend"]:
+        if not complete_release(list(candidate["images"])) or not candidate["frontend"]:
             raise SystemExit("The release must contain the four services and the web")
+        wanted = (*SERVICES, *(f"{name}-service" for name in enabled(self.state)))
+        if missing := sorted(set(wanted) - set(candidate["images"])):
+            raise SystemExit(f"The release has no image of: {', '.join(missing)}")
         web, broker = ROOT / "infrastructure/web", ROOT / "infrastructure/storage-broker"
 
         def load(service):
@@ -912,7 +978,7 @@ class Account:
 
         # repository: (what identifies its content, how to prepare it, approved content)
         work = {service: (entry["archive_sha256"], load(service), entry["image_id"])
-                for service, entry in candidate["images"].items()}
+                for service, entry in candidate["images"].items() if service in wanted}
         work["web"] = (inputs(web / "Dockerfile", web / "default.conf.template", extra=candidate["frontend"]["sha256"]),
                        lambda tag: script("web_image").build(release, tag), None)
         work["storage-renewer"] = (inputs(*(broker / name for name in (
@@ -955,6 +1021,8 @@ class Account:
                         "Name": self.prefix + name, "Type": "SecureString", "Value": original}).encode())
                     self.aws("ssm", "put-parameter", "--cli-input-json", f"file://{path}")
             arguments.append("--restored-n8n")
+        if self.state.get("integration"):
+            arguments.append("--integration")
         script("bootstrap-secrets").main(arguments)
 
     def protect(self, bucket, encryption, *statements, days=None):
@@ -1038,14 +1106,16 @@ class Account:
                 config.write_text(json.dumps({**self.outputs()["database_bootstrap"], "transfer_bucket": self.transfer}),
                                   encoding="utf-8")
                 arguments = ["--config", str(config), "--expected-account", self.account]
-                for name in DATABASES:
+                restored = (*DATABASES, *(name for name in integration_databases(self.state)
+                                          if f"db/{name}.dump" in vault.names("db")))
+                for name in restored:
                     path = Path(folder) / f"{name}.dump"
                     private_file(path, vault.read(f"db/{name}.dump"))
                     arguments += ["--restore", f"{name}={path}"]
                 launcher.main(arguments)
-            expected = {name: tables for name, tables in (vault.inventory() or {}).items() if name in DATABASES}
+            expected = {name: tables for name, tables in (vault.inventory() or {}).items() if name in restored}
             if expected:
-                wrong = differences(expected, self.read_databases(DATABASES, dump=False)[1])
+                wrong = differences(expected, self.read_databases(tuple(expected), dump=False)[1])
                 if wrong:
                     raise SystemExit("The restored data does not match the backup: " + ", ".join(wrong[:10]))
                 print(f"Restored data verified: {sum(map(len, expected.values()))} tables, 0 mismatches")
@@ -1250,7 +1320,7 @@ class Account:
             try:
                 self.transfer_storage(True)
                 # Without services, it also refuses any other session in the databases.
-                dumps, inventory = self.read_databases((*DATABASES, *PROJECTIONS), quiet=True)
+                dumps, inventory = self.read_databases((*DATABASES, *PROJECTIONS, *self.state.get("extra_databases", ())), quiet=True)
             finally:
                 self.transfer_storage(False)
             # After the check of the sessions, so the snapshot and the dumps have the same rows.
@@ -1262,7 +1332,8 @@ class Account:
             vault.write(f"db/{name}.dump", data)
         vault.write("inventory.json", json.dumps(inventory).encode())
 
-        photos = self.aws("s3api", "list-objects-v2", "--bucket", self.photos).get("Contents", [])
+        photos = [row for row in self.aws("s3api", "list-objects-v2", "--bucket", self.photos).get("Contents", [])
+                  if not row["Key"].startswith(NOT_PHOTOS)]
         photo_names = {self.photo_archive_name(photo["Key"]) for photo in photos}
         if len(photo_names) != len(photos):
             raise SystemExit("The photo inventory contains duplicate archive names")
@@ -1325,6 +1396,9 @@ class Account:
     def quiesce(self):
         """Stop every writer, so the databases, Kafka and the photos agree with each other."""
         self.running_tasks()
+        if self.scheduled():
+            # The scraper must not start during a teardown. "up" creates its schedule again.
+            self.aws("scheduler", "delete-schedule", "--name", f"{self.names}-scraper", raw=True)
         for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
             for service in (self.aws("ecs", "list-services", "--cluster", cluster, check=False) or {}).get("serviceArns", []):
                 self.aws("ecs", "update-service", "--cluster", cluster, "--service", service, "--desired-count", "0")
@@ -1338,6 +1412,11 @@ class Account:
             self.aws("ec2", "stop-instances", "--instance-ids", host["InstanceId"])
             self.aws("ec2", "wait", "instance-stopped", "--instance-ids", host["InstanceId"], raw=True)
         print("Services and data host stopped", flush=True)
+
+    def scheduled(self):
+        name = f"{self.names}-scraper"
+        return bool(self.state.get("scraper_schedule")) and any(
+            row["Name"] == name for row in self.aws("scheduler", "list-schedules", "--name-prefix", name)["Schedules"])
 
     def start_database(self):
         if self.database_exists() and self.status_of_database() in ("stopping", "stopped"):
@@ -1381,6 +1460,8 @@ class Account:
         if self.database_exists() and (state := self.status_of_database()) != "stopped":
             # In any other state AWS refuses the request, so it waits until the database is available.
             found["RDS"] = state, ("rds", "stop-db-instance", "--db-instance-identifier", self.database) if state == "available" else None
+        if self.scheduled():
+            found["scraper schedule"] = "exists", ("scheduler", "delete-schedule", "--name", f"{self.names}-scraper")
         for row in self.balancers() if balancers else ():
             found[f"load balancer {row['LoadBalancerName']}"] = "exists", (
                 "elbv2", "delete-load-balancer", "--load-balancer-arn", row["LoadBalancerArn"])
@@ -1456,7 +1537,8 @@ class Account:
             expected = Vault(folder).inventory()
         try:
             self.transfer_storage(True)
-            found = self.read_databases((*DATABASES, *PROJECTIONS), dump=False)[1]
+            # The snapshot has the databases that existed then, not the ones that this run will add.
+            found = self.read_databases(tuple(expected), dump=False)[1]
         finally:
             self.transfer_storage(False)
         if wrong := differences(expected, found):
@@ -1817,7 +1899,9 @@ class Account:
         host = f"https://{self.state['host']}"
         self.check_images()
         for path, expected in {"/": 200, "/auth/realms/huellamap": 200, "/api/reports": 200, "/api/search/reports": 200,
-                               "/api/analytics/reports/summary": 401}.items():
+                               "/api/analytics/reports/summary": 401,
+                               **({"/api/map/density?zoom=5": 200} if "map" in enabled(self.state) else {}),
+                               **({"/api/organizations/mine": 401} if "organization" in enabled(self.state) else {})}.items():
             wait_for(host + path, path, expected)
         if self.plan("running"):
             raise SystemExit("The services answer, but a second plan still shows changes")
@@ -1827,15 +1911,18 @@ class Account:
         """The services must run exactly the approved digests."""
         for cluster, services in ((f"{self.names}-identity-fargate", {"identity": f"{self.names}-identity", "web": f"{self.names}-web"}),
                                   (f"{self.names}-reports", {"reports": "reports", "search": f"{self.names}-search",
-                                                             "analytics": f"{self.names}-analytics"})):
+                                                             "analytics": f"{self.names}-analytics", **{
+                                      name: f"{self.names}-{name}" for name in enabled(self.state) if name != "scraper"}})):
             rows = self.aws("ecs", "describe-services", "--cluster", cluster, "--services", *services.values())["services"]
             for container, service in services.items():
                 row = next(row for row in rows if row["serviceName"] == service)
                 task = self.aws("ecs", "describe-task-definition", "--task-definition", row["taskDefinition"])["taskDefinition"]
-                image = next(item["image"] for item in task["containerDefinitions"] if item["name"] == container)
                 wanted = self.state["images"]["web" if container == "web" else f"{container}-service"]
-                if image.rsplit("@", 1)[-1] != wanted:
-                    raise SystemExit(f"{service} uses {image} instead of the approved {wanted}")
+                # Enrichment and Deduplication have several containers of the same image, besides the credentials one.
+                same = [item["image"] for item in task["containerDefinitions"]
+                        if item["name"] == container or (container in ("enrichment", "deduplication") and item["name"] != "storage-credentials")]
+                if not same or any(image.rsplit("@", 1)[-1] != wanted for image in same):
+                    raise SystemExit(f"{service} uses {', '.join(sorted(set(same)))} instead of the approved {wanted}")
         print("The services use the approved image digests")
 
     def wait_for_host(self, minutes=25):
@@ -1875,6 +1962,10 @@ class Account:
                 raise SystemExit("This installation started without a backup. A backup is only restored in a new installation.")
             vault = Vault(args.restore)
             vault.check()
+        # Offline, so another release is refused before anything is created or billed.
+        candidate = script("candidate-evidence").verify_archives(Path(args.release).resolve()) if args.release else None
+        if vault and candidate and (manifest := vault.release()):
+            same_release(candidate, manifest)
         host = args.host or state.get("host")
         if not host or not (args.release or state.get("images")):
             raise SystemExit("--host and --release are required the first time")
@@ -1886,13 +1977,22 @@ class Account:
         for kind, name in (("role", "LabRole"), ("instance-profile", "LabInstanceProfile")):
             if self.aws("iam", f"get-{kind}", f"--{kind}-name", name, check=False) is None:
                 raise SystemExit(f"{name} was not found. Check that this is an Academy account and that its lab is started.")
+        # The databases of HM-68 that the backup has are also restored, with their services off.
+        saved = {name: False for name, database in INTEGRATION.items()
+                 if database and vault and self.environment == "qa" and f"db/{database}.dump" in vault.names("db")}
         # Kept for the whole life of the installation: a new image would replace the hosts.
         ami = state.get("ami_id") or self.aws("ssm", "get-parameter", "--name", AMI)["Parameter"]["Value"]
         self.save(environment=self.environment, account=self.account, host=host, ami_id=ami, academy_lab_role=True,
+                  **({"integration": {**saved, **state.get("integration", {})}} if saved else {}),
                   **({"restore": "pending"} if vault else {}), **({"lifecycle": "starting"} if self.disposable and not installed else {}))
 
         self.secrets(vault)
         self.save(groq=bool(self.parameters([GROQ_KEY])))
+        if services := enabled(state):
+            needed = [name for service in services for name in INTEGRATION_SECRETS.get(service, ())]
+            if missing := sorted(set(needed) - {name.removeprefix(self.prefix) for name in self.parameters(needed)} if needed else ()):
+                raise SystemExit("Store these SecureString parameters first: " + ", ".join(self.prefix + name for name in missing))
+            self.save(enrichment_groq=bool(self.parameters([ENRICHMENT_KEY])))
         self.bucket(self.photos)
         if self.disposable:
             if not self.fenced():
@@ -1905,7 +2005,6 @@ class Account:
             self.transfer_storage(False)
         if self.disposable:
             self.wake()
-        candidate = script("candidate-evidence").verify_archives(Path(args.release).resolve()) if args.release else None
         if rebuild:
             self.attempt("up")
             # Before anything is billed: the backup and the approved images must exist.
@@ -1914,8 +2013,6 @@ class Account:
         if not installed:
             with self.step("foundation"):
                 self.apply("foundation")
-        if vault and candidate and (manifest := vault.release()):
-            same_release(candidate, manifest)
         if not self.use_sealed(candidate) and args.release:
             images, release = self.publish(args.release)
             self.save(images=images, release=release)
@@ -1925,11 +2022,13 @@ class Account:
         if not installed:
             with self.step("databases"):
                 self.databases(vault)
+                if created_databases := integration_databases(state):
+                    self.save(extra_databases=sorted(created_databases))
                 self.save(**({"restore": "done"} if vault else {}),
                           **({"recovery": {**state["recovery"], "verified": True}} if rebuild else {}))
             with self.step("data host"):
                 self.apply("data")
-                self.wait_for_parameters(DATA_PARAMETERS, "The data host")
+                self.wait_for_parameters((*DATA_PARAMETERS, *integration_parameters(state)), "The data host")
                 self.wait_for_host()
             with self.step("DNS"):
                 outputs = self.outputs()
@@ -1955,11 +2054,43 @@ class Account:
             self.save(lifecycle="up", contained=None)
             self.steps["update" if installed else "rebuild"] = round((time.monotonic() - self.began) / 60, 1)
         self.timing("up")
-        name = self.environment.upper()
-        print(f"For the GitHub workflows:\n  gh variable set {name}_AWS_ACCOUNT_ID --body {self.account}\n"
-              f"  gh variable set {name}_PUBLIC_HOST --body {host}")
+        if self.disposable:
+            print("The workflows use the account of targets.json and the output of the inputs command (docs/account-replacement.md).")
         if not any(state.get("events", {}).values()):
             print("Events are off, so Search and Analytics receive nothing yet (docs/account-replacement.md).")
+
+    def integration(self, changes, start, schedule):
+        """Which services of HM-68 the next "up" builds. Only while QA is down: the databases, the data host and the registries come
+        before the services, and "up" already has that order. Turning one off keeps its database, its files and its registry."""
+        if self.environment != "qa":
+            raise SystemExit("The services of HM-68 only exist in QA")
+        if self.state.get("lifecycle") != "down":
+            raise SystemExit("Destroy QA with \"down\" first. The change is part of the next \"up\"")
+        wanted = dict(self.state.get("integration", {}))
+        for change in changes:
+            name, _, value = change.partition("=")
+            if name not in INTEGRATION or value not in ("on", "off"):
+                raise SystemExit(f"Use --set <{'|'.join(INTEGRATION)}>=<on|off>")
+            if value == "on" or name in wanted:
+                wanted[name] = value == "on"
+        start = start or self.state.get("scraper_start")
+        if start:
+            try:
+                valid = datetime.datetime.fromisoformat(start).tzinfo is not None
+            except ValueError:
+                valid = False
+            if not valid:
+                raise SystemExit("--scraper-start needs a date with its time zone, such as 2027-01-04T00:00:00-05:00")
+        if wanted.get("scraper") and not start:
+            raise SystemExit("The scraper needs --scraper-start, the first day that it reads")
+        if schedule and not wanted.get("scraper"):
+            raise SystemExit("The schedule needs the scraper")
+        needs = {"map_consumer": "map", "organization_batches": "organization"}
+        events = {name: value and (name not in needs or bool(wanted.get(needs[name]))) and
+                  (name != "external_reports" or any(wanted.values())) for name, value in self.state.get("events", {}).items()}
+        self.save(integration=wanted, events=events, scraper_start=start, scraper_schedule=schedule)
+        print("Next \"up\": " + ", ".join(f"{name}={'on' if wanted.get(name) else 'off'}" for name in INTEGRATION)
+              + f"; scraper schedule: {schedule or 'none'}")
 
     def events(self, changes):
         if self.state.get("stage") != "running" or self.state.get("lifecycle", "up") != "up":
@@ -2062,7 +2193,7 @@ def build_release(output):
     print(f"Release {head} ready in {output}. It was built on this computer, so it has no QA evidence.")
 
 
-DISPOSABLE_COMMANDS = ("split", "down", "ready", "inputs", "unlock", "session", "contain", "e2e-role")
+DISPOSABLE_COMMANDS = ("integration", "split", "down", "ready", "inputs", "unlock", "session", "contain", "e2e-role")
 
 
 def main(argv=None):
@@ -2084,6 +2215,11 @@ def main(argv=None):
             command.add_argument("--academy-lab-role", action="store_true", help="Accept the shared roles of AWS Academy.")
         elif name == "events":
             command.add_argument("--set", action="append", required=True, metavar="NAME=on|off")
+        elif name == "integration":
+            command.add_argument("--set", action="append", default=[], metavar="SERVICE=on|off", help=", ".join(INTEGRATION))
+            command.add_argument("--scraper-start", metavar="TIME", help="First day that the scraper reads, with its time zone.")
+            command.add_argument("--scraper-schedule", metavar="EXPRESSION",
+                                 help="Such as \"rate(6 hours)\". Without it, the scraper only runs by hand.")
         elif name == "split":
             command.add_argument("--apply", action="store_true", help="Without it, only a rehearsal on copies of the states.")
         elif name == "down":
@@ -2132,7 +2268,7 @@ def main(argv=None):
         elif warning := account.show_session():
             account.alert(warning[1])
         return 0
-    account.preflight(*(() if args.command in ("status", "ready", "inputs", "unlock", "contain") else ("terraform", "docker")))
+    account.preflight(*(() if args.command in ("status", "ready", "inputs", "unlock", "contain", "integration") else ("terraform", "docker")))
     if args.command == "unlock":
         holder = account.lock_holder()
         if holder:
@@ -2155,6 +2291,9 @@ def main(argv=None):
             account.load()
             if args.command == "contain":
                 return 0 if account.contain(args.delete_load_balancers) else 1
+            if args.command == "integration":
+                account.integration(args.set, args.scraper_start, args.scraper_schedule)
+                return 0
             if account.disposable and args.command != "down":
                 # Of these, only the backup makes the next teardown safer, so it does not keep time for another one.
                 needed = account.estimate(args.command) + (0 if args.command == "backup" else account.teardown_minutes())

@@ -12,8 +12,11 @@ DISPOSABLE = {
     "aws_apigatewayv2_api", "aws_apigatewayv2_authorizer", "aws_apigatewayv2_integration", "aws_apigatewayv2_route",
     "aws_apigatewayv2_stage", "aws_apigatewayv2_vpc_link", "aws_appautoscaling_policy", "aws_appautoscaling_target",
     "aws_cloudwatch_log_group", "aws_db_instance", "aws_db_parameter_group", "aws_db_subnet_group", "aws_ecs_cluster",
-    "aws_ecs_service", "aws_ecs_task_definition", "aws_instance", "aws_lb", "aws_lb_listener", "aws_lb_listener_rule",
-    "aws_lb_target_group", "aws_lb_target_group_attachment", "aws_security_group", "aws_security_group_rule",
+    "aws_ecs_service", "aws_ecs_task_definition", "aws_instance", "aws_lambda_function", "aws_lambda_permission", "aws_lb", "aws_lb_listener", "aws_lb_listener_rule",
+    "aws_lb_target_group", "aws_lb_target_group_attachment", "aws_s3_bucket_notification", "aws_scheduler_schedule",
+    "aws_security_group", "aws_security_group_rule", "aws_sqs_queue",
+    # Only files that Terraform wrote, such as the ones of the data host. It never manages a photo.
+    "aws_s3_object",
     "aws_volume_attachment", "aws_vpc_security_group_egress_rule", "aws_vpc_security_group_ingress_rule", "terraform_data",
 }
 # Losing one of these means losing data, the approved images, the certificate or the network.
@@ -22,7 +25,7 @@ PERSISTENT = {
     "aws_ecr_repository", "aws_internet_gateway", "aws_route", "aws_route_table", "aws_route_table_association",
     "aws_s3_bucket_lifecycle_configuration", "aws_s3_bucket_ownership_controls", "aws_s3_bucket_policy",
     "aws_s3_bucket_public_access_block", "aws_s3_bucket_server_side_encryption_configuration", "aws_subnet", "aws_vpc",
-    "aws_vpc_endpoint",
+    "aws_vpc_endpoint", "aws_ssm_document",
 }
 # (address in clean-platform, address in clean-persistent)
 MOVES = (
@@ -44,9 +47,10 @@ DEPLOYMENTS = {"deploy-qa.yml", "deploy-prod.yml", "qa-ecs-terraform-release.yml
 # and it can only plan.
 THAWED = ("deploy-qa.yml", "qa-ecs-terraform-release.yml")
 INCOMPATIBLE = (*THAWED, "rollback.yml")
-GATES = ("branch-policy.yml", "ci.yml", "qa-candidate.yml", "prod-promotion-gates.yml", "prod-foundation.yml", "terraform.yml",
+GATES = ("openapi.yml", "branch-policy.yml", "ci.yml", "qa-candidate.yml", "prod-promotion-gates.yml", "prod-foundation.yml", "terraform.yml",
          "native-packages.yml")
 ACTIVE_STATUSES = ("in_progress", "queued", "waiting", "pending", "requested")
+GATES += ("api-smoke.yml",)
 
 
 def changes(document):
@@ -73,9 +77,17 @@ def check_destroy(document, account, environment, persistent):
         reasons = []
         if row["change"]["actions"] != ["delete"]:
             reasons.append("it is not a deletion")
-        if row["type"] in PERSISTENT:
+        bastion_disposable = environment == "qa" and (
+            (row["type"] == "aws_vpc_endpoint" and row["address"] in {
+                'aws_vpc_endpoint.database_bastion_ssm["ssm"]',
+                'aws_vpc_endpoint.database_bastion_ssm["ssmmessages"]',
+            } and before.get("vpc_endpoint_type") == "Interface")
+            or (row["type"] == "aws_ssm_document" and row["address"] == "aws_ssm_document.database_bastion[0]"
+                and before.get("document_type") == "Session")
+        )
+        if row["type"] in PERSISTENT and not bastion_disposable:
             reasons.append("it is persistent")
-        elif row["type"] not in DISPOSABLE:
+        elif row["type"] not in DISPOSABLE and not bastion_disposable:
             reasons.append("its type is not classified")
         if {before.get("id"), before.get("arn")} & kept:
             reasons.append("the persistent state owns it")

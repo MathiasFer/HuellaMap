@@ -32,8 +32,9 @@ import java.util.UUID;
  * JWT rules shared with Reports: Keycloak issuer, JWKS, accepted audience and UUID subject.
  *
  * <p>Indicators are not public. Closure reasons, removal counts and resolution times are not
- * shown anywhere in the public Reports API, so they require the ORGANIZATION or ADMIN realm role
- * (both are assigned only by Keycloak administrators). Quarantine operations require ADMIN.
+ * shown anywhere in the public Reports API, so they require an account with the USER, ORGANIZATION or
+ * ADMIN realm role. A technical account without them stays out. The figures and their privacy
+ * protection are the same for the three roles. Quarantine operations require ADMIN.
  * Health, info and the API description are anonymous; anything not listed is denied.
  */
 @Configuration
@@ -71,7 +72,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**",
                                 "/swagger-ui.html", "/swagger-ui/**").permitAll()
                         .requestMatchers("/api/analytics/admin/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.GET, "/api/analytics/reports/**").hasAnyRole("ADMIN", "ORGANIZATION")
+                        .requestMatchers(HttpMethod.GET, "/api/analytics/reports/**")
+                                .hasAnyRole("USER", "ORGANIZATION", "ADMIN")
                         .requestMatchers("/actuator/**").hasRole("ADMIN")
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt ->

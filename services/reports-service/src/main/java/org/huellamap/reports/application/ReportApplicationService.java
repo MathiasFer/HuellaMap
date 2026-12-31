@@ -11,6 +11,7 @@ import org.huellamap.reports.domain.ReportStatus;
 import org.huellamap.reports.domain.ReportType;
 import org.huellamap.reports.domain.Species;
 import org.huellamap.reports.application.port.ObjectStorage;
+import org.huellamap.reports.external.ExternalPostService;
 import org.huellamap.reports.infrastructure.ReportRepository;
 import org.huellamap.reports.infrastructure.StoredImage;
 import org.springframework.http.HttpStatus;
@@ -42,6 +43,7 @@ public class ReportApplicationService {
     private final ImageSanitizer imageSanitizer;
     private final ImageAnalysisService imageAnalysis;
     private final AnalysisRateLimiter rateLimiter;
+    private final ExternalPostService externalPosts;
     private final long defaultExpirationDays;
 
     public ReportApplicationService(
@@ -50,6 +52,7 @@ public class ReportApplicationService {
             ImageSanitizer imageSanitizer,
             ImageAnalysisService imageAnalysis,
             AnalysisRateLimiter rateLimiter,
+            ExternalPostService externalPosts,
             @org.springframework.beans.factory.annotation.Value("${huellamap.reports.default-expiration-days:30}")
             long defaultExpirationDays) {
         this.repository = repository;
@@ -57,6 +60,7 @@ public class ReportApplicationService {
         this.imageSanitizer = imageSanitizer;
         this.imageAnalysis = imageAnalysis;
         this.rateLimiter = rateLimiter;
+        this.externalPosts = externalPosts;
         this.defaultExpirationDays = defaultExpirationDays;
     }
 
@@ -142,7 +146,7 @@ public class ReportApplicationService {
     public Object get(UUID reportId, Authentication authentication) {
         ReportResponse report = repository.findById(reportId).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
         if (isPublic(report.status(), report.validUntil(), Instant.now())) {
-            return PublicReportResponse.from(report);
+            return PublicReportResponse.from(report, externalPosts.info(reportId));
         }
         requireOwnerOrAdmin(report.publisherId(), authentication);
         return report;

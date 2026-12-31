@@ -4,6 +4,19 @@ locals {
   events_n8n    = try(local.events.n8n_webhook_url, null) != null
   events_ssm    = "arn:aws:ssm:${var.region}:${var.account_id}:parameter/${var.project_name}/${var.environment}"
   events_launch = local.events_n8n ? replace(file("${path.module}/launch-events.sh"), "\r\n", "\n") : ""
+  external      = local.intermediary ? var.config.external : null
+  external_environment = local.external == null ? {} : {
+    EXTERNAL_INGESTION_ENABLED    = "true"
+    EXTERNAL_AUTO_PUBLISH_ALLOWED = "false"
+    EXTERNAL_QUEUE                = "${local.external.namespace}.reports.work"
+    EXTERNAL_RETRY_ROUTE          = "${local.external.namespace}.delay:reports.retry"
+    EXTERNAL_DEAD_LETTER_ROUTE    = "${local.external.namespace}.dead:reports"
+    SPRING_RABBITMQ_SSL_BUNDLE    = "broker"
+  }
+  external_secrets = local.external == null ? {} : {
+    RABBITMQ_URL                                        = "${local.events_ssm}/rabbitmq/reports/url"
+    SPRING_SSL_BUNDLE_PEM_BROKER_TRUSTSTORE_CERTIFICATE = "${local.events_ssm}/kafka/ca-pem"
+  }
   events_environment = local.events == null ? {} : merge({
     KAFKA_BOOTSTRAP_SERVERS           = local.events.kafka_bootstrap
     HUELLAMAP_EVENTS_OUTBOX_ENABLED   = tostring(local.events.outbox)
@@ -43,7 +56,11 @@ resource "terraform_data" "events_guard" {
 
 # The task reaches only the ports of the features that are on.
 resource "aws_vpc_security_group_egress_rule" "events" {
-  for_each = local.events == null ? {} : merge({ kafka = 9094 }, local.events_n8n ? { n8n = 8443 } : {})
+  for_each = merge(
+    local.events == null ? {} : { kafka = 9094 },
+    local.events_n8n ? { n8n = 8443 } : {},
+    local.external == null ? {} : { rabbitmq = 5671 },
+  )
 
   security_group_id            = aws_security_group.task.id
   referenced_security_group_id = var.data_security_group_id

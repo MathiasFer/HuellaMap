@@ -3,16 +3,20 @@
 variable "database_bootstrap" {
   description = "Database bootstrap task. The execution role must read the RDS administrator secret and the application secrets."
   type = object({
-    execution_role_arn = string
-    rds_ca_sha256      = string
+    execution_role_arn    = string
+    rds_ca_sha256         = string
+    search_role_isolation = optional(bool, false)
+    # Databases of the services of HM-68, on the same RDS instance. Each one has its own owner and password.
+    extra_databases = optional(set(string), [])
   })
   default = null
   validation {
     condition = var.database_bootstrap == null ? true : (
       can(regex("^arn:aws:iam::[0-9]{12}:role/.+$", var.database_bootstrap.execution_role_arn)) &&
-      can(regex("^[a-f0-9]{64}$", var.database_bootstrap.rds_ca_sha256))
+      can(regex("^[a-f0-9]{64}$", var.database_bootstrap.rds_ca_sha256)) &&
+      length(setsubtract(var.database_bootstrap.extra_databases, ["map", "organizations", "scraper"])) == 0
     )
-    error_message = "Set an execution role ARN and the SHA-256 of the regional RDS CA bundle."
+    error_message = "Set an execution role ARN, the SHA-256 of the regional RDS CA bundle and only known databases."
   }
 }
 
@@ -28,6 +32,11 @@ locals {
     PASSWORD_N8N                 = "automation/N8N_DB_PASSWORD"
     PASSWORD_AUTOMATION_WORKFLOW = "automation/N8N_AUTOMATION_DB_PASSWORD"
   }
+  extra_database_parameters = {
+    map           = "map/db-password"
+    organizations = "organization/db-password"
+    scraper       = "scraper/db-password"
+  }
 }
 
 resource "aws_security_group" "database_bootstrap" {
@@ -39,8 +48,8 @@ resource "aws_security_group" "database_bootstrap" {
 
   lifecycle {
     precondition {
-      condition     = var.postgres_rds != null && startswith(each.value.execution_role_arn, "arn:aws:iam::${var.expected_account_id}:role/")
-      error_message = "The database bootstrap requires RDS and an execution role of the same account."
+      condition     = var.postgres_rds != null && startswith(each.value.execution_role_arn, "arn:aws:iam::${var.expected_account_id}:role/") && (!each.value.search_role_isolation || var.environment == "qa")
+      error_message = "The database bootstrap requires RDS and a same-account execution role. Search role isolation is QA-only."
     }
   }
 }
@@ -99,22 +108,28 @@ locals {
       entryPoint = ["bash", "-c"]
       command    = [file("${path.module}/../../../database-bootstrap/bootstrap.sh")]
       dependsOn  = [{ containerName = "fetch", condition = "SUCCESS" }]
-      environment = [
+      environment = concat([
         { name = "PGHOST", value = one(module.postgres_rds[*].address) },
         { name = "PGSSLMODE", value = "verify-full" },
         { name = "PGSSLROOTCERT", value = "/work/rds.pem" },
         { name = "PGCONNECT_TIMEOUT", value = "10" },
         { name = "AUTOMATION_SCHEMA", value = base64gzip(file("${path.module}/../../../../automation/n8n/db/automation-schema.sql")) },
-      ]
+        ], value.search_role_isolation ? [{ name = "SEARCH_ROLE_ISOLATION", value = "1" }] : [],
+      length(value.extra_databases) == 0 ? [] : [{ name = "EXTRA_DATABASES", value = join(" ", sort(tolist(value.extra_databases))) }])
       secrets = concat(
         [
           { name = "PGUSER", valueFrom = "${one(module.postgres_rds[*].admin_secret_arn)}:username::" },
           { name = "PGPASSWORD", valueFrom = "${one(module.postgres_rds[*].admin_secret_arn)}:password::" },
         ],
-        [for name, parameter in local.database_password_parameters : {
+        [for name, parameter in merge(local.database_password_parameters, value.search_role_isolation ? {
+          PASSWORD_SEARCH_RUNTIME  = "search/db-password"
+          PASSWORD_SEARCH_MIGRATOR = "search/migrator-password"
+          } : {}, {
+          for name in value.extra_databases : "PASSWORD_${upper(name)}" => local.extra_database_parameters[name]
+          }) : {
           name      = name
           valueFrom = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/${var.environment}/${parameter}"
-        }]
+        } if name != "PASSWORD_SEARCH" || !value.search_role_isolation]
       )
       mountPoints = [{ sourceVolume = "work", containerPath = "/work", readOnly = false }]
       logConfiguration = {

@@ -8,6 +8,9 @@ variable "data_host" {
     n8n_image             = optional(string, "n8nio/n8n:1.123.104@sha256:3d8517236ee23a242d503c8fdddea67f363d0c0127cdda3b872f4770b46347bd")
     instance_type         = optional(string, "t3.large")
     volume_gib            = optional(number, 50)
+    # Role that this host assumes, limited to one prefix, to give S3 credentials to the services of HM-68. It also turns
+    # on RabbitMQ and MongoDB. In AWS Academy it is LabRole, the role of the host itself.
+    messaging_role_arn = optional(string)
   })
   default = null
 }
@@ -22,9 +25,14 @@ module "data_host" {
   subnet_id         = local.network.public_subnet_ids[0]
   security_group_id = module.security.data_security_group_id
   rds_host          = one(module.postgres_rds[*].address)
-  config            = var.data_host
-  volume_id         = try(var.persistent.data_volume_id, null)
-  tags              = var.extra_tags
+  config = merge(var.data_host, {
+    messaging = var.data_host.messaging_role_arn == null ? null : {
+      bucket   = coalesce(var.photo_bucket_name, "missing")
+      role_arn = var.data_host.messaging_role_arn
+    }
+  })
+  volume_id = try(var.persistent.data_volume_id, null)
+  tags      = var.extra_tags
 
   depends_on = [terraform_data.account_guard, terraform_data.data_host_guard]
 }
@@ -40,6 +48,12 @@ resource "terraform_data" "data_host_guard" {
     precondition {
       condition     = cidrhost("${var.data_host.private_ip}/${split("/", var.public_subnet_cidrs[0])[1]}", 0) == cidrhost(var.public_subnet_cidrs[0], 0)
       error_message = "The private address of the data host must belong to the first public subnet."
+    }
+    precondition {
+      condition = var.data_host.messaging_role_arn == null ? true : (
+        var.photo_bucket_name != null && startswith(var.data_host.messaging_role_arn, "arn:aws:iam::${var.expected_account_id}:role/")
+      )
+      error_message = "The messaging services need the private bucket and a role of the same account."
     }
   }
 }

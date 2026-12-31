@@ -47,7 +47,10 @@ resource "aws_ecs_task_definition" "realm" {
         { name = "ENVIRONMENT", value = var.environment },
         { name = "REALM", value = base64gzip(file("${path.module}/../../../../services/identity-service/realm/huellamap-realm.json")) },
       ]
-      secrets          = [{ name = "ADMIN_SECRET", valueFrom = "${local.identity_secret_prefix}identity-service/BOOTSTRAP_ADMIN_PASSWORD" }]
+      secrets = concat(
+        [{ name = "ADMIN_SECRET", valueFrom = "${local.identity_secret_prefix}identity-service/BOOTSTRAP_ADMIN_PASSWORD" }],
+        contains(keys(var.integration_ecs), "organization") ? [{ name = "ORGANIZATION_CLIENT_SECRET", valueFrom = "${local.identity_secret_prefix}organization/service-client-secret" }] : [],
+      )
       logConfiguration = local.identity_container["identity"].logConfiguration
     },
   ])

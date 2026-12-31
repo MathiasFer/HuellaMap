@@ -1,5 +1,6 @@
 """Offline tests for the deployment target and the plan and runtime checks of the clean stack."""
 from copy import deepcopy
+from datetime import datetime, timezone
 import importlib.util
 import json
 import os
@@ -49,7 +50,7 @@ class DeploymentTargetTest(unittest.TestCase):
 
     def test_reviewed_qa_target_matches_clean_bootstrap(self):
         target = deployment_target.workflow_environment("qa")
-        self.assertEqual(target["EXPECTED_ACCOUNT_ID"], "612504579039")
+        self.assertEqual(target["EXPECTED_ACCOUNT_ID"], "190932707962")
         self.assertEqual(target["DEPLOYMENT_STACK"], "clean-platform")
         self.assertEqual(target["PUBLIC_URL"], "https://qa.huellamap.dynv6.net")
 
@@ -229,6 +230,144 @@ class CleanStackTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Projection routes"):
                 runtime.require_serving_rule(group, name)
 
+    def nine(self, changed=(), new=NEW, old=OLD):
+        """The manifest and the plan of a release with the nine services, where only some images change."""
+        manifest, rows = deepcopy(self.manifest), {}
+        manifest["projections"] = [{"name": f"{name}-service", "repository": f"huellamap/{name}-service", "digest": new if name in changed else old}
+                                   for name in ("search", "analytics", "map", *plan_check.NEW_SERVICES)]
+        for name in ("identity-service", "reports-service", "web"):
+            for address in ((plan_check.BINDINGS[name][:2]) if name != "web" else
+                            ('aws_ecs_task_definition.web["live"]', 'aws_ecs_service.web["live"]')):
+                rows[address] = deepcopy(self.rows[address])
+        containers = {"enrichment": ("worker", "api"), "deduplication": ("migrate", "posts", "reports", "api"), "scraper": ("migrate", "collect")}
+        for name in ("search", "analytics", "map", *plan_check.NEW_SERVICES):
+            fresh = name in plan_check.NEW_SERVICES
+            module = f"module.{name}[0]." if fresh else f'module.projection_ecs["{name}"].'
+
+            def definition(digest):
+                own = [{"name": item, "image": f"{plan_check.REGISTRY}/huellamap/{name}-service@{digest}", "secrets": [{"name": "A", "valueFrom": "b"}]}
+                       for item in containers.get(name, (name,))]
+                return {"container_definitions": json.dumps([*([{"name": "storage-credentials", "image": "renewer@" + OLD}] if fresh else []), *own])}
+
+            moved = name in changed
+            rows[module + "aws_ecs_task_definition.this"] = {
+                "actions": ["create", "delete"] if moved else ["no-op"], "before": definition(old), "after": definition(new if moved else old)}
+            if name != "scraper":
+                rows[module + ("aws_ecs_service.this" + ('["live"]' if fresh else ""))] = {
+                    "actions": ["update"] if moved else ["no-op"], "before": {"task_definition": "x"}, "after": {},
+                    "after_unknown": {"task_definition": moved}}
+
+        def schedule(revision):
+            return {"state": "DISABLED", "target": [{"arn": "cluster", "ecs_parameters": [{"launch_type": "FARGATE", **revision}]}]}
+
+        rows[plan_check.SCRAPER_SCHEDULE] = {"actions": ["update"], "before": schedule({"task_definition_arn": "old"}), "after": schedule({}), "after_unknown": {
+            "target": [{"ecs_parameters": [{"task_definition_arn": True}]}]}} if "scraper" in changed else {
+            "actions": ["no-op"], "before": {}, "after": {}}
+        self.manifest = manifest
+        return rows
+
+    def test_a_release_and_its_rollback_move_only_the_changed_new_service(self):
+        for name in ("map", *plan_check.NEW_SERVICES):
+            module = f"module.{name}[0]." if name in plan_check.NEW_SERVICES else f'module.projection_ecs["{name}"].'
+            expected = {module + "aws_ecs_task_definition.this"} | (
+                {plan_check.SCRAPER_SCHEDULE} if name == "scraper" else
+                {module + "aws_ecs_service.this" + ('["live"]' if name in plan_check.NEW_SERVICES else "")})
+            for new, old in ((NEW, OLD), (OLD, NEW)):  # The second one goes back to the previous manifest.
+                with self.subTest(name=name, new=new):
+                    self.assertEqual(set(self.validate(self.nine((name,), new, old))), expected)
+        self.assertEqual(self.validate(self.nine()), [])
+
+    def test_a_new_service_can_only_change_its_image(self):
+        task = "module.deduplication[0].aws_ecs_task_definition.this"
+        for before, after, count in ((NEW, OLD, 1), ('"valueFrom": "b"', '"valueFrom": "c"', 1), ("renewer@" + OLD, "renewer@" + NEW, 1)):
+            rows = self.nine(("deduplication",))
+            definition = rows[task]["after"]["container_definitions"]
+            self.assertIn(before, definition)
+            rows[task]["after"]["container_definitions"] = definition.replace(before, after, count)
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                self.validate(rows)
+        # A service that did not change may not be touched, and one that the release has may not be missing.
+        rows = self.nine(("map",))
+        rows["module.organization[0].aws_ecs_service.this[\"live\"]"]["actions"] = ["update"]
+        with self.assertRaisesRegex(ValueError, "Unexpected planned resource"):
+            self.validate(rows)
+        rows = self.nine()
+        del rows["module.scraper[0].aws_ecs_task_definition.this"]
+        with self.assertRaisesRegex(ValueError, "Missing clean resources for scraper"):
+            self.validate(rows)
+
+    def test_the_scraper_schedule_only_follows_its_revision(self):
+        for change in (lambda row: row["after"].update(state="ENABLED"),
+                       lambda row: row["after"]["target"][0].update(arn="other"),
+                       lambda row: row["after_unknown"]["target"][0].update(role_arn=True),
+                       lambda row: row.update(actions=["delete", "create"])):
+            rows = self.nine(("scraper",))
+            change(rows[plan_check.SCRAPER_SCHEDULE])
+            with self.assertRaises(ValueError):
+                self.validate(rows)
+
+    def test_a_rollback_to_a_release_without_the_new_services_is_refused(self):
+        rows = self.nine(("map",))
+        self.manifest["projections"] = self.manifest["projections"][:2]
+        with self.assertRaisesRegex(ValueError, "Unexpected planned resource"):
+            self.validate(rows)
+
+    def test_runtime_scope_has_none_or_all_of_the_new_services(self):
+        self.nine()
+        self.assertEqual(len(runtime.clean_services(self.manifest)), 10)
+        self.manifest["projections"].pop()
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            runtime.clean_services(self.manifest)
+        self.manifest["projections"] = self.manifest["projections"][:2]
+        self.assertEqual(len(runtime.clean_services(self.manifest)), 5)
+
+    def test_every_container_of_a_new_service_runs_the_approved_image(self):
+        renewer = {"name": runtime.RENEWER, "image": "other"}
+        good = [renewer, {"name": "migrate", "image": "approved"}, {"name": "collect", "image": "approved"}]
+        runtime.require_images(good, "approved", {"migrate", "collect"})
+        for bad in (good[:2], [*good[:2], {"name": "collect", "image": "old"}], [*good, {"name": "extra", "image": "other"}]):
+            with self.assertRaises(ValueError):
+                runtime.require_images(bad, "approved", {"migrate", "collect"})
+        entry = {"name": "scraper-service", "repository": "huellamap/scraper-service", "digest": NEW}
+        image = f"{CLEAN['account_id']}.dkr.ecr.us-east-1.amazonaws.com/huellamap/scraper-service@{NEW}"
+        definition = {"taskDefinition": {"taskDefinitionArn": "arn", "containerDefinitions": [
+            {**item, "image": image if item is not renewer else "other"} for item in good]}}
+        with patch.object(runtime, "aws", return_value=definition):
+            self.assertEqual(runtime.verify_scraper(entry, dict(runtime.SCRAPER))["revision"], "arn")
+            for changes in ({"digest": OLD}, None):
+                with self.assertRaises(ValueError):
+                    runtime.verify_scraper({**entry, **(changes or {})}, {**runtime.SCRAPER, **({} if changes else {"service": "other"})})
+
+    def test_new_service_requires_its_rule_and_its_gateway_routes(self):
+        name, group, listener = "huellamap-qa-organization", "group", "listener"
+        paths, methods, prefix = runtime.NEW_RULES[name]
+        rule = {"Conditions": [{"Field": "path-pattern", "PathPatternConfig": {"Values": sorted(paths)}},
+                               {"Field": "http-request-method", "HttpRequestMethodConfig": {"Values": sorted(methods)}}],
+                "Actions": [{"TargetGroupArn": group}]}
+        routes = [{"RouteKey": f"GET {prefix}/mine", "Target": "integrations/1"}, {"RouteKey": "GET /api/reports", "Target": "integrations/2"}]
+        response = {
+            "describe-target-groups": {"TargetGroups": [{"TargetType": "ip", "LoadBalancerArns": ["origin"]}]},
+            "describe-listeners": {"Listeners": [{"Protocol": "HTTPS", "ListenerArn": listener}]},
+            "describe-rules": {"Rules": [rule]}, "get-apis": {"Items": [{"Name": runtime.REPORTS_API, "ApiId": "api"}]},
+            "get-integrations": {"Items": [{"IntegrationUri": listener, "ConnectionType": "VPC_LINK", "IntegrationId": "1"}]},
+            "get-routes": {"Items": routes},
+        }
+        with patch.object(runtime, "aws", side_effect=lambda _, operation, *args: response[operation]):
+            self.assertEqual(runtime.require_serving_rule(group, name), listener)
+            routes[0]["Target"] = "integrations/2"
+            with self.assertRaisesRegex(ValueError, "Routes of a new service"):
+                runtime.require_serving_rule(group, name)
+            rule["Actions"][0]["TargetGroupArn"] = "unrelated"
+            with self.assertRaisesRegex(ValueError, "canonical serving route"):
+                runtime.require_serving_rule(group, name)
+
+    def test_the_verifier_knows_the_rules_of_terraform(self):
+        text = (ROOT / "infrastructure/terraform/stacks/clean-platform/integration.tf").read_text(encoding="utf-8")
+        for paths, methods, _ in runtime.NEW_RULES.values():
+            quoted = lambda values: "[" + ", ".join(f'"{value}"' for value in values) + "]"
+            order = [method for method in ("GET", "POST", "PUT", "DELETE") if method in methods]
+            self.assertIn(f"paths = {quoted(sorted(paths))}, methods = {quoted(order)}", text)
+
     def test_runtime_names(self):
         self.assertEqual((runtime.REPORTS_API, runtime.TARGET["public_host"]), ("huellamap-qa-reports", "qa.example.org"))
 
@@ -305,6 +444,35 @@ class CleanDeliveryTest(unittest.TestCase):
                     where[field] = old
 
 
+    def test_a_release_of_nine_services_is_sealed_and_fits_in_its_parameter(self):
+        names = (*delivery.clean_account.SERVICES, *sorted(evidence.EXTENDED))
+        self.assertEqual(evidence.EXTENDED, {f"{name}-service" for name in delivery.clean_account.INTEGRATION})
+        entries = [{"name": name, "repository": f"huellamap/{name}", "tag": "release-" + "a" * 24, "digest": NEW, "image_config_digest": OLD}
+                   for name in names]
+        commit = "1" * 40
+        manifest = {"schema": 1, "environment": "qa", "source_ref": "refs/heads/qa", "source_commit": commit,
+                    "release_id": f"qa-{commit[:12]}-49211302461-1", "validated": False, "validated_at": None, "created_at": "2026-12-30T00:00:00Z",
+                    "deployment_target": CLEAN, "terraform_inputs_sha256": "e" * 64, "runtime_sha256": "f" * 64,
+                    "services": entries[:2], "projections": entries[2:],
+                    "web": {"name": "web", "repository": "huellamap/web", "tag": "release-" + "a" * 24, "bundle_sha256": "d" * 64,
+                            "digest": NEW, "image_config_digest": OLD}}
+        candidate = {"run_id": "49211302461", "attempt": "1", "tree": "2" * 40, "head_sha": "3" * 40, "sha256": "4" * 64,
+                     "frontend_sha256": "d" * 64, "images": dict.fromkeys(names, OLD)}
+        now, passed = datetime.now(timezone.utc), dict.fromkeys(evidence.JOBS, "success")
+        with patch.object(evidence, "check_bundle"), patch.object(evidence, "config_hash", return_value="5" * 64), patch.object(
+                evidence, "tree_of", return_value="2" * 40):
+            partial = {**deepcopy(manifest), "projections": entries[2:-1]}
+            with self.assertRaisesRegex(ValueError, "none or all"):
+                evidence.seal(partial, commit, "49211302461", passed, now, candidate=candidate)
+            evidence.seal(manifest, commit, "49211302461", passed, now, candidate=candidate)
+            evidence.verify(manifest, deepcopy(manifest), commit, "49211302461", now)
+        self.assertIn("candidate-external-publication", manifest["coverage"]["e2e"])
+        self.assertIn("external-posts", manifest["coverage"]["unverified_live"])
+        size = len(json.dumps(manifest, separators=(",", ":")))
+        self.assertTrue(4096 < size < 8192, f"{size} bytes: SSM takes 4 KB in a standard parameter and 8 KB in an advanced one")
+        workflow = (ROOT / ".github/workflows/deploy-qa.yml").read_text(encoding="utf-8")
+        self.assertIn('--name "$base/$release_id" --type String --tier Intelligent-Tiering', workflow)
+
     def test_production_requires_complete_clean_qa_evidence_and_preserves_digests(self):
         prod = {"account_id": "222222222222", "stack": "clean-platform", "public_host": "prod.example.org"}
         values = self.inputs() | {"environment": "prod", "expected_account_id": prod["account_id"],
@@ -326,7 +494,9 @@ class CleanDeliveryTest(unittest.TestCase):
             self.assertEqual(manifest["services"] + manifest["projections"] + [manifest["web"]], entries)
             delivery.prepare(Path(folder), "prod")
             self.assertIn("clean-platform/prod.tfstate", (Path(folder) / "clean.backend.hcl").read_text())
+            nine = [{"name": name, "repository": f"huellamap/{name}", "digest": OLD} for name in sorted(evidence.EXTENDED)]
             for partial in (qa | {"projections": []},
+                            qa | {"projections": qa["projections"] + nine},  # Production does not run the new services.
                             qa | {"quality_gates": qa["quality_gates"] | {"load": "skipped"}},
                             qa | {"web": qa["web"] | {"digest": "latest"}}):
                 src.write_text(json.dumps(partial), encoding="utf-8")

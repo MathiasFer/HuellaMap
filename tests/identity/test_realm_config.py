@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 REALM_PATH = ROOT / "services" / "identity-service" / "realm" / "huellamap-realm.json"
+AUDIENCES = ("search", "analytics", "organization", "enrichment", "deduplication")
 
 
 class RealmConfigurationTests(unittest.TestCase):
@@ -15,6 +16,7 @@ class RealmConfigurationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.realm = json.loads(REALM_PATH.read_text(encoding="utf-8"))
         cls.clients = {client["clientId"]: client for client in cls.realm["clients"]}
+        cls.service = cls.clients.pop("organization-service")
         cls.scopes = {scope["name"]: scope for scope in cls.realm["clientScopes"]}
 
     def test_login_pages_use_spanish_by_default(self):
@@ -80,7 +82,7 @@ class RealmConfigurationTests(unittest.TestCase):
                 self.assertNotIn("clientSecret", client)
                 self.assertIn("reports-service-audience", client["defaultClientScopes"])
                 self.assertEqual(set(client["optionalClientScopes"]),
-                                 {"search-service-audience", "analytics-service-audience"})
+                                 {f"{name}-service-audience" for name in AUDIENCES})
                 self.assertNotIn("search-service-audience", client["defaultClientScopes"])
                 self.assertNotIn("analytics-service-audience", client["defaultClientScopes"])
                 self.assertNotIn("offline_access", client["defaultClientScopes"])
@@ -94,13 +96,23 @@ class RealmConfigurationTests(unittest.TestCase):
                     self.assertFalse(client["webOrigins"])
 
     def test_projection_audiences_are_access_token_only(self):
-        for service in ("search-service", "analytics-service"):
+        for service in (f"{name}-service" for name in AUDIENCES):
             with self.subTest(service=service):
                 mapper, = self.scopes[f"{service}-audience"]["protocolMappers"]
                 self.assertEqual(mapper["protocolMapper"], "oidc-audience-mapper")
                 self.assertEqual(mapper["config"]["included.custom.audience"], service)
                 self.assertEqual(mapper["config"]["access.token.claim"], "true")
                 self.assertEqual(mapper["config"]["id.token.claim"], "false")
+
+    def test_the_service_account_is_disabled_and_has_no_secret_or_login(self):
+        self.assertFalse(self.service["enabled"])
+        self.assertFalse(self.service["publicClient"])
+        self.assertTrue(self.service["serviceAccountsEnabled"])
+        for flow in ("standardFlowEnabled", "implicitFlowEnabled", "directAccessGrantsEnabled"):
+            self.assertFalse(self.service[flow])
+        self.assertNotIn("secret", self.service)
+        self.assertEqual(self.service["redirectUris"], [])
+        self.assertEqual(self.service["defaultClientScopes"], ["basic", "roles", "reports-service-audience"])
 
     def test_reports_audience_is_added_only_to_access_tokens(self):
         scope = self.scopes["reports-service-audience"]

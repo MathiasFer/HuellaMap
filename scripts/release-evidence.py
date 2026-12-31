@@ -32,6 +32,15 @@ BASE_SCOPES = {
                         "n8n-delivery", "consumer-recovery-and-deduplication"],
 }
 BASE_SERVICES = {"identity-service", "reports-service"}
+PROJECTIONS = {"analytics-service", "search-service"}
+# HM-58: a release has none of them or all. Their live checks after a deployment are still pending.
+EXTENDED = {"map-service", "organization-service", "scraper-service", "enrichment-service", "deduplication-service"}
+EXTENDED_SCOPES = {
+    "unit": ["new-services"], "functional": ["new-services"],
+    "load": ["candidate-search", "candidate-map", "candidate-organization", "candidate-post-pipeline"],
+    "e2e": ["candidate-direct-publication", "candidate-external-publication", "candidate-organization-batch-and-export"],
+    "unverified_live": ["map", "organization", "external-posts"],
+}
 
 
 def validate_scope(manifest):
@@ -39,10 +48,17 @@ def validate_scope(manifest):
     clean = manifest.get("deployment_target", {}).get("stack") == "clean-platform"
     if clean:
         projections = [entry["name"] for entry in manifest.get("projections", [])]
-        if sorted(projections) != ["analytics-service", "search-service"]:
-            raise ValueError("Clean QA live evidence requires both projections")
+        if len(set(projections)) != len(projections) or set(projections) not in (PROJECTIONS, PROJECTIONS | EXTENDED):
+            raise ValueError("Clean QA live evidence requires both projections, and none or all of the new services")
     if set(names) != BASE_SERVICES or len(names) != len(BASE_SERVICES) or not manifest.get("web" if clean else "frontend"):
         raise ValueError("Candidate has no complete approved live coverage profile")
+
+
+def scopes(manifest):
+    """What the evidence covers, and what nobody has checked live."""
+    if not EXTENDED & {entry["name"] for entry in manifest.get("projections", [])}:
+        return BASE_SCOPES
+    return {name: [*covered, *EXTENDED_SCOPES.get(name, [])] for name, covered in BASE_SCOPES.items()}
 
 
 def canonical(value):
@@ -179,7 +195,7 @@ def seal(manifest, commit, run_id, results, now, attempt="1", candidate=None):
     check_candidate(candidate)
     check_bundle(manifest, commit, candidate)
     validate_scope(manifest)
-    manifest["coverage"] = BASE_SCOPES
+    manifest["coverage"] = scopes(manifest)
     manifest["configuration_sha256"] = config_hash(commit)
     manifest["quality_gates"] = {
         **dict.fromkeys(CATEGORIES, "passed"),
@@ -200,7 +216,7 @@ def verify(manifest, attested, commit, run_id, now, target=None):
     if (manifest.get("environment") != "qa" or manifest.get("validated") is not True
             or manifest.get("source_commit") != commit or gates.get("source_commit") != commit
             or gates.get("release_id") != manifest.get("release_id") or str(gates.get("workflow_run_id")) != run_id
-            or manifest.get("coverage") != BASE_SCOPES
+            or manifest.get("coverage") != scopes(manifest)
             or gates.get("policy") != POLICY or gates.get("candidate_sha256") != fingerprint(manifest)
             or manifest.get("configuration_sha256") != config_hash(commit)
             or not re.fullmatch(r"[0-9a-f]{64}", manifest.get("runtime_sha256", ""))

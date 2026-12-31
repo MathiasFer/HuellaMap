@@ -30,6 +30,7 @@ module "postgres_rds" {
   application_security_group_ids = merge(
     { for sg in aws_security_group.qa_identity : "identity" => sg.id },
     { for sg in aws_security_group.database_bootstrap : "bootstrap" => sg.id },
+    { for sg in aws_security_group.database_bastion : "database-bastion" => sg.id },
     var.data_host == null ? {} : { data = module.security.data_security_group_id },
   )
 

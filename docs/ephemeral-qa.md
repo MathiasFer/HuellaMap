@@ -8,6 +8,8 @@ yet** ([results](hm-57-reconstruction-validation.md#results-of-session-b)). The 
 [revision of 2026-12-24](hm-57-acceptance-criteria.md); 30 stays as an optimization goal. Two consecutive cycles inside them are pending.
 The end of a real session has not been tried.
 
+The services of Sprint 3 and 4 are optional and off by default: [new services](hm-68-qa-integration.md).
+
 ## What stays and what is rebuilt
 
 | Stays | Where |
