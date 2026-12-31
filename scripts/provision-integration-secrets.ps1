@@ -17,6 +17,8 @@
     Check    checks every saved value. It does not use the network.
     Publish  sends them to /huellamap/qa/ as SecureString. It needs authorization, because it changes AWS.
 
+    -Without scraper leaves both Scraper values for later, because session 2A does not have that service. They are not read or sent.
+
     No value is printed, passed as an argument of a program, or repeated in an error.
 
 .EXAMPLE
@@ -35,6 +37,7 @@ param(
     [string]$Folder = (Join-Path $env:USERPROFILE '.huellamap-backup\integration'),
     [string]$Account,
     [string]$AwsProfile,
+    [ValidateSet('scraper')][string]$Without,
     [switch]$Replace
 )
 $ErrorActionPreference = 'Stop'
@@ -42,6 +45,7 @@ Set-StrictMode -Version Latest
 
 $required = 'deduplication/url', 'deduplication/migration-url', 'deduplication/database-ca-pem', 'scraper/session', 'scraper/sources'
 $names = $required + 'enrichment/groq-api-key'
+if ($Without) { $required, $names = @($required -notlike "$Without/*"), @($names -notlike "$Without/*") }
 $files = 'deduplication/database-ca-pem', 'scraper/session', 'scraper/sources'
 $tls = 'sslmode=verify-full&sslrootcert=/tmp/database-ca.pem'
 $pattern = '^postgres(?:ql)?://(?<user>[^:@/?#\s]+):(?<password>[^:@/?#\s]+)@(?<host>[a-z0-9.-]+\.pooler\.supabase\.com):(?<port>\d+)/(?<database>[A-Za-z0-9_]+)(?:\?(?<options>\S*))?$'

@@ -7,7 +7,7 @@ The plan has two lab sessions, because one does not have the time (see [Time, co
 
 | Session | Goal | Ends with |
 |---|---|---|
-| **2A** | Nine services, projections, business checks of the interactive services | Verified backup, QA destroyed |
+| **2A** | The nine-service candidate without the Scraper, projections, business checks of the interactive services | Verified backup, QA destroyed |
 | **2B** | External posts from the Scraper to moderation, GitHub release, live gates and seal | First sealed release, verified backup, QA destroyed |
 
 Automatic publication stays off: Terraform fixes it to `false`. n8n stays off. PROD and the previous account do not take part.
@@ -24,7 +24,7 @@ Search and Analytics were not validated: they are empty until the backfill of th
 
 The refusal was correct with what the tool knew: nothing was destroyed, and the repetition worked. If it appears again, repeat `down`. Never skip it.
 
-The capture now covers the nine services: their registries, their certificates and the exact number of ECS services (nine with the web, because the Scraper is a task that stops).
+The capture now covers the nine services: their registries, their certificates and the exact number of ECS services (nine with the web, because the Scraper of this candidate is a task that stops).
 
 ## The held events of the demo seed
 
@@ -50,29 +50,29 @@ of their reports, so turn the outbox off first.
 Do this days before. `Save` and `Check` do not use the network. Values are hidden, never an argument, and stay encrypted for this Windows user in
 `%USERPROFILE%\.huellamap-backup\integration`.
 
-| Parameter under `/huellamap/qa/` | Where to get it |
-|---|---|
-| `deduplication/url` | Supabase, Connect, **Transaction pooler** (port 6543) |
-| `deduplication/migration-url` | The same page, **Session pooler** (port 5432). The same user and password |
-| `deduplication/database-ca-pem` | Supabase, Database settings, SSL configuration, download the certificate |
-| `scraper/session` | Cookie-Editor, export as JSON with the authorized account signed in |
-| `scraper/sources` | A copy of `services/scraper-service/sources.example.json` with real public groups, the written reason and its dates |
-| `enrichment/groq-api-key` | Optional. Groq console. **Without it Enrichment uses `local-rules`** |
-| `reports-service/ecs/GROQ_API_KEY` | Nothing to do: it came back with the backup |
+| Parameter under `/huellamap/qa/` | Needed in | Where to get it |
+|---|---|---|
+| `deduplication/url` | 2A | Supabase, Connect, **Transaction pooler** (port 6543) |
+| `deduplication/migration-url` | 2A | The same page, **Session pooler** (port 5432). The same user and password |
+| `deduplication/database-ca-pem` | 2A | Supabase, Database settings, SSL configuration, download the certificate |
+| `scraper/session` | **2B only** | Cookie-Editor, export as JSON with the authorized account signed in |
+| `scraper/sources` | **2B only** | A copy of `services/scraper-service/sources.example.json` with real public groups, the written reason and its dates |
+| `enrichment/groq-api-key` | Optional | Groq console. **Without it Enrichment uses `local-rules`** |
+| `reports-service/ecs/GROQ_API_KEY` | 2A | Nothing to do: it came back with the backup |
 
 ```powershell
 $tool = '.\scripts\provision-integration-secrets.ps1'
 & $tool -Action Save -Name deduplication/url
 & $tool -Action Save -Name deduplication/migration-url
 & $tool -Action Save -Name deduplication/database-ca-pem -File 'D:\private\supabase-ca.crt'
-& $tool -Action Save -Name scraper/session -File 'D:\private\session.json'
-& $tool -Action Save -Name scraper/sources -File 'D:\private\sources.json'
 & $tool -Action Save -Name enrichment/groq-api-key      # optional
-& $tool -Action Check
+& $tool -Action Check -Without scraper
 ```
 
 - Paste the addresses as Supabase shows them, with the real password. If it has special characters, URL encode them. The program adds the TLS options.
-- Only the cookies of `facebook.com` are kept. Export the session shortly before, because it expires. Do not paste any value in a chat, an issue or a file of the repository.
+- **The two values of the Scraper wait for 2B.** In 2A that service is off, so its cookies are not sent to AWS. Before 2B, save them with `-File`, outside the repository, and run
+  `Check` without `-Without`. Export the session shortly before, because it expires. Only the cookies of `facebook.com` are kept.
+- Do not paste any value in a chat, an issue or a file of the repository.
 - The Supabase project must be active, with the extension `vector` available. The free plan pauses it after about seven days.
 
 ## 2. Preflight without AWS
@@ -92,7 +92,7 @@ python scripts\qa-deployment-freeze.py status                             # FROZ
 python scripts\candidate-evidence.py verify-archives $candidate
 (Get-FileHash "$candidate\candidate.json").Hash                           # CF1D9B4D6F6EF4EA788DD35BAFFAF2C4AE6C60403FFDD2B6BCE7FF706E057AF3
 docker info --format '{{.ServerVersion}}'
-.\scripts\provision-integration-secrets.ps1 -Action Check
+.\scripts\provision-integration-secrets.ps1 -Action Check -Without scraper
 ```
 
 - [ ] Every value is the expected one. The candidate is approved but **not sealed**.
@@ -109,13 +109,12 @@ $env:AWS_PROFILE = 'huellamap-qa-v2'; $env:AWS_REGION = 'us-east-1'
 aws sts get-caller-identity --query Account --output text                 # 190932707962
 aws iam get-role --role-name LabRole --query 'Role.AssumeRolePolicyDocument.Statement[].Principal.Service' --output json
 python scripts\clean_account.py session @qa --remaining 03:50             # the time of the lab page
-.\scripts\provision-integration-secrets.ps1 -Action Publish -Account $account -AwsProfile huellamap-qa-v2
-python scripts\clean_account.py integration @qa --set map=on --set organization=on --set scraper=on --set enrichment=on --set deduplication=on --scraper-start 2026-12-28T00:00:00-05:00
+.\scripts\provision-integration-secrets.ps1 -Action Publish -Account $account -AwsProfile huellamap-qa-v2 -Without scraper
+python scripts\clean_account.py integration @qa --set map=on --set organization=on --set enrichment=on --set deduplication=on
 python scripts\clean_account.py up @qa --release $candidate
 ```
 
-- `--scraper-start` is the earliest date that the owner allows. There is no schedule, and **session 2A never starts the Scraper**: collection on demand comes in 2B, with
-  another candidate.
+- The Scraper stays off: its image, its database and its secrets come in 2B, with collection on demand. The candidate does not change; `up` only installs the services that are on.
 - `up` recovers the snapshot of session 1 and compares every row **before** it starts a service. If the rows differ, stop.
 - The account has no sealed release, so it accepts this candidate. Its images are compared with the approved content.
 - Reports then migrates from version 8 to 11. There is no way back to the four-service release on that database: the way back is the backup.
@@ -226,7 +225,7 @@ The third one creates five reports, so read the counts of block 4 first. By hand
 
 ## 6. Backup and teardown, in both sessions
 
-**Start with at least 1 h 25 min left, whatever is pending.** The previous teardown took 62 minutes, and this one saves three more databases.
+**Start with at least 1 h 25 min left, whatever is pending.** The previous teardown took 62 minutes, and this one saves two more databases.
 
 ```powershell
 $balance = Read-Host "USD left, from the lab page"
@@ -236,14 +235,15 @@ python scripts\validate_reconstruction.py capture --account $account --label dow
 python scripts\validate_reconstruction.py compare "$output\captures\capture-before-down-2a.json" "$output\captures\capture-down-2a.json"
 ```
 
-- `down` saves the eight databases of RDS, the photos and the data volume, and rehearses the restoration before it destroys anything.
+- `down` saves the databases of RDS (seven in 2A, eight with the Scraper), the photos and the data volume, and rehearses the restoration before it destroys anything.
 - **Supabase is not in that backup.** With QA already down nothing writes to it, so save it then, without AWS, with `scripts/supabase-backup.py` ([steps](hm-68-qa-integration.md#supabase)).
 - Every backup is a new folder. Do not delete the two previous ones, their copies in S3 or the snapshots.
 - If the time runs out: `python scripts\clean_account.py contain @qa`.
 
 ## 7. Session 2B: external posts
 
-Start with `session` and `up @qa` without `--release`: the progress file has the images. Compare with the captures of 2A. Then, with `events --set external_reports=on`:
+Before `up`, with QA down, save and publish the two values of the Scraper and turn it on with `integration @qa --set scraper=on`. The release must have its image. Start with `session` and
+`up @qa --release` with the candidate of 2B. Compare with the captures of 2A. Then, with `events --set external_reports=on`:
 
 ```powershell
 $net = (python -c "import sys; sys.path.insert(0,'scripts'); import clean_account, json; a = clean_account.Account('qa', '$account'); a.load(); a.init(); print(json.dumps(a.outputs()['integration_ecs']['scraper']))" | Select-Object -Last 1) | ConvertFrom-Json

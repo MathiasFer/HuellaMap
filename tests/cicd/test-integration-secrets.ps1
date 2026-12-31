@@ -76,6 +76,12 @@ try {
     Assert-True ($script:failed -and $global:arguments.Count -eq 0) 'a missing value is a failure, and nothing used AWS'
     $output = Invoke-Tool @{ Action = 'Publish'; Account = $global:account; AwsProfile = 'test' }; $text += $output
     Assert-True ($script:failed -and $global:arguments.Count -eq 0) 'nothing is published while one is missing'
+    $output = Invoke-Tool @{ Action = 'Check'; Without = 'scraper' }; $text += $output
+    Assert-True (-not $script:failed -and $output -notmatch 'scraper/') 'the values of the Scraper can wait'
+    $global:account = '190932707962'
+    $output = Invoke-Tool @{ Action = 'Publish'; Account = $global:account; AwsProfile = 'test'; Without = 'scraper' }; $text += $output
+    Assert-True (-not $script:failed -and $global:requests.Count -eq 3 -and -not ($global:requests | Where-Object { $_.Name -match 'scraper' })) 'a saved session is not sent without the Scraper'
+    $global:requests, $global:arguments = @(), @()
     $text += Save-File 'scraper/sources' (New-Source)
     $output = Invoke-Tool @{ Action = 'Check' }; $text += $output
     Assert-True (-not $script:failed) 'everything is ready without the optional key'

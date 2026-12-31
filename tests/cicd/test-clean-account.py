@@ -1029,11 +1029,17 @@ class DisposableTest(CleanAccountTest):
         self.here = self.world.accounts[FIRST]
 
         self.down()
-        every = [part for name in clean_account.INTEGRATION for part in ("--set", f"{name}=on")]
-        self.run_main("integration", FIRST, *every, "--scraper-start", "2027-01-04T00:00:00-05:00")
-        for names in clean_account.INTEGRATION_SECRETS.values():
-            self.here["parameters"] |= {f"/huellamap/qa/{name}": "external" for name in names}
+        # Session 2A: the approved candidate has the nine, and the Scraper and its secrets wait for session 2B.
+        first = [part for name in clean_account.INTEGRATION if name != "scraper" for part in ("--set", f"{name}=on")]
+        self.run_main("integration", FIRST, *first)
+        self.here["parameters"] |= {f"/huellamap/qa/{name}": "external" for name in clean_account.INTEGRATION_SECRETS["deduplication"]}
         self.candidate["images"] = nine
+        self.assertEqual(self.up(FIRST), 0)
+        self.assertEqual({*nine, "web"} - {"scraper-service"}, {*self.final(FIRST)["release_images"]} - {"storage-renewer"})
+        self.assertNotIn("scraper", self.final(FIRST)["integration_ecs"])
+        self.down()
+        self.run_main("integration", FIRST, "--set", "scraper=on", "--scraper-start", "2026-12-28T00:00:00-05:00")
+        self.here["parameters"] |= {f"/huellamap/qa/{name}": "external" for name in clean_account.INTEGRATION_SECRETS["scraper"]}
         self.assertEqual(self.up(FIRST), 0)
         self.assertEqual({*nine, "web"}, {*self.final(FIRST)["release_images"]} - {"storage-renewer"})
         self.assertEqual(json.dumps(self.world.accounts[SECOND]["state"], sort_keys=True), previous, "the previous account is untouched")
