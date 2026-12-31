@@ -33,18 +33,17 @@ CLEAN_LIVE = {
 # HM-58: the services of HM-68, only in QA. A release has none of them or all.
 NEW_LIVE = {
     f"{name}-service": (f"{PREFIX}-reports", f"{PREFIX}-{name}", container, {f"{PREFIX}-{name}"})
-    for name, container in {"map": "map", "organization": "organization", "enrichment": "api", "deduplication": "api"}.items()
+    for name, container in {"map": "map", "organization": "organization", "scraper": "api", "enrichment": "api", "deduplication": "api"}.items()
 }
-# A task that its schedule starts. There is no replica to check, only the revision that the next run will use.
-SCRAPER = {"cluster": f"{PREFIX}-reports", "service": f"{PREFIX}-scraper", "container": "collect"}
 # Containers of the same task that also run the image of the service. "migrate" ends before them.
-WORKERS = {"enrichment-service": {"worker"}, "deduplication-service": {"posts", "reports"}}
+WORKERS = {"scraper-service": {"worker"}, "enrichment-service": {"worker"}, "deduplication-service": {"posts", "reports"}}
 RENEWER = "storage-credentials"
 # Rules of the private load balancer: paths, methods of each rule, and prefix of the gateway routes. A rule admits five values, so the
 # two paths and four methods of Organization need two rules.
 NEW_RULES = {
     f"{PREFIX}-organization": ({"/api/organizations", "/api/organizations/*"}, ({"GET", "POST", "PUT"}, {"DELETE"}), "/api/organizations"),
     f"{PREFIX}-enrichment": ({"/api/enrichment/posts", "/api/enrichment/posts/*"}, ({"GET"},), "/api/enrichment/"),
+    f"{PREFIX}-scraper": ({"/api/scraper/status", "/api/scraper/collections"}, ({"GET", "POST"},), "/api/scraper/"),
     f"{PREFIX}-deduplication": ({"/api/deduplication/assessments", "/api/deduplication/assessments/*"}, ({"GET"},), "/api/deduplication/"),
 }
 PROJECTION_PATHS = {
@@ -56,9 +55,8 @@ PROJECTION_PATHS = {
 
 def live_topology(manifest):
     """The approved services of this manifest."""
-    new = set(NEW_LIVE) | {"scraper-service"}
-    if ENVIRONMENT == "qa" and new & {entry["name"] for entry in manifest["projections"]}:
-        return {**CLEAN_LIVE, **NEW_LIVE, "scraper-service": tuple(SCRAPER.values())}
+    if ENVIRONMENT == "qa" and set(NEW_LIVE) & {entry["name"] for entry in manifest["projections"]}:
+        return {**CLEAN_LIVE, **NEW_LIVE}
     return CLEAN_LIVE
 
 
@@ -67,15 +65,6 @@ def require_images(containers, image, names):
     own = {item["name"]: item["image"] for item in containers if item["name"] != RENEWER}
     if not names <= set(own) or set(own.values()) != {image}:
         raise ValueError("Task definition digest differs from the clean manifest")
-
-
-def verify_scraper(entry, binding):
-    if binding != SCRAPER:
-        raise ValueError("Binding does not identify the approved scraper task")
-    definition = aws("ecs", "describe-task-definition", "--task-definition", SCRAPER["service"])["taskDefinition"]
-    image = f"{TARGET['account_id']}.dkr.ecr.us-east-1.amazonaws.com/{entry['repository']}@{entry['digest']}"
-    require_images(definition["containerDefinitions"], image, {"migrate", SCRAPER["container"]})
-    return {"binding": binding, "revision": definition["taskDefinitionArn"], "digest": entry["digest"]}
 
 
 def clean_services(manifest):
@@ -233,10 +222,6 @@ def main():
         revisions = {}
         for entry in entries:
             binding = bindings[entry["name"]]
-            if entry["name"] == "scraper-service":
-                revisions[entry["name"]] = verify_scraper(entry, binding)
-                print("scraper-service: verified the task of its next run")
-                continue
             cluster, name, container, groups = topology[entry["name"]]
             if (binding["cluster"], binding["service"], binding["container"]) != (cluster, name, container):
                 raise ValueError("Binding does not identify the approved live service")

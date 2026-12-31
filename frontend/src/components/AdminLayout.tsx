@@ -23,6 +23,7 @@ export default function AdminLayout({ title, children }: { title: string; childr
       </div></div>
       <nav className="tabs" aria-label="Administración">
         <NavLink className={({ isActive }) => isActive ? 'tab active' : 'tab'} to="/admin/external-posts">Publicaciones externas</NavLink>
+        <NavLink className={({ isActive }) => isActive ? 'tab active' : 'tab'} to="/admin/collections">Recolección</NavLink>
         <NavLink className={({ isActive }) => isActive ? 'tab active' : 'tab'} to="/admin/organizations">Organizaciones</NavLink>
       </nav>
       {children}

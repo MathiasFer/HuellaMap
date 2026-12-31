@@ -6,7 +6,7 @@ import pytest
 
 from huellamap_scraper.adapters.facebook.browser import FacebookFeedSource
 from huellamap_scraper.application.ports import SessionExpired
-from tests.feed import GROUP, NOW, START, story
+from tests.feed import GROUP, START, story
 
 
 def page(stories):
@@ -41,7 +41,7 @@ def read(tmp_path, cookie):
 def test_reads_the_page_and_the_next_posts(tmp_path):
     feed, requests = read(tmp_path, "c_user")
     assert {post.post_id for post in feed.posts} == {"1001", "1002"} and feed.group_name == "Mascotas de prueba"
-    assert feed.complete and feed.newest_at < NOW and any("graphql" in url for url in requests)
+    assert feed.complete and any("graphql" in url for url in requests)
 
 
 def test_without_a_session_it_stops(tmp_path):

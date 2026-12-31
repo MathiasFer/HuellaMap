@@ -177,12 +177,11 @@ variables {
 
   integration_ecs = {
     organization  = { execution_role_arn = "arn:aws:iam::111111111111:role/LabRole" }
-    scraper       = { execution_role_arn = "arn:aws:iam::111111111111:role/LabRole", start_at = "2027-01-04T00:00:00-05:00" }
+    scraper       = { execution_role_arn = "arn:aws:iam::111111111111:role/LabRole" }
     enrichment    = { execution_role_arn = "arn:aws:iam::111111111111:role/LabRole" }
     deduplication = { execution_role_arn = "arn:aws:iam::111111111111:role/LabRole" }
   }
-  scraper_schedule = { scheduler_role_arn = "arn:aws:iam::111111111111:role/LabRole" }
-  image_lambda     = { role_arn = "arn:aws:iam::111111111111:role/LabRole" }
+  image_lambda = { role_arn = "arn:aws:iam::111111111111:role/LabRole" }
 
   release_images = { for name in ["identity-service", "reports-service", "search-service", "map-service", "organization-service", "scraper-service", "enrichment-service", "deduplication-service", "scraper-image-lambda"] :
     name => "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -217,12 +216,26 @@ run "services_reuse_the_platform" {
     error_message = "Automatic publication must stay disabled."
   }
   assert {
-    condition     = aws_scheduler_schedule.scraper[0].state == "DISABLED" && module.scraper[0].deployment.service == null
-    error_message = "The scraper must not run by itself until its owner enables it."
+    condition = toset([for container in jsondecode(module.scraper[0].task.container_definitions) : join(" ", container.command) if contains(["worker", "api", "migrate"], container.name)]) == toset([
+      "python -m huellamap_scraper migrate", "python -m huellamap_scraper worker", "uvicorn huellamap_scraper.adapters.api:app --host 0.0.0.0 --port 8080",
+    ])
+    error_message = "The scraper only collects when its worker finds the request of an administrator."
   }
   assert {
     condition = alltrue([for container in jsondecode(module.scraper[0].task.container_definitions) :
-      contains([for item in try(container.secrets, []) : item.name], "MQTT_URL") == (container.name == "collect")
+      contains([for item in try(container.secrets, []) : item.name], "SOURCE_SESSION") == (container.name == "worker")
+    ])
+    error_message = "Only the worker may receive the session."
+  }
+  assert {
+    condition = alltrue([for container in jsondecode(module.scraper[0].task.container_definitions) :
+      container.name == "storage-credentials" || contains([for item in container.environment : "${item.name}=${item.value}"], "HUELLAMAP_OVERLAP_MINUTES=15")
+    ])
+    error_message = "The default overlap is 15 minutes."
+  }
+  assert {
+    condition = alltrue([for container in jsondecode(module.scraper[0].task.container_definitions) :
+      contains([for item in try(container.secrets, []) : item.name], "MQTT_URL") == (container.name == "worker")
     ])
     error_message = "Only the collection sends telemetry, and its address is a secret."
   }
@@ -250,10 +263,9 @@ run "events_of_the_new_services" {
 run "one_service_alone" {
   command = plan
   variables {
-    integration_ecs  = { enrichment = { execution_role_arn = "arn:aws:iam::111111111111:role/LabRole" } }
-    scraper_schedule = null
-    image_lambda     = null
-    projection_ecs   = {}
+    integration_ecs = { enrichment = { execution_role_arn = "arn:aws:iam::111111111111:role/LabRole" } }
+    image_lambda    = null
+    projection_ecs  = {}
     release_images = { for name in ["identity-service", "reports-service", "enrichment-service"] :
       name => "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     }
@@ -275,11 +287,10 @@ run "shared_roles_must_be_accepted" {
 run "batches_need_organization" {
   command = plan
   variables {
-    integration_ecs  = { enrichment = { execution_role_arn = "arn:aws:iam::111111111111:role/LabRole" } }
-    scraper_schedule = null
-    image_lambda     = null
-    projection_ecs   = {}
-    events           = { organization_batches = true }
+    integration_ecs = { enrichment = { execution_role_arn = "arn:aws:iam::111111111111:role/LabRole" } }
+    image_lambda    = null
+    projection_ecs  = {}
+    events          = { organization_batches = true }
     release_images = { for name in ["identity-service", "reports-service", "enrichment-service"] :
       name => "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     }

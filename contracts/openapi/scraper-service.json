@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "HuellaMap Scraper",
-    "description": "Estado del recolector. No expone publicaciones.",
-    "version": "1.0.0"
+    "description": "Recolección a pedido de un administrador. No expone publicaciones.",
+    "version": "1.1.0"
   },
   "paths": {
     "/health/live": {
@@ -56,7 +56,7 @@
     },
     "/api/scraper/status": {
       "get": {
-        "summary": "Cantidades y fechas del recolector",
+        "summary": "Estado, intervalo pendiente y últimas recolecciones",
         "operationId": "scraper_status_api_scraper_status_get",
         "responses": {
           "200": {
@@ -64,18 +64,291 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Scraper Status Api Scraper Status Get"
+                  "$ref": "#/components/schemas/Status"
                 }
               }
             }
           },
           "503": {
-            "description": "No disponible"
+            "description": "Service or a required dependency is unavailable."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The authenticated principal lacks the ADMIN realm role."
           }
         },
-        "security": []
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/scraper/collections": {
+      "post": {
+        "summary": "Pide una recolección de lo que falta leer",
+        "operationId": "start_api_scraper_collections_post",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Ya hay una recolección activa, o no hay fuentes autorizadas"
+          },
+          "503": {
+            "description": "Service or a required dependency is unavailable."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The authenticated principal lacks the ADMIN realm role."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Interval": {
+        "properties": {
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Until"
+          }
+        },
+        "type": "object",
+        "required": [
+          "since",
+          "until"
+        ],
+        "title": "Interval"
+      },
+      "Run": {
+        "properties": {
+          "runId": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Runid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "REQUESTED",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED",
+              "INTERRUPTED"
+            ],
+            "title": "State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "requestedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Requestedat"
+          },
+          "startedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startedat"
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          },
+          "sourcesTotal": {
+            "type": "integer",
+            "title": "Sourcestotal"
+          },
+          "sourcesDone": {
+            "type": "integer",
+            "title": "Sourcesdone"
+          },
+          "postsFound": {
+            "type": "integer",
+            "title": "Postsfound"
+          },
+          "postsStored": {
+            "type": "integer",
+            "title": "Postsstored"
+          },
+          "failures": {
+            "type": "integer",
+            "title": "Failures"
+          }
+        },
+        "type": "object",
+        "required": [
+          "runId",
+          "state",
+          "reason",
+          "requestedAt",
+          "startedAt",
+          "finishedAt",
+          "sourcesTotal",
+          "sourcesDone",
+          "postsFound",
+          "postsStored",
+          "failures"
+        ],
+        "title": "Run"
+      },
+      "Status": {
+        "properties": {
+          "posts": {
+            "type": "integer",
+            "title": "Posts"
+          },
+          "pendingImages": {
+            "type": "integer",
+            "title": "Pendingimages"
+          },
+          "pendingEvents": {
+            "type": "integer",
+            "title": "Pendingevents"
+          },
+          "oldestPendingEvent": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldestpendingevent"
+          },
+          "sources": {
+            "type": "integer",
+            "title": "Sources"
+          },
+          "sourcesNeverRead": {
+            "type": "integer",
+            "title": "Sourcesneverread"
+          },
+          "earliestDate": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Earliestdate"
+          },
+          "windowHours": {
+            "type": "integer",
+            "title": "Windowhours"
+          },
+          "overlapMinutes": {
+            "type": "integer",
+            "title": "Overlapminutes"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Interval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Interval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Run"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            },
+            "type": "array",
+            "title": "Recent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "posts",
+          "pendingImages",
+          "pendingEvents",
+          "oldestPendingEvent",
+          "sources",
+          "sourcesNeverRead",
+          "earliestDate",
+          "windowHours",
+          "overlapMinutes",
+          "pending",
+          "missed",
+          "active",
+          "recent"
+        ],
+        "title": "Status"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Keycloak access token with the reports-service audience and ADMIN realm role."
       }
     }
   },

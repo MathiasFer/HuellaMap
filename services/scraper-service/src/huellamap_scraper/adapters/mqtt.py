@@ -19,7 +19,7 @@ CLOSE_SECONDS = 5
 class MqttTelemetry:
     """Each message stays in the broker (retained), so a monitor that starts later reads the last state."""
 
-    def __init__(self, url: str, run_id: UUID, heartbeat_seconds: float = 30):
+    def __init__(self, url: str, run_id: UUID, heartbeat_seconds: float | None = 30):
         address = urlsplit(url)
         self._topic, self._run_id, self._interval = address.path.strip("/"), run_id, heartbeat_seconds
         self._host, self._port = address.hostname, address.port or 8883
@@ -35,7 +35,8 @@ class MqttTelemetry:
     def __enter__(self) -> "MqttTelemetry":
         self._client.connect_async(self._host, self._port, keepalive=30)
         self._client.loop_start()
-        threading.Thread(target=self._heartbeats, daemon=True).start()
+        if self._interval is not None:
+            threading.Thread(target=self._heartbeats, daemon=True).start()
         return self
 
     def __exit__(self, error, *_) -> None:
@@ -50,14 +51,14 @@ class MqttTelemetry:
         self._client.disconnect()
         self._client.loop_stop()
 
-    def report(self, stage: str, progress: RunProgress, outcome: str | None = None) -> None:
+    def report(self, stage: str, progress: RunProgress, outcome: str | None = None, at: datetime | None = None) -> None:
         self._last, self._finished = progress, stage == "FINISHED"
         message = {"type": stage, "sourcesTotal": progress.sources_total, "sourcesDone": progress.sources_done,
                    "postsFound": progress.posts_found, "postsStored": progress.posts_stored, "failures": progress.failures}
-        self._sent = self._publish("run", message | ({"outcome": outcome} if outcome else {}))
+        self._sent = self._publish("run", message | ({"outcome": outcome} if outcome else {}), at)
 
-    def _publish(self, name: str, message: dict) -> mqtt.MQTTMessageInfo:
-        body = {"schemaVersion": 1, "runId": str(self._run_id), "at": datetime.now(timezone.utc).isoformat()} | message
+    def _publish(self, name: str, message: dict, at: datetime | None = None) -> mqtt.MQTTMessageInfo:
+        body = {"schemaVersion": 1, "runId": str(self._run_id), "at": (at or datetime.now(timezone.utc)).isoformat()} | message
         return self._client.publish(f"{self._topic}/{name}", json.dumps(body, separators=(",", ":")), qos=1, retain=True)
 
     def _heartbeats(self) -> None:

@@ -2,14 +2,16 @@
 import hashlib
 from contextlib import contextmanager
 from datetime import datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from ...application.events import post_collected
+from ...application.ports import RunProgress
 from ...domain import identity
+from ...domain.coverage import Coverage
 from ...domain.models import Image, Post, Share, SourceType, StoredImage
 
 RUN_LOCK = 5_900_002
@@ -20,15 +22,20 @@ def _photo_key(image: Image) -> str:
     return hashlib.sha256(image.key.encode()).hexdigest()
 
 
+class RunActive(RuntimeError):
+    """Another process is collecting."""
+
+
 @contextmanager
 def single_run(connection: Connection):
     """Two runs at once would read the same groups twice. The lock disappears with the connection."""
     if not connection.execute("SELECT pg_try_advisory_lock(%s)", (RUN_LOCK,)).fetchone()[0]:
-        raise RuntimeError("another run is active")
+        raise RunActive("another run is active")
     try:
         yield
     finally:
-        connection.execute("SELECT pg_advisory_unlock(%s)", (RUN_LOCK,))
+        if not connection.closed:
+            connection.execute("SELECT pg_advisory_unlock(%s)", (RUN_LOCK,))
 
 
 class PostgresPosts:
@@ -126,15 +133,75 @@ class PostgresCheckpoints:
     def group_ids(self) -> set[str]:
         return {row[0] for row in self.db.execute("SELECT group_id FROM checkpoint")}
 
-    def last_published_at(self, group_id: str, start_at: datetime) -> datetime | None:
-        row = self.db.execute("SELECT last_published_at FROM checkpoint WHERE group_id = %s AND start_at = %s",
-                              (group_id, start_at)).fetchone()
+    def get(self, group_id: str) -> Coverage | None:
+        row = self.db.execute("SELECT covered_from, covered_until FROM checkpoint WHERE group_id = %s", (group_id,)).fetchone()
+        return Coverage(*row) if row else None
+
+    def by_source(self) -> dict[str, Coverage]:
+        return {key: Coverage(since, until) for key, since, until in self.db.execute(
+            "SELECT coalesce(source_key, group_id), covered_from, covered_until FROM checkpoint")}
+
+    def save(self, group_id: str, source_key: str, coverage: Coverage) -> None:
+        self.db.execute("INSERT INTO checkpoint (group_id, source_key, covered_from, covered_until) VALUES (%s,%s,%s,%s) "
+                        "ON CONFLICT (group_id) DO UPDATE SET source_key = EXCLUDED.source_key, covered_from = EXCLUDED.covered_from, "
+                        "covered_until = EXCLUDED.covered_until, updated_at = now()",
+                        (group_id, source_key, coverage.covered_from, coverage.covered_until))
+
+
+class PostgresRuns:
+    """The collections that administrators asked for. At most one is waiting or running (collection_run_active)."""
+
+    # A request that nobody took is not started later: after a restoration it would be a collection that nobody asked for now.
+    REQUEST_LIFE = "10 minutes"
+
+    def __init__(self, connection: Connection):
+        self.db = connection
+
+    def _expire(self) -> None:
+        self.db.execute("UPDATE collection_run SET state = 'INTERRUPTED', reason = 'NOT_STARTED', finished_at = now() "
+                        "WHERE state = 'REQUESTED' AND requested_at < now() - %s::interval", (self.REQUEST_LIFE,))
+
+    def request(self, administrator: UUID) -> dict | None:
+        """None if another collection is active."""
+        self._expire()
+        run_id = uuid4()
+        added = self.db.execute("INSERT INTO collection_run (run_id, requested_by) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                                (run_id, administrator)).rowcount
+        return next(run for run in self.recent(5) if run["runId"] == run_id) if added else None
+
+    def claim(self) -> UUID | None:
+        self._expire()
+        row = self.db.execute("UPDATE collection_run SET state = 'RUNNING', started_at = now() WHERE state = 'REQUESTED' "
+                              "RETURNING run_id").fetchone()
         return row[0] if row else None
 
-    def save(self, group_id: str, start_at: datetime, last_published_at: datetime) -> None:
-        self.db.execute("INSERT INTO checkpoint (group_id, start_at, last_published_at) VALUES (%s,%s,%s) ON CONFLICT (group_id) "
-                        "DO UPDATE SET start_at = EXCLUDED.start_at, last_published_at = EXCLUDED.last_published_at, updated_at = now()",
-                        (group_id, start_at, last_published_at))
+    def interrupt_abandoned(self) -> None:
+        """Only with the lock of single_run: then a run that still says RUNNING has no process."""
+        self.db.execute("UPDATE collection_run SET state = 'INTERRUPTED', reason = 'INTERRUPTED', finished_at = now() WHERE state = 'RUNNING'")
+
+    def last_finished(self) -> tuple[UUID, datetime, bool, RunProgress] | None:
+        row = self.db.execute("SELECT run_id, finished_at, state = 'COMPLETED', sources_total, sources_done, posts_found, posts_stored, "
+                              "failures FROM collection_run WHERE started_at IS NOT NULL AND finished_at IS NOT NULL "
+                              "ORDER BY finished_at DESC LIMIT 1").fetchone()
+        return (*row[:3], RunProgress(*row[3:])) if row else None
+
+    def save_progress(self, run_id: UUID, progress: RunProgress) -> None:
+        self.db.execute("UPDATE collection_run SET sources_total = %s, sources_done = %s, posts_found = %s, posts_stored = %s, "
+                        "failures = %s WHERE run_id = %s AND state = 'RUNNING'",
+                        (progress.sources_total, progress.sources_done, progress.posts_found, progress.posts_stored,
+                         progress.failures, run_id))
+
+    def finish(self, run_id: UUID, state: str, reason: str | None) -> None:
+        self.db.execute("UPDATE collection_run SET state = %s, reason = %s, finished_at = now() WHERE run_id = %s AND state = 'RUNNING'",
+                        (state, reason, run_id))
+
+    def recent(self, limit: int) -> list[dict]:
+        with self.db.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute(
+                "SELECT run_id AS \"runId\", state, reason, requested_at AS \"requestedAt\", started_at AS \"startedAt\", "
+                "finished_at AS \"finishedAt\", sources_total AS \"sourcesTotal\", sources_done AS \"sourcesDone\", "
+                "posts_found AS \"postsFound\", posts_stored AS \"postsStored\", failures FROM collection_run "
+                "ORDER BY requested_at DESC, run_id LIMIT %s", (limit,)).fetchall()
 
 
 class PostgresOutbox:
@@ -158,6 +225,9 @@ class PostgresOutbox:
                             (event_id,))
             return True
 
+    def waiting(self) -> bool:
+        return self.db.execute("SELECT EXISTS (SELECT FROM outbox WHERE published_at IS NULL AND next_attempt_at <= now())").fetchone()[0]
+
 
 def status(connection: Connection) -> dict:
     """Only counts and times: no content of any post."""
@@ -166,6 +236,4 @@ def status(connection: Connection) -> dict:
             "SELECT (SELECT count(*) FROM post) AS posts, "
             "(SELECT count(*) FROM post_image WHERE state = 'PENDING') AS \"pendingImages\", "
             "(SELECT count(*) FROM outbox WHERE published_at IS NULL) AS \"pendingEvents\", "
-            "(SELECT min(created_at) FROM outbox WHERE published_at IS NULL) AS \"oldestPendingEvent\", "
-            "(SELECT count(*) FROM checkpoint) AS sources, "
-            "(SELECT min(updated_at) FROM checkpoint) AS \"oldestCheckpoint\"").fetchone()
+            "(SELECT min(created_at) FROM outbox WHERE published_at IS NULL) AS \"oldestPendingEvent\"").fetchone()

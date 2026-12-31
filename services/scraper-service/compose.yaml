@@ -10,6 +10,9 @@ x-scraper: &scraper
     AWS_ACCESS_KEY_ID: huellamap-local
     AWS_SECRET_ACCESS_KEY: huellamap-local-storage-only
     AWS_DEFAULT_REGION: us-east-1
+    OIDC_ISSUER_URI: ${OIDC_ISSUER_URI:-http://localhost:8080/auth/realms/huellamap}
+    OIDC_AUDIENCE: reports-service
+    HUELLAMAP_SOURCES_FILE: /app/sources.json
 
 services:
   database:
@@ -71,12 +74,14 @@ services:
     entrypoint: ["uvicorn", "huellamap_scraper.adapters.api:app", "--host", "0.0.0.0", "--port", "8080"]
     ports:
       - "127.0.0.1:${SCRAPER_API_PORT:-8099}:8080"
+    volumes:
+      - ${SCRAPER_SOURCES:-./sources.example.json}:/app/sources.json:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
 
-  # docker compose run --rm collect. It needs a session and authorized sources, both outside the repository.
-  collect:
+  # docker compose --profile collect up worker. It needs a session and authorized sources, both outside the repository.
+  worker:
     <<: *scraper
     profiles: ["collect"]
     ipc: host

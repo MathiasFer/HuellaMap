@@ -2,8 +2,14 @@
 import asyncio
 import json
 import os
+import subprocess
+import sys
 import threading
-from datetime import timedelta
+import time
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 import boto3
@@ -13,15 +19,27 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from huellamap_scraper import worker
+from huellamap_scraper.adapters import api, postgres
 from huellamap_scraper.adapters.http_images import CleanImageDownloader
 from huellamap_scraper.adapters.mqtt import MqttTelemetry
 from huellamap_scraper.adapters.postgres import connect, migrate
-from huellamap_scraper.adapters.postgres.repositories import PostgresCheckpoints, PostgresOutbox, PostgresPosts, single_run, status
+from huellamap_scraper.adapters.postgres.repositories import (
+    PostgresCheckpoints,
+    PostgresOutbox,
+    PostgresPosts,
+    PostgresRuns,
+    RunActive,
+    single_run,
+    status,
+)
 from huellamap_scraper.adapters.rabbitmq import RabbitPublisher
 from huellamap_scraper.adapters.storage.s3 import S3ImageStorage
 from huellamap_scraper.application.collect_posts import OVERLAP, CollectPosts
 from huellamap_scraper.application.ports import ImageRejected
 from huellamap_scraper.application.relay import relay
+from huellamap_scraper.config import Settings
+from huellamap_scraper.domain.coverage import Coverage
 from tests.feed import GROUP, NOW, SCHEMA, START, Downloader, Source, fifty, from_profile, private_data, story
 
 pytestmark = pytest.mark.skipif(os.environ.get("SCRAPER_INTEGRATION") != "1", reason="needs the local services of compose.yaml")
@@ -44,7 +62,7 @@ def dsn():
 @pytest.fixture
 def db(dsn):
     with connect(dsn) as connection:
-        assert migrate(connection) == [1]
+        assert migrate(connection) == [1, 2]
         yield connection
 
 
@@ -90,7 +108,7 @@ def test_fifty_posts_are_stored_once_and_give_one_event_each(db, bucket, queue):
     first = status(db)
     assert (first["posts"], first["pendingEvents"], first["pendingImages"]) == (50, 50, 0)
     _, source = collect(db, bucket, fifty(), Downloader(AssertionError("must not download again")))
-    assert status(db) == first | {"oldestCheckpoint": status(db)["oldestCheckpoint"]} and source.cutoff == NOW - OVERLAP
+    assert status(db) == first and abs(source.cutoff - (datetime.now(UTC) - OVERLAP)) < timedelta(minutes=1)
     stored = everything(db)
     assert not private_data(stored) and "sig=secret" not in stored and "fbcdn" not in stored
 
@@ -133,7 +151,7 @@ def test_an_unsafe_image_does_not_block_the_post(db, bucket):
 
 def test_an_incomplete_reading_keeps_the_posts_and_not_the_checkpoint(db, bucket):
     assert collect(db, bucket, [story(1)], complete=False)[0] == 1
-    assert status(db)["posts"] == 1 and status(db)["sources"] == 0
+    assert status(db)["posts"] == 1 and PostgresCheckpoints(db).get(GROUP) is None
 
 
 def test_the_state_and_the_event_change_together(db, bucket):
@@ -178,7 +196,7 @@ def test_two_relays_never_send_the_same_event(db, dsn, bucket):
 
 def test_only_one_run_at_a_time(db, dsn):
     with connect(dsn) as other, single_run(db):
-        with pytest.raises(RuntimeError), single_run(other):
+        with pytest.raises(RunActive), single_run(other):
             pass
 
 
@@ -194,17 +212,149 @@ def test_migrations_run_once_and_detect_a_change(db):
         migrate(db)
 
 
-def test_the_api_gives_state_and_no_posts(db, dsn, bucket, monkeypatch):
-    from huellamap_scraper.adapters.api import app
-    collect(db, bucket, [story(1)])
-    monkeypatch.setenv("DATABASE_URL", dsn)
-    client = TestClient(app)
-    assert client.get("/health/ready").json() == {"status": "UP"}
-    assert client.get("/api/scraper/status").json()["posts"] == 1
-    assert set(client.get("/openapi.json").json()["paths"]) == {"/health/live", "/health/ready", "/api/scraper/status"}
+@pytest.fixture
+def on_demand(db, dsn, bucket, tmp_path, monkeypatch):
+    """The API and the worker with synthetic posts. Only the page of the platform and the signature of the token are replaced."""
+    sources = tmp_path / "sources.json"
+    today = datetime.now(UTC).date()
+    sources.write_text(json.dumps([{"url": f"https://www.facebook.com/groups/{GROUP}/", "visibility": "PUBLIC", "basis": "synthetic group",
+                                    "approved_on": str(today - timedelta(days=2)), "expires_on": str(today + timedelta(days=2))}]))
+    for name, value in {"DATABASE_URL": dsn, "S3_BUCKET": bucket[1], "S3_ENDPOINT_URL": S3, "AWS_ACCESS_KEY_ID": "huellamap-local",
+                        "AWS_SECRET_ACCESS_KEY": "huellamap-local-storage-only", "AWS_DEFAULT_REGION": "us-east-1",
+                        "HUELLAMAP_SOURCES_FILE": str(sources),
+                        "MQTT_URL": f"mqtt://scraper:scraper-local-only@{TELEMETRY}/local/scraper/telemetry"}.items():
+        monkeypatch.setenv(name, value)
+    administrator = uuid4()
+    api.app.dependency_overrides[api.administrator] = lambda: administrator
+    source = Source([story(1), story(2)])
+
+    @asynccontextmanager
+    async def opened(_settings):
+        yield source
+    settings = Settings.from_env()
+    yield SimpleNamespace(client=TestClient(api.app), source=source, settings=settings, administrator=administrator, sources=sources,
+                          work=lambda: worker.run_once(db, settings, open_source=opened, downloader=Downloader()))
+    api.app.dependency_overrides.clear()
+
+
+def test_an_administrator_collects_only_what_is_pending(on_demand, db):
+    before = on_demand.client.get("/api/scraper/status").json()
+    assert (before["sources"], before["sourcesNeverRead"], before["active"], before["recent"]) == (1, 1, None, [])
+    def forbidden(_settings):
+        raise AssertionError("the source was opened without a request")
+    assert worker.run_once(db, on_demand.settings, open_source=forbidden) is None
+    assert db.execute("SELECT count(*) FROM collection_run").fetchone() == (0,)
+
+    asked = on_demand.client.post("/api/scraper/collections")
+    assert (asked.status_code, asked.json()["state"]) == (202, "REQUESTED")
+    assert on_demand.client.post("/api/scraper/collections").status_code == 409
+    assert on_demand.work() == "COMPLETED"
+    after = on_demand.client.get("/api/scraper/status").json()
+    run = after["recent"][0]
+    assert (run["state"], run["reason"], run["postsFound"], run["postsStored"], run["sourcesDone"]) == ("COMPLETED", None, 2, 2, 1)
+    assert (after["posts"], after["sourcesNeverRead"], after["active"]) == (2, 0, None)
+    waiting = datetime.fromisoformat(after["pending"]["until"]) - datetime.fromisoformat(after["pending"]["since"])
+    assert OVERLAP <= waiting < OVERLAP + timedelta(minutes=1)
+
+    assert on_demand.client.post("/api/scraper/collections").status_code == 202
+    assert on_demand.work() == "COMPLETED" and datetime.now(UTC) - on_demand.source.cutoff < OVERLAP + timedelta(minutes=1)
+    assert [run["postsStored"] for run in on_demand.client.get("/api/scraper/status").json()["recent"]] == [0, 2]
+    assert db.execute("SELECT count(*), count(DISTINCT requested_by) FROM collection_run WHERE requested_by = %s",
+                      (on_demand.administrator,)).fetchone() == (2, 1)
+
+
+def test_simultaneous_requests_start_only_one_collection(db, dsn):
+    answers = []
+
+    def ask():
+        with connect(dsn) as other:
+            answers.append(PostgresRuns(other).request(uuid4()))
+    threads = [threading.Thread(target=ask) for _ in range(8)]
+    [thread.start() for thread in threads], [thread.join() for thread in threads]
+    assert len(answers) == 8 and len([answer for answer in answers if answer]) == 1
+
+
+def test_a_failed_or_incomplete_collection_keeps_the_interval_pending(on_demand, db):
+    on_demand.source.complete = False
+    on_demand.client.post("/api/scraper/collections")
+    assert on_demand.work() == "FAILED"
+    now = on_demand.client.get("/api/scraper/status").json()
+    assert (now["recent"][0]["reason"], now["sourcesNeverRead"], now["posts"]) == ("INCOMPLETE_READING", 1, 2)
+    on_demand.sources.write_text("[]")
+    assert on_demand.client.post("/api/scraper/collections").status_code == 409
+
+
+def test_a_restored_backup_keeps_the_coverage_and_the_last_state(on_demand, db):
+    """What a restoration finds: a collection that was running, a request that nobody took, and a broker without memory."""
+    on_demand.client.post("/api/scraper/collections")
+    on_demand.work()
+    coverage = PostgresCheckpoints(db).get(GROUP)
+    runs = PostgresRuns(db)
+    cut = runs.request(uuid4())["runId"]
+    assert runs.claim() == cut
+    runs.interrupt_abandoned()
+    abandoned = runs.request(uuid4())["runId"]
+    db.execute("UPDATE collection_run SET requested_at = now() - interval '1 day' WHERE run_id = %s", (abandoned,))
+    assert on_demand.work() is None
+    states = {run["runId"]: (run["state"], run["reason"]) for run in runs.recent(5)}
+    assert (states[cut], states[abandoned]) == (("INTERRUPTED", "INTERRUPTED"), ("INTERRUPTED", "NOT_STARTED"))
+    assert PostgresCheckpoints(db).get(GROUP) == coverage
+
+    client, _, received = subscriber("monitor", "monitor-local-only")
+    try:
+        worker.announce_last(db, on_demand.settings)
+        for _ in range(50):
+            if received:
+                break
+            threading.Event().wait(0.1)
+        assert [(m["type"], m["outcome"], m["runId"]) for _, m in received] == [("FINISHED", "FAILED", str(cut))]
+        assert datetime.fromisoformat(received[0][1]["at"]) == runs.last_finished()[1]
+    finally:
+        client.disconnect()
+
+
+def test_a_stop_interrupts_the_collection_and_keeps_the_interval_pending(on_demand, db):
+    async def stop(*_):
+        raise SystemExit(0)  # what the signal of a teardown does
+    on_demand.source.read_group = stop
+    on_demand.client.post("/api/scraper/collections")
+    with pytest.raises(SystemExit):
+        on_demand.work()
+    now = on_demand.client.get("/api/scraper/status").json()
+    assert (now["active"], now["recent"][0]["state"], now["sourcesNeverRead"]) == (None, "INTERRUPTED", 1)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM")
+@pytest.mark.parametrize("delay", [0, 0.002, 0.005, 0.02, 1])
+def test_a_stopped_worker_takes_no_more_requests(on_demand, db, delay):
+    process = subprocess.Popen([sys.executable, "-m", "huellamap_scraper", "worker"], stderr=subprocess.PIPE, text=True)
+    try:
+        assert any("Waiting for a request" in line for line in process.stderr)
+        time.sleep(delay)  # also in the middle of a query
+        process.terminate()
+        assert process.wait(10) == 0
+        on_demand.client.post("/api/scraper/collections")
+        assert on_demand.client.get("/api/scraper/status").json()["active"]["state"] == "REQUESTED"
+    finally:
+        process.kill()
+        process.stderr.close()
+
+
+def test_the_checkpoints_of_the_first_version_are_kept(dsn):
+    with connect(dsn) as connection:
+        first, second = postgres._migrations()
+        with patch.object(postgres, "_migrations", return_value=[first]):
+            assert migrate(connection) == [1]
+        connection.execute("INSERT INTO checkpoint (group_id, start_at, last_published_at) VALUES ('100', %s, %s)", (START, NOW))
+        assert migrate(connection) == [2] and PostgresCheckpoints(connection).by_source() == {"100": Coverage(START, NOW)}
+
+
+def test_the_api_hides_the_reason_of_a_failure(on_demand, monkeypatch):
+    assert on_demand.client.get("/health/ready").json() == {"status": "UP"}
     monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:secret-value@127.0.0.1:1/none")
-    answer = client.get("/health/ready")
-    assert answer.status_code == 503 and "secret-value" not in answer.text
+    for path in ("/health/ready", "/api/scraper/status"):
+        answer = on_demand.client.get(path)
+        assert answer.status_code == 503 and "secret-value" not in answer.text
 
 
 def subscriber(user, password):

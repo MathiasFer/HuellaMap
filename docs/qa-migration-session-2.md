@@ -24,7 +24,8 @@ Search and Analytics were not validated: they are empty until the backfill of th
 
 The refusal was correct with what the tool knew: nothing was destroyed, and the repetition worked. If it appears again, repeat `down`. Never skip it.
 
-The capture now covers the nine services: their registries, their certificates and the exact number of ECS services (nine with the web, because the Scraper of this candidate is a task that stops).
+The capture now covers the nine services: their registries, their certificates and the exact number of ECS services: nine with the web in session 2A, without the
+Scraper, and ten in session 2B.
 
 ## The held events of the demo seed
 
@@ -318,18 +319,28 @@ but it is **not recommended**: a service could still write.
 
 ## 7. Session 2B: external posts
 
-Before `up`, with QA down, save and publish the two values of the Scraper and turn it on with `integration @qa --set scraper=on`. The release must have its image. Start with `session` and
-`up @qa --release` with the candidate of 2B. Compare with the captures of 2A. Then, with `events --set external_reports=on`:
+This session needs the candidate with the [collection on demand](hm-68-qa-integration.md#collection-on-demand). It is a **new** candidate, with its own four gates, and session 2A
+did not use it.
 
-```powershell
-$net = (python -c "import sys; sys.path.insert(0,'scripts'); import clean_account, json; a = clean_account.Account('qa', '$account'); a.load(); a.init(); print(json.dumps(a.outputs()['integration_ecs']['scraper']))" | Select-Object -Last 1) | ConvertFrom-Json
-aws ecs run-task --cluster $net.cluster --task-definition $net.task_definition --launch-type FARGATE --network-configuration "awsvpcConfiguration={subnets=[$($net.subnets -join ',')],securityGroups=[$($net.security_group)],assignPublicIp=ENABLED}" --query 'tasks[0].taskArn' --output text
-```
+1. Merge it into `dev`, open the promotion to `qa` and complete the four gates. Only `scraper-service` and the web are built again: the other eight images keep their archive.
+2. Download the candidate and check it as in block 2, with the hash of its own `candidate.json`.
+3. In the bindings of GitHub, `scraper-service` is now an ECS service with the container `api`, not `collect` ([table](clean-platform-delivery.md)).
+4. With QA down, save the two values of the Scraper, `Check` and `Publish` without `-Without`, and turn it on with `integration @qa --set scraper=on`.
+5. Start with `session`, then `up @qa --release <new candidate>`. It creates the database `scraper`, which 2A does not have.
 
-- [ ] The task ends with code 0. The MQTT monitor shows the end of the run.
+Before anything else, compare with the captures of 2A. The expected differences are those of the Scraper (its ECS service, registry and certificate) and the image of the web. Then turn on `events --set external_reports=on` and,
+as `ADMIN` in **Administración, Recolección**:
+
+- [ ] The pending interval starts at most 36 hours back, and never before 2026-12-28. A user without the role sees nothing, and the API answers 403.
+- [ ] Press the button. A second press, also from another window, is refused while the collection is active.
+- [ ] It ends as `Completada`. The MQTT monitor shows the same end.
 - [ ] Enrichment has the posts, Deduplication has their assessments, and no dead-letter queue has messages.
 - [ ] Reports has them as `PENDING` or in review. **None was published without a person.**
 - [ ] An `ADMIN` publishes one and rejects another. The published one reaches Search and Map.
+- [ ] Collect again: the interval is about 15 minutes, and there are no repeated posts.
+- [ ] In a source with approval by a moderator, look for a post approved late and compare its date with the one stored. If it is the date of its creation, raise
+  `--scraper-overlap` with QA down.
+- [ ] After the next restoration, the history and the coverage are the same, and the monitor shows the last state again.
 
 If the session of the source is refused, stop there: do not try to avoid its controls. The rest of 2B does not depend on it.
 

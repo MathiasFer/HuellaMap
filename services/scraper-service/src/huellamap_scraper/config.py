@@ -1,7 +1,7 @@
 """Configuración por variables de entorno, con valores por defecto para desarrollo local."""
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,7 +15,7 @@ class Settings:
     data_dir: Path
     cookies_file: Path
     sources_file: Path
-    start_at: datetime
+    overlap: timedelta
     database_url: str | None  # sin ella se guarda en disco, solo para desarrollo
     s3_bucket: str | None
     s3_endpoint: str | None
@@ -27,16 +27,14 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         home = Path(os.environ.get("HUELLAMAP_HOME") or Path(__file__).resolve().parents[2])
-        start_at = datetime.fromisoformat(
-            os.environ.get("HUELLAMAP_START_AT", "2026-12-28T00:00:00-05:00")
-        )
-        if start_at.tzinfo is None:
-            raise ValueError("HUELLAMAP_START_AT necesita zona horaria, p. ej. ...T00:00:00-05:00")
+        overlap = timedelta(minutes=int(os.environ.get("HUELLAMAP_OVERLAP_MINUTES") or 15))
+        if not timedelta() <= overlap <= timedelta(hours=12):
+            raise ValueError("HUELLAMAP_OVERLAP_MINUTES va de 0 a 720")
         settings = cls(
             data_dir=Path(os.environ.get("HUELLAMAP_DATA_DIR") or home / "data"),
             cookies_file=Path(os.environ.get("HUELLAMAP_COOKIES_FILE") or home / "cookies.json"),
             sources_file=Path(os.environ.get("HUELLAMAP_SOURCES_FILE") or home / "sources.json"),
-            start_at=start_at,
+            overlap=overlap,
             database_url=_env("DATABASE_URL"), s3_bucket=_env("S3_BUCKET"), s3_endpoint=_env("S3_ENDPOINT_URL"),
             rabbitmq_url=_env("RABBITMQ_URL"), event_exchange=_env("EVENT_EXCHANGE"), event_routing_key=_env("EVENT_ROUTING_KEY"),
             mqtt_url=_env("MQTT_URL"),

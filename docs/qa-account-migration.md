@@ -110,7 +110,7 @@ photos, a known report, and `down` with the first verified backup of the new acc
 
 The commands, the secrets, the GitHub values and the estimates are in [qa-migration-session-2.md](qa-migration-session-2.md). It needs two lab sessions.
 
-1. With QA down: `integration --set map=on --set organization=on --set scraper=on --set enrichment=on --set deduplication=on --scraper-start <date>`,
+1. With QA down: `integration --set map=on --set organization=on --set scraper=on --set enrichment=on --set deduplication=on`,
    without a schedule. Store the parameters of the table.
 2. `up --release <nine-service candidate>`. The account has no sealed release yet, so it accepts the new candidate.
 3. Park the held events of the demo seed, turn on the events and run the backfill once, with a new job number. It fills Search, Analytics and Map. The endpoint is private, so it needs a tunnel and a

@@ -229,27 +229,6 @@ def realm_image_rollout(managed, approved_image):
 
 
 NEW_SERVICES = ("organization", "scraper", "enrichment", "deduplication")
-SCRAPER_SCHEDULE = "aws_scheduler_schedule.scraper[0]"
-
-
-def scraper_schedule(managed):
-    """The schedule may only follow the new revision of the task that it starts."""
-    change = managed.get(SCRAPER_SCHEDULE)
-    if change is None or change["actions"] == ["no-op"]:
-        return set()
-    require(change["actions"] == ["update"], "Unexpected action on the scraper schedule")
-    check_fields(change, {"target"}, SCRAPER_SCHEDULE)
-
-    def target(value):
-        value = json.loads(json.dumps(value))
-        for parameters in value[0]["ecs_parameters"]:
-            parameters.pop("task_definition_arn", None)
-        return value
-
-    unknown = (change.get("after_unknown") or {}).get("target") or []
-    require(target(change["before"]["target"]) == target(change["after"]["target"])
-            and not (unknown and marked(target(unknown))), "The scraper schedule may change only its task revision")
-    return {SCRAPER_SCHEDULE}
 
 
 def projection_rollouts(managed, approved):
@@ -262,8 +241,7 @@ def projection_rollouts(managed, approved):
             task, ecs = 'aws_ecs_task_definition.web["live"]', 'aws_ecs_service.web["live"]'
         elif service in NEW_SERVICES:
             task, ecs = f"module.{service}[0].aws_ecs_task_definition.this", f'module.{service}[0].aws_ecs_service.this["live"]'
-        started = service == "scraper"  # A task that its schedule starts: it has no ECS service.
-        require(task in managed and (started or ecs in managed), f"Missing clean resources for {service}")
+        require(task in managed and ecs in managed, f"Missing clean resources for {service}")
         # A new service has several containers of its image, and the one that renews its storage credentials.
         own = (lambda item: item["name"] != "storage-credentials") if service in NEW_SERVICES else (lambda item: item["name"] == service)
         new = [item["image"] for item in json.loads(managed[task]["after"]["container_definitions"]) if own(item)]
@@ -272,7 +250,7 @@ def projection_rollouts(managed, approved):
         if managed[task]["actions"] == ["no-op"]:
             continue
         change = managed[task]
-        require(change["actions"] == ["create", "delete"] and (started or managed[ecs]["actions"] == ["update"]),
+        require(change["actions"] == ["create", "delete"] and managed[ecs]["actions"] == ["update"],
                 f"Expected only a new task revision for {service}")
         check_fields(change, TASK_METADATA | {"container_definitions"}, task)
         before = json.loads(change["before"]["container_definitions"])
@@ -284,11 +262,8 @@ def projection_rollouts(managed, approved):
         require(container_settings(before) == container_settings(after),
                 f"Unexpected container configuration change for {service}")
         allowed.add(task)
-        if started:
-            allowed.update(scraper_schedule(managed))
-        else:
-            check_fields(managed[ecs], {"task_definition"}, ecs)
-            allowed.add(ecs)
+        check_fields(managed[ecs], {"task_definition"}, ecs)
+        allowed.add(ecs)
     return allowed
 
 

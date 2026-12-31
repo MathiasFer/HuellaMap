@@ -23,7 +23,7 @@ needs its reviewed SHA-256.
 
 - The manifest lists the new services in `projections`. With nine services it is larger than the 4 KB of a standard SSM parameter, so Deploy QA
   uses Intelligent-Tiering. An advanced parameter has a limit of 8 KB and a small monthly cost.
-- The plan checker accepts only the image change of the services that changed. The Scraper has no ECS service: its schedule follows its new revision.
+- The plan checker accepts only the image change of the services that changed.
 - A rollback between two releases with nine services uses the same check.
 - **Limit:** a rollback from nine services to an earlier release with four is refused. The new services must be turned off first.
 - **Limit:** PROD refuses a release with nine services.

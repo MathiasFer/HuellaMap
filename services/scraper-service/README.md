@@ -9,7 +9,7 @@ Viene del proyecto `ScaperHuellaMap`. Se conservan la lectura con Playwright, la
 ## Fuentes y sesión
 
 - `sources.json` (privado, ver `sources.example.json`) lista los grupos. Cada uno necesita ser `PUBLIC`, un motivo escrito y fechas de
-  aprobación y vencimiento. Sin eso no se abre, y la corrida termina con código 1.
+  aprobación y vencimiento. Sin eso no se abre, y la recolección lo indica.
 - El servicio **no puede comprobar** que un grupo sea público ni que el permiso exista: lo declara quien edita el archivo.
 - `cookies.json` da acceso a una cuenta. Nunca va en Git, en la imagen ni en los registros. **Antes de usarlo fuera de este equipo hay
   que decidir si leer con una sesión cumple las condiciones de la plataforma y el límite de HM-59 (solo fuentes públicas).**
@@ -18,16 +18,27 @@ Viene del proyecto `ScaperHuellaMap`. Se conservan la lectura con Playwright, la
 
 ```
 docker compose up -d --build                 # base de datos, fotos, migraciones y API en http://localhost:8099/docs
-docker compose run --rm collect              # una corrida real; necesita cookies.json y sources.json
+docker compose --profile collect up -d worker # atiende los pedidos; necesita cookies.json y sources.json
 ```
 
 | Comando | Qué hace |
 |---|---|
-| `collect` | Lee los grupos, guarda y encola. Envía los eventos si hay RabbitMQ configurado |
+| `worker` | Espera los pedidos de un administrador, recolecta, guarda y envía los eventos |
+| `collect` | Solo para desarrollo, sin `DATABASE_URL`: guarda en `data/`, como el prototipo, y no produce eventos |
 | `relay` | Envía los eventos pendientes |
 | `migrate` | Crea o actualiza las tablas |
 
-Sin `DATABASE_URL` guarda en `data/`, como el prototipo, y no produce eventos.
+La API usa `OIDC_ISSUER_URI`, `OIDC_AUDIENCE` y, opcional, `OIDC_JWKS_URI`. Solo entra el rol `ADMIN`.
+
+## Recolección a pedido
+
+No hay programación automática. `POST /api/scraper/collections` guarda el pedido y el `worker` lo toma. `GET /api/scraper/status` da el estado,
+el intervalo pendiente y las últimas diez recolecciones.
+
+- **Intervalo por fuente:** desde la última lectura completa, menos un margen por si algo se aprobó tarde. Nunca más de 36 horas atrás ni antes del
+  28 de diciembre de 2026. Solo una lectura completa avanza la cobertura (`checkpoint.covered_until`), hasta la hora en que empezó.
+- **Un hueco de más de 36 horas** ya no se puede recuperar: la API lo muestra en `missed`.
+- **Uno a la vez:** un índice único permite un solo pedido activo y un bloqueo un solo `worker`.
 
 | Variable | Uso |
 |---|---|
@@ -35,7 +46,8 @@ Sin `DATABASE_URL` guarda en `data/`, como el prototipo, y no produce eventos.
 | `S3_ENDPOINT_URL` | Solo para un S3 local |
 | `RABBITMQ_URL`, `EVENT_EXCHANGE`, `EVENT_ROUTING_KEY` | Van juntas y no tienen valor por defecto: los nombres son de HM-53 |
 | `MQTT_URL` | Opcional: `mqtts://usuario:clave@servidor:puerto/tema`. Sin ella no hay telemetría |
-| `HUELLAMAP_START_AT`, `HUELLAMAP_COOKIES_FILE`, `HUELLAMAP_SOURCES_FILE`, `HUELLAMAP_DATA_DIR` | Fecha inicial y archivos |
+| `HUELLAMAP_OVERLAP_MINUTES` | Margen que se relee. 15 por defecto, de 0 a 720 |
+| `HUELLAMAP_COOKIES_FILE`, `HUELLAMAP_SOURCES_FILE`, `HUELLAMAP_DATA_DIR` | Archivos |
 
 ## Garantías
 
@@ -46,14 +58,14 @@ Sin `DATABASE_URL` guarda en `data/`, como el prototipo, y no produce eventos.
   JPEG de hasta 1600 px y se pierden los metadatos. El nombre es el hash del contenido.
 - **Eventos:** uno por original, cuando ninguna de sus fotos puede llegar todavía. El estado y el evento cambian en la misma transacción.
   Se marca como enviado solo cuando RabbitMQ lo confirma: puede llegar repetido, nunca perderse.
-- **Lectura:** una corrida a la vez, pausa entre grupos y tres intentos. Una sesión vencida no se reintenta. Una lectura incompleta no
+- **Lectura:** una corrida a la vez, pausa entre grupos y tres intentos. Una sesión vencida detiene la recolección. Una lectura incompleta no
   avanza el punto de control.
-- **API:** solo cantidades y fechas. No sirve publicaciones y es interna.
+- **API:** solo cantidades y fechas, y solo para `ADMIN`. No sirve publicaciones.
 
 ## Telemetría (HM-70)
 
-Con `MQTT_URL`, `collect` publica el inicio, el avance por fuente, el final y un latido cada 30 segundos ([mensajes](../../contracts/events/scraper-telemetry/README.md)).
-Solo lleva cantidades y fechas. Si el broker falla, la corrida sigue igual. El monitor y el aviso por falta de latidos están en el
+Con `MQTT_URL`, el `worker` publica el inicio, el avance por fuente, el final y un latido cada 30 segundos ([mensajes](../../contracts/events/scraper-telemetry/README.md)).
+Solo lleva cantidades y fechas. Si el broker falla, la corrida sigue igual. Al iniciar, el `worker` repite el último estado del historial. El monitor y el aviso por falta de latidos están en el
 [servidor de datos](../../docs/hm-68-qa-integration.md#scraper-telemetry).
 
 ## Lambda de imágenes
@@ -77,4 +89,4 @@ docker compose --profile test up -d --wait database storage test-broker test-tel
 SCRAPER_INTEGRATION=1 .venv/Scripts/python -m pytest tests/test_integration.py
 ```
 
-Las 50 publicaciones de prueba son inventadas. Ninguna prueba entra a Facebook. El CI todavía no las ejecuta: es parte de HM-58.
+Las 50 publicaciones de prueba son inventadas. Ninguna prueba entra a Facebook.

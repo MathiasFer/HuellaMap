@@ -12,7 +12,7 @@ inputs, QA is the same as before. PROD refuses these services.
 |---|---|---|---|
 | Map | One more projection, next to Search and Analytics | Database `map` in the existing RDS, with PostGIS. Reads Kafka | Public `GET /api/map/reports` and `/api/map/density` |
 | Organization | ECS service | Database `organizations` in the existing RDS. `batches/` and `exports/` in the private photo bucket | `/api/organizations`, one route per operation, with a token |
-| Scraper | Task that starts, collects and stops. By schedule or by hand | Database `scraper` in the existing RDS. Writes `raw-posts/` | None: its status API has no authorization, so it is not deployed |
+| Scraper | One task: worker and API. It only collects when an administrator asks for it | Database `scraper` in the existing RDS. Writes `raw-posts/` | `GET /api/scraper/status` and `POST /api/scraper/collections`, only `ADMIN` |
 | Enrichment | One task: worker and API | MongoDB in the data host | `GET /api/enrichment/posts`, only `ADMIN` |
 | Deduplication | One task: posts, reports and API | Supabase with pgvector. Reads Kafka | `GET /api/deduplication/assessments`, only `ADMIN` |
 | Reports | Existing task, with `external_reports` on | Its existing database | `/api/reports/admin/external-posts`, only `ADMIN` |
@@ -51,10 +51,10 @@ Prices of us-east-1: Fargate USD 0.04048 per vCPU and 0.004445 per GB each hour,
 | Organization | 0.5 vCPU, 2 GB | 0.034 |
 | Enrichment | 0.5 vCPU, 1 GB | 0.030 |
 | Deduplication | 1 vCPU, 3 GB | 0.059 |
-| Scraper | 1 vCPU, 3 GB | 0.059, only while it collects |
-| **Added while QA is up** | | **0.16, or 0.22 with the scraper working all the time** |
+| Scraper | 1 vCPU, 3 GB | 0.059 |
+| **Added while QA is up** | | **0.22** |
 
-A session of four hours adds about USD 0.63 (0.86 with the scraper). While QA is down, only the new images cost money: the scraper image is 3.8 GB and the
+A session of four hours adds about USD 0.86. While QA is down, only the new images cost money: the scraper image is 3.8 GB and the
 Deduplication one 1.1 GB before compression, at USD 0.10 per GB each month. Logs, transfer and the calls to external models are not included.
 
 ### Complete QA
@@ -106,8 +106,8 @@ The last known budget was about USD 43 of 50 used. **It must be read again befor
 
 | Limit | Effect |
 |---|---|
-| No new roles, only `LabRole` | The tasks have no role. The schedule and the Lambda cannot work without one, so they are optional and use `LabRole`, which is broader than they need |
-| `LabRole` must trust `scheduler.amazonaws.com` and `lambda.amazonaws.com` | **Not verified.** Without the first one, the scraper runs by hand. Without the second one, the Lambda stays off |
+| No new roles, only `LabRole` | The tasks have no role. So no service can start the task of another one, and the worker of the Scraper waits for requests. The Lambda is optional and uses `LabRole`, which is broader than it needs |
+| `LabRole` must trust `lambda.amazonaws.com` | **Not verified.** Without it, the Lambda stays off |
 | `LabRole` must be able to assume itself, for the limited S3 sessions | The storage broker of Reports already does it in QA. Here a different host uses it |
 | Low Lambda concurrency | No concurrency is reserved |
 | No NAT gateway | The tasks use public subnets with a public address and no inbound rule from the internet, like the current ones |
@@ -141,10 +141,27 @@ python scripts/clean_account.py up --environment qa --account <id>
 python scripts/clean_account.py events --environment qa --account <id> --set outbox=on --set map_consumer=on
 ```
 
-- The scraper needs `--scraper-start <date with time zone>`. `--scraper-schedule "rate(6 hours)"` also creates its schedule. Without it, start its task by hand
-  with the output `integration_ecs`.
+- The Scraper has no schedule and no start date to configure: see [collection on demand](#collection-on-demand).
 - `external_reports` and `organization_batches` are events too. Turn each one on after its service works.
 - Suggested order: Map, Organization, Enrichment and Deduplication, and the scraper last.
+
+## Collection on demand
+
+An administrator opens **Administración, Recolección** and presses the button. The API stores the request in PostgreSQL, and the worker takes it in a few seconds.
+
+- **Idle:** the worker only asks its database for a request every five seconds. It does not open the browser or the source until an administrator asks. It can still send events
+  that an earlier collection left waiting.
+- **Interval:** each source continues from its last complete reading, less 15 minutes for the posts that appear late. `integration --scraper-overlap <minutes>` changes it, from 0 to
+  720. It never reads more than 36 hours back, or before 2026-12-28 00:00 in Ecuador. These two limits are in the code, not in the configuration.
+- **A gap:** if nobody collects for more than 36 hours, the older part is lost. The page says so.
+- **Failures:** a source that was not read completely keeps its interval pending. An expired session stops the whole collection, because insisting can block the account.
+- **One at a time:** a unique index allows one active request, and a lock allows one worker. A request that nobody takes in ten minutes ends as interrupted.
+- **Restoration:** the coverage and the history are in the database `scraper`, so they are in every backup. A collection that was cut appears as interrupted and is not
+  repeated by itself.
+- **Token:** the API accepts the token of Reports with the role `ADMIN`, like the moderation of the external posts, so Keycloak does not change.
+- Nothing is published by itself. The posts still wait for a person.
+- **Not known yet:** whether the date of a post that a moderator approves is the one of the approval or the one of its creation. If it is the creation, a post approved more than
+  15 minutes later is not found. Session 2B checks it.
 
 ## Scraper telemetry
 
@@ -154,9 +171,10 @@ have counts and dates. The broker and a monitor are two small containers of the 
 - **Permissions:** the Scraper can only publish its telemetry, and the monitor can only read it. Nobody enters without a password.
 - **Last state:** `docker exec huellamap-mqtt-monitor cat /tmp/run`, in a Session Manager session of the data host.
 - **Alert:** if an open run sends nothing for 120 seconds, the monitor writes `SCRAPER_HEARTBEAT_ALERT` in its log, and `SCRAPER_HEARTBEAT_RECOVERED` when it returns or
-  ends. `HEARTBEAT_LIMIT_SECONDS` changes the time. Between runs there is no alert, because the Scraper is a task that stops.
+  ends. `HEARTBEAT_LIMIT_SECONDS` changes the time. Between collections there is no alert, because the last state is `FINISHED`.
 - **Limit:** the alert is only a log line of the host. Nobody receives a message, like the alert of the outbox (HM-69).
-- **Rebuild:** the passwords and the certificate stay in the volume. The last state does not: the next run writes it.
+- **Rebuild:** the passwords and the certificate stay in the volume. The broker keeps no messages, so the worker sends the last state again when it starts, from the
+  history in PostgreSQL, with its original date.
 - A broker that fails never stops a collection.
 
 ## Backup, reconstruction and rollback
@@ -194,7 +212,8 @@ The photos are not in Supabase: the photo backup has them. **Tested** by `tests/
 **Rollback of a service:** `down`, `integration --set <service>=off`, `up`. Its database, files and registry stay, and turning it on again uses them. The previous
 services do not depend on the new ones. **Rollback of an image:** the sealed release decides it, as before.
 
-`down` and `contain` delete the schedule of the scraper first. If a collection is running, `down` waits up to ten minutes and then stops without destroying anything.
+`down` and `contain` stop the Scraper before the other services, so no collection starts during a teardown. One that is running ends as interrupted, and its interval stays
+pending. A request that nobody took expires, also after a restoration.
 
 ## Tests
 
