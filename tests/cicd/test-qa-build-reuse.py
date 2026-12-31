@@ -319,6 +319,10 @@ class CandidateStackTests(unittest.TestCase):
         named = set(re.findall(r"proxy_pass http://([a-z-]+):8080", gateway)) - {"identity-service"}
         self.assertIn("scraper-service", named)
         self.assertEqual(named - started, set())
+        # Analytics was already measured. The rest answers until the end: the last load asks the Scraper for a collection.
+        after = load.split("stack restart gateway")[1]
+        stopped = {name for line in after.splitlines() if line.startswith("stack stop ") for name in line.split() if name in named}
+        self.assertEqual(stopped, {"analytics-service"})
 
 
 if __name__ == "__main__":
