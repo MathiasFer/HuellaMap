@@ -40,11 +40,12 @@ SCRAPER = {"cluster": f"{PREFIX}-reports", "service": f"{PREFIX}-scraper", "cont
 # Containers of the same task that also run the image of the service. "migrate" ends before them.
 WORKERS = {"enrichment-service": {"worker"}, "deduplication-service": {"posts", "reports"}}
 RENEWER = "storage-credentials"
-# One rule of the private load balancer for each one: paths, methods, and prefix of its gateway routes.
+# Rules of the private load balancer: paths, methods of each rule, and prefix of the gateway routes. A rule admits five values, so the
+# two paths and four methods of Organization need two rules.
 NEW_RULES = {
-    f"{PREFIX}-organization": ({"/api/organizations", "/api/organizations/*"}, {"GET", "POST", "PUT", "DELETE"}, "/api/organizations"),
-    f"{PREFIX}-enrichment": ({"/api/enrichment/posts", "/api/enrichment/posts/*"}, {"GET"}, "/api/enrichment/"),
-    f"{PREFIX}-deduplication": ({"/api/deduplication/assessments", "/api/deduplication/assessments/*"}, {"GET"}, "/api/deduplication/"),
+    f"{PREFIX}-organization": ({"/api/organizations", "/api/organizations/*"}, ({"GET", "POST", "PUT"}, {"DELETE"}), "/api/organizations"),
+    f"{PREFIX}-enrichment": ({"/api/enrichment/posts", "/api/enrichment/posts/*"}, ({"GET"},), "/api/enrichment/"),
+    f"{PREFIX}-deduplication": ({"/api/deduplication/assessments", "/api/deduplication/assessments/*"}, ({"GET"},), "/api/deduplication/"),
 }
 PROJECTION_PATHS = {
     f"{PREFIX}-map": {"/api/map/density", "/api/map/reports"},
@@ -109,10 +110,9 @@ def require_serving_rule(group, name):
     expected = {} if name == f"{PREFIX}-web" else {"path-pattern": paths}
     if not private:
         expected["host-header"] = {TARGET["public_host"]}
-    if name in NEW_RULES:
-        expected = {"path-pattern": NEW_RULES[name][0], "http-request-method": NEW_RULES[name][1]}
     matched = []
     projection_matches = {}
+    new_matches = {}
     fields = {"path-pattern": "PathPatternConfig", "host-header": "HostHeaderConfig",
               "http-request-method": "HttpRequestMethodConfig"}
     for listener in listeners:
@@ -132,11 +132,20 @@ def require_serving_rule(group, name):
                         and len(actions) == 1 and actions[0].get("TargetGroupArn") == group):
                     projection_matches.setdefault(listener["ListenerArn"], []).extend(pattern)
                 continue
+            if name in NEW_RULES:
+                methods = conditions.get("http-request-method")
+                if (conditions == {"path-pattern": NEW_RULES[name][0], "http-request-method": methods}
+                        and len(actions) == 1 and actions[0].get("TargetGroupArn") == group):
+                    new_matches.setdefault(listener["ListenerArn"], []).append(sorted(methods))
+                continue
             if conditions == expected and len(actions) == 1 and actions[0].get("TargetGroupArn") == group:
                 matched.append(listener["ListenerArn"])
     if name in PROJECTION_PATHS:
         matched = [arn for arn, observed in projection_matches.items()
                    if set(observed) == paths and len(observed) == len(paths)]
+    if name in NEW_RULES:
+        # Exactly these rules, once each: one that is missing, repeated or different is refused.
+        matched = [arn for arn, observed in new_matches.items() if sorted(observed) == sorted(map(sorted, NEW_RULES[name][1]))]
     if len(matched) != 1:
         raise ValueError("Expected exactly one canonical serving route")
     if private:
