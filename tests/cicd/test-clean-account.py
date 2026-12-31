@@ -484,6 +484,9 @@ class World:
             return self.dynv6(address, parts.path.removeprefix("/api/v2"))
         elif parts.path in ("/api/analytics/reports/summary", "/api/organizations/mine"):
             raise clean_account.urllib.error.HTTPError(address, 401, "", {}, io.BytesIO())
+        elif parts.path == "/api/map/density" and not {"west", "south", "east", "north", "zoom"} <= set(urllib.parse.parse_qs(parts.query)):
+            # As the real service: without its viewport the answer is 400.
+            raise clean_account.urllib.error.HTTPError(address, 400, "", {}, io.BytesIO())
         response = io.BytesIO(body)
         response.status = status
         return response
