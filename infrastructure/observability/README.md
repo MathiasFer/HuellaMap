@@ -6,7 +6,7 @@ to observe. It does not start or replace their databases, workers or brokers.
 
 ## Configure and start
 
-1. Keep two files outside Git: the Grafana admin password (`OBS_GRAFANA_PASSWORD_FILE`) and the secret of the
+1. Keep two files out of Git, in the ignored folder `private/` or in another place: the Grafana admin password (`OBS_GRAFANA_PASSWORD_FILE`) and the secret of the
    `observability` client (`OBS_CLIENT_SECRET_FILE`), a random value without a final line break. Run
    `infrastructure/realm/reconcile.py` with the same value in `METRICS_CLIENT_SECRET`: it enables the client.
    Without that value the client stays disabled. See [Authentication](#authentication).
