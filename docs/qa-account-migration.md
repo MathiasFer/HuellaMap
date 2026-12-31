@@ -47,7 +47,7 @@ verified with a known release, and the nine services come later. A test simulate
 |---|---|
 | Backup `20261225T002245Z` (last one, services stopped) | On the computer of the owner. 145 files with correct hashes. Not decrypted in this check |
 | Sealed candidate, run 49589065196 attempt 2 | Verified on the same computer. **The GitHub artifact expires on 2027-01-14** |
-| Nine-service candidate | Run 52856815592 attempt 1: the four gates passed on `9f97e28`, before the change of `targets.json` |
+| Nine-service candidate | Run 52867503006 attempt 1, in `qa` since #263: the four gates passed on the final tree, with the nine images of run 52856815592 |
 
 ### 180 tables or 167
 
@@ -100,17 +100,8 @@ its own approval, and must happen before that account is closed.
 
 ## Session 1: restore and verify
 
-1. `session --remaining <HH:MM>`, then:
-
-   ```
-   python scripts/clean_account.py up --environment qa --account <new> --host qa.huellamap.dynv6.net \
-     --release <sealed candidate> --restore <backup> --academy-lab-role
-   ```
-
-   It creates everything, restores the dumps, and compares every table of Identity, Reports and n8n before a service starts.
-2. Expected for that backup: 167 tables with 0 mismatches, and 66 photos. Then turn on the events and run the backfill, which fills Search and Analytics again.
-3. Check a known user, a known report with its photo, Search and Analytics.
-4. `down`. It makes the first verified backup of the new account.
+The checklist and the commands are in [qa-migration-session-1.md](qa-migration-session-1.md): `up --restore` with the sealed release, comparison of 167 tables and 66
+photos, a known report, and `down` with the first verified backup of the new account. The events stay off.
 
 **Only now the restoration is verified.** The owner decides then what happens to the previous account. No command here deletes anything in it.
 
@@ -119,8 +110,10 @@ its own approval, and must happen before that account is closed.
 1. With QA down: `integration --set map=on --set organization=on --set scraper=on --set enrichment=on --set deduplication=on --scraper-start <date>`,
    without a schedule. Store the parameters of the table.
 2. `up --release <nine-service candidate>`. The account has no sealed release yet, so it accepts the new candidate.
-3. Set the GitHub values, lift the freeze and follow [qa-promotion.md](qa-promotion.md) to seal the release. Automatic publication stays off.
-4. `down`.
+3. Turn on the events and run the backfill once, with a new job number. It fills Search, Analytics and Map. The endpoint is private, so it needs a tunnel and a
+   temporary network rule.
+4. Set the GitHub values, lift the freeze and follow [qa-promotion.md](qa-promotion.md) to seal the release. Automatic publication stays off.
+5. `down`.
 
 A real rollback needs two sealed releases with nine services, so it comes later.
 
