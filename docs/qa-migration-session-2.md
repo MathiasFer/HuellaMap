@@ -281,7 +281,10 @@ is only infrastructure: the images did not change.
 own backup, `supabase-20261231T184939Z`. `down` took 45.7 minutes (stop 7.7, backup 16.4, destroy 20.0) and destroyed 277 resources. No host, database, load balancer or address remains.
 **It is not an HM-57 cycle**: `up` had interruptions, and `down` exceeds the criterion of 35 minutes.
 
-Not covered: external posts, the model provider, exports and the webhook of Organization, Analytics against a complete month, load, seal and rollback.
+Not covered: external posts, the model provider, exports and the webhook of Organization, Analytics against a complete month by its API, load, seal and rollback.
+
+**Analytics against complete months, from the backup.** The databases of Reports and Analytics of `20261231T185610Z` were restored without network and compared by month (Ecuador), type, species, status and
+reason: 140 reports, 57 groups, 0 differences. August to November are complete months. By the API it is still pending, below.
 
 | Finding | Correction |
 |---|---|
@@ -289,6 +292,29 @@ Not covered: external posts, the model provider, exports and the webhook of Orga
 | The tunnel closes after 20 minutes without use | Open it when the `ADMIN` is present, or send a request through it every minute |
 | `compare` said NO-GO after `down`: `platform/data-host-d8cc9cc98568.json.gz` disappeared from the bucket of the photos | It is configuration that Terraform creates and deletes with the data host. It is now a note, only for that name and only with QA down. The 68 photos did not change |
 | The E2E suites share the port of the local sign-in | Run them one after another |
+
+### Why `down` took 45.7 minutes
+
+Times of the files, the log and the guards of that run. The criterion of HM-57 is 35 minutes.
+
+| Part | Minutes | What it does |
+|---|---:|---|
+| Stop | 7.7 | Drains the services, and then stops the data host |
+| Dumps and snapshots | 5 | Seven databases, RDS and the volume |
+| Photos | 4 | 68 photos, two requests each, one after another |
+| Copy in S3 and its versions | 4 | One upload, and then 152 requests, one after another |
+| Rehearsal and first verification | 3 | 8 seconds of restoration. The rest is the verification |
+| Evidence, plan and second verification | 6 | 1.2 of logs |
+| Deletion protection of RDS | 2 | A plan and an apply |
+| New plan and third verification | 8 | Right before the destruction |
+| Destruction | 4 | 277 resources |
+
+**The main cause is not AWS or the destruction.** Every verification asks S3 for the version and the SHA-256 of 151 files, and each request starts the AWS CLI again: 1.9 s one by one, and 0.6 s each with six
+at the same time, measured on this computer. The three verifications, the versions and the photos are about 740 requests, 15 to 20 minutes.
+
+**Proposal, not implemented:** the same requests, six at a time. No check disappears: the three verifications, the exact versions, the SHA-256, the rehearsal, the stopped tasks and the protection of RDS
+stay as they are, and one failure still stops the teardown. It should save 10 to 13 minutes, which leaves `down` between 33 and 36. The next candidate is to stop the data host while the last services drain,
+but it is **not recommended**: a service could still write.
 
 ## 7. Session 2B: external posts
 
@@ -306,6 +332,17 @@ aws ecs run-task --cluster $net.cluster --task-definition $net.task_definition -
 - [ ] An `ADMIN` publishes one and rejects another. The published one reaches Search and Map.
 
 If the session of the source is refused, stop there: do not try to avoid its controls. The rest of 2B does not depend on it.
+
+### Checks that 2A left
+
+Load the `QA_E2E_*` values as in block 5. `$t = 'tests\e2e\test_qa_new_services_e2e.py'`. Run each command after the previous one, because they share the port of the local sign-in.
+
+| Check | Command | Needs |
+|---|---|---|
+| Analytics by its API | `python $t analytics 2026-11 38 13` | Nothing. 38 is the 42 reports of November without the 4 removed ones; 13 are closed. If somebody closes or removes one, read Reports again |
+| Organization: batch and export | `python $t apply`, approve it as `ADMIN`, `python $t organization <id>` | `events --set organization_batches=on`, and off at the end |
+| Organization: webhook | The same, with `--webhook-url https://<public address>` | A public HTTPS address that ends in this computer, on `127.0.0.1:8099`. **The owner chooses it**: a third party would see identifiers and totals, never the reports. The test refuses the first message, so the repetition is also checked |
+| A published external post | `python $t external "<words of its text>"` | An `ADMIN` published it |
 
 ## 8. Session 2B: GitHub, release and seal
 
