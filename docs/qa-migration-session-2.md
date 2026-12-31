@@ -40,6 +40,11 @@ The step sets `parked_at` in those 140 rows, and nothing else. It is one transac
 were not. Two effects: later changes of those 100 reports also reach the other services, and Reports logs `REPORTS_OUTBOX_BACKLOG_ALERT parked=140`, which is expected.
 It changes QA data, so the owner approves it together with the session.
 
+**Recovery and evidence.** The original rows are never deleted, and only `parked_at` changes. `--undo` clears it, and the 140 rows are again exactly as they were; a test compares them. Each run
+writes two `EVIDENCE` lines with the counts and the SHA-256 of the other columns, before and after: the hash must be the same in all of them, and the SQL cancels itself if it is not. The lines have
+no content of the events. `down` saves that log in the encrypted backup. The backup of session 1 also keeps the rows as they were. After `--undo` the rows block again the later events
+of their reports, so turn the outbox off first.
+
 ## 1. Secrets, on the computer of the owner
 
 Do this days before. `Save` and `Check` do not use the network. Values are hidden, never an argument, and stay encrypted for this Windows user in
@@ -105,11 +110,12 @@ aws sts get-caller-identity --query Account --output text                 # 1909
 aws iam get-role --role-name LabRole --query 'Role.AssumeRolePolicyDocument.Statement[].Principal.Service' --output json
 python scripts\clean_account.py session @qa --remaining 03:50             # the time of the lab page
 .\scripts\provision-integration-secrets.ps1 -Action Publish -Account $account -AwsProfile huellamap-qa-v2
-python scripts\clean_account.py integration @qa --set map=on --set organization=on --set scraper=on --set enrichment=on --set deduplication=on --scraper-start 2027-01-04T00:00:00-05:00
+python scripts\clean_account.py integration @qa --set map=on --set organization=on --set scraper=on --set enrichment=on --set deduplication=on --scraper-start 2026-12-28T00:00:00-05:00
 python scripts\clean_account.py up @qa --release $candidate
 ```
 
-- Change `--scraper-start` to the first day that the Scraper should read. There is no schedule.
+- `--scraper-start` is the earliest date that the owner allows. There is no schedule, and **session 2A never starts the Scraper**: collection on demand comes in 2B, with
+  another candidate.
 - `up` recovers the snapshot of session 1 and compares every row **before** it starts a service. If the rows differ, stop.
 - The account has no sealed release, so it accepts this candidate. Its images are compared with the approved content.
 - Reports then migrates from version 8 to 11. There is no way back to the four-service release on that database: the way back is the backup.
@@ -127,8 +133,10 @@ This is the new baseline. The captures of session 1 have four services, so do no
 ## 4. Session 2A: projections
 
 ```powershell
+$parkLog = '/ecs/huellamap-qa-database-bootstrap'
 python scripts\park-seed-events.py --account $account                     # only checks
 python scripts\park-seed-events.py --account $account --apply
+aws logs filter-log-events --log-group-name $parkLog --filter-pattern EVIDENCE --query 'events[].message' --output text   # the same sha256 in every line
 python scripts\clean_account.py events @qa --set search_consumer=on --set analytics_consumer=on --set map_consumer=on
 python scripts\clean_account.py events @qa --set outbox=on --set backfill=on
 ```
@@ -163,6 +171,12 @@ python scripts\clean_account.py events @qa --set backfill=off
 ### Validate
 
 ```powershell
+python scripts\park-seed-events.py --account $account --verify
+aws logs filter-log-events --log-group-name $parkLog --filter-pattern PROPAGATION --query 'events[-1].message' --output text
+aws logs filter-log-events --log-group-name $parkLog --filter-pattern ISOLATION --query 'events[-1].message' --output text
+```
+
+```powershell
 $site = 'https://qa.huellamap.dynv6.net'
 (Invoke-RestMethod "$site/api/search/reports?size=1").totalElements
 (Invoke-RestMethod "$site/api/map/reports?west=-82&south=-6&east=-74&north=2&zoom=7").total
@@ -180,11 +194,12 @@ sudo docker stats --no-stream; free -m
 | Check | Expected |
 |---|---|
 | Backfill | `complete`, with 131 reports enqueued |
+| The 131 reports | `reports=131 snapshots=131 waiting=0 seed_released=0 analytics=131 map=131 quarantined=0+0`. Run it before the business checks, which create more reports |
+| Database isolation | `ISOLATION` ends with `none`: no application role can enter the database of another service |
 | Consumers | Lag 0 in the three groups |
 | Search | The visible reports: 56 on 2026-12-31, 54 from 01-04 to 01-12, 49 from 01-16 to 01-20, 48 on 01-24, when nobody creates or closes one |
 | Map | The same number, less the reports without a location |
 | Analytics | The dashboard of an authorized user agrees with the Reports counts of a complete month |
-| Quarantine | The tables `quarantined_event` are empty in the inventory of the next backup |
 
 The backup of the four old services had 131 reports: 68 published, 53 closed and 10 removed. A closed or expired report is correctly absent from Search and Map.
 **Do not report the projections as validated until all rows of this table pass.**
@@ -211,7 +226,7 @@ The third one creates five reports, so read the counts of block 4 first. By hand
 
 ## 6. Backup and teardown, in both sessions
 
-**Start with at least 1 h 25 min left, whatever is pending.**
+**Start with at least 1 h 25 min left, whatever is pending.** The previous teardown took 62 minutes, and this one saves three more databases.
 
 ```powershell
 $balance = Read-Host "USD left, from the lab page"

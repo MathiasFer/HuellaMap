@@ -55,17 +55,17 @@ class GuardTest(unittest.TestCase):
         with patch.object(tool.clean_account, "script", lambda _name: launcher), patch("builtins.print"):
             for state in ({"lifecycle": "down"}, {"stage": "services"}, {"events": {"outbox": True}}, {"events": {"backfill": True}}):
                 with self.subTest(state), self.assertRaises(SystemExit):
-                    tool.park(Account(**state), True)
+                    tool.park(Account(**state), "park")
             late = Account()
             late.time = False
             with self.assertRaises(SystemExit):
-                tool.park(late, True)
+                tool.park(late, "undo")
             self.assertEqual(started, [])
-            for apply in (False, True):
-                tool.park(Account(), apply)
+            for action in ("check", "park", "undo", "verify"):
+                tool.park(Account(events={"outbox": action == "verify"}), action)
                 _, task, containers, _, (override,) = started[-1]
                 self.assertEqual((task, containers, override["name"]), ("task", ("fetch", "bootstrap"), "bootstrap"))
-                self.assertIn({"name": "APPLY", "value": str(int(apply))}, override["environment"])
+                self.assertIn({"name": "ACTION", "value": action}, override["environment"])
 
 
 class DatabaseTest(unittest.TestCase):
@@ -91,8 +91,8 @@ class DatabaseTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode()[-600:])
         return result.stdout.decode().strip()
 
-    def task(self, apply):
-        (override,) = tool.overrides(apply)
+    def task(self, action):
+        (override,) = tool.overrides(action)
         names = [item for row in override["environment"] for item in ("-e", f"{row['name']}={row['value']}")]
         return subprocess.run(["docker", "exec", "-e", "PGUSER=admin", *names, self.name, "bash", "-c", *override["command"]],
                               capture_output=True, text=True)
@@ -110,21 +110,56 @@ class DatabaseTest(unittest.TestCase):
 
     def test_the_held_events_block_the_snapshots_until_they_are_parked(self):
         before = self.sql("SELECT md5(string_agg(r::text, '' ORDER BY id)) FROM reports r;")
-        check = self.task(False)
+        check = self.task("check")
         self.assertEqual((check.returncode, self.parked()), (0, "0"), check.stderr)
         self.assertEqual(self.publish(), "5|0", "only the reports without a held event")
         for _ in range(2):
-            result = self.task(True)
+            result = self.task("park")
             self.assertEqual((result.returncode, self.parked()), (0, "140"), result.stderr)
         self.assertEqual(self.publish(), "105|0", "every snapshot, and no event of the seed")
         self.assertEqual(self.sql("SELECT md5(string_agg(r::text, '' ORDER BY id)) FROM reports r;"), before)
+
+    def test_the_recovery_gives_back_the_same_rows_with_evidence(self):
+        rows = "SELECT md5(string_agg(o::text, '' ORDER BY id)) FROM outbox_event o;"
+        original, evidence = self.sql(rows), []
+        for action, parked in (("park", "140"), ("undo", "0"), ("undo", "0"), ("park", "140"), ("undo", "0")):
+            result = self.task(action)
+            self.assertEqual((result.returncode, self.parked()), (0, parked), result.stderr)
+            evidence += re.findall(r"^EVIDENCE .*events=140 .*sha256=([0-9a-f]{64})", result.stdout, re.M)
+        self.assertEqual((len(evidence), len(set(evidence))), (10, 1), "the same rows before and after every action")
+        self.assertEqual(self.sql(rows), original)
+        self.assertNotIn("Report", result.stdout, "no content of the events in the log")
+
+    def test_the_verification_finds_a_report_that_did_not_arrive(self):
+        for name, service in (("analytics", "analytics-service"), ("map", "map-service")):
+            self.sql(f"CREATE ROLE {name} LOGIN; GRANT {name} TO admin WITH INHERIT TRUE, SET TRUE;", "postgres")
+            self.sql(f"CREATE DATABASE {name} OWNER {name};", "postgres")
+            self.sql("CREATE EXTENSION postgis;", name)
+            files = sorted((ROOT / f"services/{service}/src/main/resources/db/migration").glob("V*.sql"))
+            self.sql(f"SET ROLE {name};\n" + "\n".join(path.read_text(encoding="utf-8") for path in files), name)
+        self.sql("REVOKE CONNECT ON DATABASE reports, analytics, map, postgres, template1 FROM PUBLIC; "
+                 "GRANT CONNECT ON DATABASE reports, analytics, map TO admin;", "postgres")
+        self.assertIn("snapshots=0 ", self.task("verify").stdout, "nothing was published")
+        self.task("park"), self.publish()
+        reports = self.sql("SELECT string_agg(format('(%L, true)', id), ',') FROM reports;")
+        self.sql(f"INSERT INTO map_report (report_id, removed) VALUES {reports};", "map")
+        self.sql(f"INSERT INTO report_fact (report_id, status, closure_reason, lifecycle_version, closed_at) SELECT id::uuid, 'CLOSED', 'REUNITED', 1, now() FROM (VALUES {reports}) r (id, x);", "analytics")
+        good = self.task("verify")
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertIn("reports=105 snapshots=105 waiting=0 seed_released=0 analytics=105 map=105 quarantined=0+0", good.stdout)
+        self.sql("GRANT CONNECT ON DATABASE reports TO map;", "postgres")
+        crossed = self.task("verify")
+        self.assertTrue(crossed.returncode and "map in reports" in crossed.stdout, crossed.stdout)
+        self.sql("REVOKE CONNECT ON DATABASE reports FROM map;", "postgres")
+        self.sql("DELETE FROM map_report WHERE report_id = (SELECT min(report_id::text)::uuid FROM map_report);", "map")
+        self.assertNotEqual(self.task("verify").returncode, 0)
 
     def test_an_unexpected_set_changes_nothing(self):
         for change in ("DELETE FROM outbox_event WHERE id = (SELECT id FROM outbox_event WHERE last_error IS NOT NULL LIMIT 1);",
                        "INSERT INTO outbox_event (aggregate_id, event_type, payload, last_error, claimed_until, attempts) "
                        f"SELECT id, 'ReportCreated', '{{}}', '{HELD}', 'infinity', 1 FROM reports LIMIT 1;"):
             self.sql(change)
-            result = self.task(True)
+            result = self.task("park")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Nothing was changed", result.stderr)
             self.assertEqual(self.parked(), "0")
