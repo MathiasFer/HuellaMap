@@ -85,6 +85,10 @@ variable "http" {
     }))
   })
   default = null
+  validation {
+    condition     = var.http == null ? true : alltrue([for rule in var.http.rules : length(rule.paths) + length(rule.methods) <= 5])
+    error_message = "A rule of the load balancer admits five values, between paths and methods."
+  }
 }
 variable "tags" {
   type    = map(string)

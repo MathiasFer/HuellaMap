@@ -316,14 +316,15 @@ class CleanStackTest(unittest.TestCase):
     def test_new_service_requires_its_rule_and_its_gateway_routes(self):
         name, group, listener = "huellamap-qa-organization", "group", "listener"
         paths, methods, prefix = runtime.NEW_RULES[name]
-        rule = {"Conditions": [{"Field": "path-pattern", "PathPatternConfig": {"Values": sorted(paths)}},
-                               {"Field": "http-request-method", "HttpRequestMethodConfig": {"Values": sorted(methods)}}],
-                "Actions": [{"TargetGroupArn": group}]}
+        rules = [{"Conditions": [{"Field": "path-pattern", "PathPatternConfig": {"Values": sorted(paths)}},
+                                 {"Field": "http-request-method", "HttpRequestMethodConfig": {"Values": sorted(one)}}],
+                  "Actions": [{"TargetGroupArn": group}]} for one in methods]
+        self.assertEqual(len(rules), 2)
         routes = [{"RouteKey": f"GET {prefix}/mine", "Target": "integrations/1"}, {"RouteKey": "GET /api/reports", "Target": "integrations/2"}]
         response = {
             "describe-target-groups": {"TargetGroups": [{"TargetType": "ip", "LoadBalancerArns": ["origin"]}]},
             "describe-listeners": {"Listeners": [{"Protocol": "HTTPS", "ListenerArn": listener}]},
-            "describe-rules": {"Rules": [rule]}, "get-apis": {"Items": [{"Name": runtime.REPORTS_API, "ApiId": "api"}]},
+            "describe-rules": {"Rules": rules}, "get-apis": {"Items": [{"Name": runtime.REPORTS_API, "ApiId": "api"}]},
             "get-integrations": {"Items": [{"IntegrationUri": listener, "ConnectionType": "VPC_LINK", "IntegrationId": "1"}]},
             "get-routes": {"Items": routes},
         }
@@ -332,16 +333,23 @@ class CleanStackTest(unittest.TestCase):
             routes[0]["Target"] = "integrations/2"
             with self.assertRaisesRegex(ValueError, "Routes of a new service"):
                 runtime.require_serving_rule(group, name)
-            rule["Actions"][0]["TargetGroupArn"] = "unrelated"
-            with self.assertRaisesRegex(ValueError, "canonical serving route"):
-                runtime.require_serving_rule(group, name)
+            changed = json.loads(json.dumps(rules))
+            changed[1]["Actions"][0]["TargetGroupArn"] = "unrelated"
+            other = json.loads(json.dumps(rules))
+            other[1]["Conditions"][1]["HttpRequestMethodConfig"]["Values"] = ["PATCH"]
+            for wrong in (changed, other, rules[:1], [*rules, rules[1]], []):
+                response["describe-rules"] = {"Rules": wrong}
+                with self.assertRaisesRegex(ValueError, "canonical serving route"):
+                    runtime.require_serving_rule(group, name)
 
     def test_the_verifier_knows_the_rules_of_terraform(self):
         text = (ROOT / "infrastructure/terraform/stacks/clean-platform/integration.tf").read_text(encoding="utf-8")
         for paths, methods, _ in runtime.NEW_RULES.values():
             quoted = lambda values: "[" + ", ".join(f'"{value}"' for value in values) + "]"
-            order = [method for method in ("GET", "POST", "PUT", "DELETE") if method in methods]
-            self.assertIn(f"paths = {quoted(sorted(paths))}, methods = {quoted(order)}", text)
+            for one in methods:
+                order = [method for method in ("GET", "POST", "PUT", "DELETE") if method in one]
+                self.assertIn(f"paths = {quoted(sorted(paths))}, methods = {quoted(order)}", text)
+                self.assertLessEqual(len(paths) + len(one), 5, "AWS refuses the rule")
 
     def test_runtime_names(self):
         self.assertEqual((runtime.REPORTS_API, runtime.TARGET["public_host"]), ("huellamap-qa-reports", "qa.example.org"))

@@ -1,6 +1,6 @@
 # Session 2 in account 190932707962: nine services, projections and first sealed release
 
-**Prepared offline on 2026-12-30. Nothing here has run in AWS, and every block from 3 on needs the authorization of the owner.** The context is in
+**Prepared offline on 2026-12-30. Session 2A ran on 2026-12-31 ([result](#result-of-session-2a)); 2B has not run, and needs the authorization of the owner.** The context is in
 [qa-account-migration.md](qa-account-migration.md). All commands are for one PowerShell window, which stays open.
 
 The plan has two lab sessions, because one does not have the time (see [Time, cost and memory](#time-cost-and-memory)):
@@ -88,7 +88,7 @@ Set-Location $repo
 
 git fetch origin
 git status --short                                                        # empty
-git diff --stat origin/qa -- infrastructure/terraform infrastructure/data-host services frontend   # only services/scraper-service/tests/feed.py
+git diff --stat origin/qa -- infrastructure/terraform infrastructure/data-host services frontend   # feed.py of the Scraper tests, and the two files of the Organization rule
 python scripts\qa-deployment-freeze.py status                             # FROZEN
 python scripts\candidate-evidence.py verify-archives $candidate
 (Get-FileHash "$candidate\candidate.json").Hash                           # CF1D9B4D6F6EF4EA788DD35BAFFAF2C4AE6C60403FFDD2B6BCE7FF706E057AF3
@@ -129,6 +129,24 @@ python scripts\validate_reconstruction.py capture --account $account --label nin
 ```
 
 This is the new baseline. The captures of session 1 have four services, so do not compare with them.
+
+### Continue the attempt of 2026-12-31
+
+The first attempt stopped in the step of the services: a rule of the load balancer admits five values, and the one of Organization had six (two paths and four methods). Now it is two
+rules with the same paths and methods. The images and the candidate do not change. The data was already restored and compared (180 tables, 0 mismatches), and `contain` stopped
+everything without deleting it. There was no quarantine, backfill or new backup.
+
+With new credentials in the profile and the passphrase loaded, do not publish the secrets or run `integration` again:
+
+```powershell
+python scripts\clean_account.py session @qa --remaining 03:55             # the time of the lab page
+python scripts\clean_account.py up @qa --yes --release $candidate         # --yes: it does not ask, and still refuses to delete protected resources
+```
+
+- It starts RDS and the hosts, does not restore the data again, and creates what was missing. The first plan must not remove or replace a protected resource.
+- If an interrupted attempt left its lock, check that no `python` or `terraform` is running, and use `unlock`.
+- Keep the window active. Low memory with an idle session stopped `up` once.
+- Its duration does not count for HM-57.
 
 ## 4. Session 2A: projections
 
@@ -239,7 +257,39 @@ python scripts\validate_reconstruction.py compare "$output\captures\capture-befo
 - `down` saves the databases of RDS (seven in 2A, eight with the Scraper), the photos and the data volume, and rehearses the restoration before it destroys anything.
 - **Supabase is not in that backup.** With QA already down nothing writes to it, so save it then, without AWS, with `scripts/supabase-backup.py` ([steps](hm-68-qa-integration.md#supabase)).
 - Every backup is a new folder. Do not delete the two previous ones, their copies in S3 or the snapshots.
-- If the time runs out: `python scripts\clean_account.py contain @qa`.
+- If the time runs out: `python scripts\clean_account.py contain @qa`. The load balancers still cost money, and AWS starts RDS again after seven days.
+
+## Result of session 2A
+
+Two attempts on 2026-12-31. The first one ended with `contain` at the step of the services. The second one continued it, with the candidate `caf81fe` (not sealed) and the correction of #271, which
+is only infrastructure: the images did not change.
+
+| Check | Result |
+|---|---|
+| Deployment | Nine services with the approved digests. `A second plan shows no changes` |
+| Memory of the data host | 4.0 GB available after the backfill |
+| Held events of the seed | 140 parked, with the same SHA-256 before and after |
+| Propagation | `reports=131 snapshots=131 waiting=0 seed_released=0 analytics=131 map=131 quarantined=0+0`, lag 0 in the three groups |
+| Isolation of the databases | `none` |
+| Search and Map | 56 and 51. Exactly 51 of the 56 have a location |
+| Temporary rule of the tunnel | Used twice, and its absence confirmed after each one |
+| Reports, browser and integration suites, and the report of HM-57 in Search | Pass |
+| Gateway without a token, and without the role | 401 and 403 in Enrichment and Deduplication; 401 in Organization |
+| Organization | Application, approval by the owner as `ADMIN`, a batch of four rows (three reports, one explained), and repetition without duplicates |
+| Queues of RabbitMQ | Empty, with no dead letters |
+
+**Backup and teardown.** Backup `20261231T185610Z`: 7 databases, 68 photos, 53 parameters, restoration rehearsed with 0 mismatches, and a copy in S3. The database of Deduplication, in Supabase, has its
+own backup, `supabase-20261231T184939Z`. `down` took 45.7 minutes (stop 7.7, backup 16.4, destroy 20.0) and destroyed 277 resources. No host, database, load balancer or address remains.
+**It is not an HM-57 cycle**: `up` had interruptions, and `down` exceeds the criterion of 35 minutes.
+
+Not covered: external posts, the model provider, exports and the webhook of Organization, Analytics against a complete month, load, seal and rollback.
+
+| Finding | Correction |
+|---|---|
+| The last check of `up` asked for the density of Map without its viewport, so Map answered 400 and `up` waited | The check sends the viewport, and the simulated service refuses it without one |
+| The tunnel closes after 20 minutes without use | Open it when the `ADMIN` is present, or send a request through it every minute |
+| `compare` said NO-GO after `down`: `platform/data-host-d8cc9cc98568.json.gz` disappeared from the bucket of the photos | It is configuration that Terraform creates and deletes with the data host. It is now a note, only for that name and only with QA down. The 68 photos did not change |
+| The E2E suites share the port of the local sign-in | Run them one after another |
 
 ## 7. Session 2B: external posts
 
@@ -307,7 +357,7 @@ Then, in this order:
 
 1. `python scripts\clean_account.py ready @qa --minutes 30`. It refuses without time for the release and a teardown.
 2. `python scripts\qa-deployment-freeze.py off --apply`. Rollback stays disabled.
-3. Deploy QA from `qa` with `stage_only`. The commit must be `9fba2ab`, the exact tree of the approved candidate. Write down run, attempt and SHA-256 of `release.json`.
+3. Deploy QA from `qa` with `stage_only`. The commit must be the exact tree of the candidate of 2B. `9fba2ab` does not have the correction of the Organization rule, so it cannot be used. Write down run, attempt and SHA-256 of `release.json`.
 4. QA ECS Terraform release with those values. The images already run, so **the plan must have no changes. Any other plan is a reason to stop.**
 5. Deploy QA without `stage_only`: verification, load, E2E and seal.
 6. `python scripts\qa-deployment-freeze.py on --apply`, and then block 6.

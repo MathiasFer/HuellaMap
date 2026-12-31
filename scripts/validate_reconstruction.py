@@ -544,6 +544,10 @@ def backup_bucket(account):
     return clean_account.Account("qa", account).backups
 
 
+# Configuration of the data host in the bucket of the photos. Terraform creates it with the host and deletes it with the host.
+HOST_FILES = re.compile(r"platform/data-host-[0-9a-f]{12}\.json\.gz")
+
+
 def compare(before, after):
     """(problems, notes). New photos, snapshots and images are normal. Nothing may disappear or change."""
     problems, notes = [], []
@@ -553,7 +557,9 @@ def compare(before, after):
     for kind, rows in before["persistent"].items():
         found = after["persistent"][kind]
         for name, value in rows.items():
-            if name not in found:
+            if name not in found and kind == "photos" and after["lifecycle"] == "down" and HOST_FILES.fullmatch(name):
+                notes.append(f"{name} was destroyed with the data host; it is configuration, not a photo")
+            elif name not in found:
                 problems.append(f"{kind}: {name} disappeared")
             elif found[name] != value:
                 problems.append(f"{kind}: {name} changed")
