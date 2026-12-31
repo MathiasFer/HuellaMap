@@ -126,7 +126,7 @@ class World:
             assert here["login"] and registry.startswith(self.active)
             repository, tag = repository.split(":")
             assert (repository, tag) not in here["images"], "an existing image was pushed again"
-            here["images"][repository, tag] = CONTENT[self.tagged[arguments[-1]]]
+            here["images"][repository, tag] = {**CONTENT, **EXTENDED}[self.tagged[arguments[-1]]]
         return b"", 0
 
     def git(self, _arguments, _data, _options):
@@ -530,7 +530,7 @@ class CleanAccountTest(unittest.TestCase):
         self.root, self.world = Path(temp.name), World()
         self.release = self.root / "release"
         self.release.mkdir()
-        candidate = {"head_sha": "a" * 40, "frontend": {"sha256": "b" * 64}, "images": {
+        candidate = self.candidate = {"head_sha": "a" * 40, "frontend": {"sha256": "b" * 64}, "images": {
             name: {"archive_sha256": hashlib.sha256(name.encode()).hexdigest(), "image_id": CONTENT[name]}
             for name in clean_account.SERVICES}}
         load = clean_account.script
@@ -1005,6 +1005,38 @@ class DisposableTest(CleanAccountTest):
         self.assertFalse(final["events"]["map_consumer"] or final["events"]["external_reports"])
         self.assertEqual(final["database_bootstrap"]["extra_databases"], ["map", "organizations", "scraper"], "the data stays")
         self.assertEqual(final["release_images"], self.digests)
+
+    def test_a_new_account_restores_the_sealed_release_and_then_gets_the_nine_services(self):
+        """The backup belongs to a release of four services. The new candidate is installed after the data was verified."""
+        self.world.active = SECOND
+        self.up(SECOND)
+        self.seal(SECOND)
+        folder = self.root / "moved"
+        self.assertEqual(self.run_main("backup", SECOND, "--output", folder), 0)
+        previous = json.dumps(self.world.accounts[SECOND]["state"], sort_keys=True)
+        four = dict(self.candidate["images"])
+        nine = {**four, **{name: {"archive_sha256": hashlib.sha256(name.encode()).hexdigest(), "image_id": digest}
+                           for name, digest in EXTENDED.items()}}
+
+        self.world.active = FIRST
+        self.candidate["images"] = nine
+        with self.assertRaisesRegex(SystemExit, "does not contain the sealed release qa-sealed"):
+            self.up(FIRST, "--restore", folder)
+        self.assertFalse(self.world.accounts.get(FIRST, {}).get("state"), "nothing was created")
+        self.candidate["images"] = four
+        self.assertEqual(self.up(FIRST, "--restore", folder), 0)
+        self.assertIn("0 mismatches", self.output)
+        self.here = self.world.accounts[FIRST]
+
+        self.down()
+        every = [part for name in clean_account.INTEGRATION for part in ("--set", f"{name}=on")]
+        self.run_main("integration", FIRST, *every, "--scraper-start", "2027-01-04T00:00:00-05:00")
+        for names in clean_account.INTEGRATION_SECRETS.values():
+            self.here["parameters"] |= {f"/huellamap/qa/{name}": "external" for name in names}
+        self.candidate["images"] = nine
+        self.assertEqual(self.up(FIRST), 0)
+        self.assertEqual({*nine, "web"}, {*self.final(FIRST)["release_images"]} - {"storage-renewer"})
+        self.assertEqual(json.dumps(self.world.accounts[SECOND]["state"], sort_keys=True), previous, "the previous account is untouched")
 
     def test_the_time_of_a_teardown_includes_its_failed_attempts(self):
         self.install()

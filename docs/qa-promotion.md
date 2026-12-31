@@ -71,7 +71,7 @@ the previous accounts stay as they are.
 
 1. `up` with the freeze active, then a stable capture.
 2. Renew the credentials, which last as long as the session: `AWS_*` in `qa` with `refresh-aws-credentials.ps1 -Environment qa -AwsProfile
-   huellamap-qa-new -FromProfile -Scope both`, and the three `QA_TF_APPLY_*` in `qa-terraform-apply`.
+   <profile of the QA account> -FromProfile -Scope both`, and the three `QA_TF_APPLY_*` in `qa-terraform-apply`.
 3. Compare the output of `clean_account.py inputs` with `QA_CLEAN_TFVARS_JSON`. If it changed, stop and review why.
 4. `python scripts/qa-deployment-freeze.py off --apply`. It refuses if `qa` has the old code, and leaves Rollback disabled.
 5. Deploy QA with `stage_only`, then QA ECS Terraform release with its run, attempt and checksum. The same images must give a plan without

@@ -50,7 +50,7 @@ class DeploymentTargetTest(unittest.TestCase):
 
     def test_reviewed_qa_target_matches_clean_bootstrap(self):
         target = deployment_target.workflow_environment("qa")
-        self.assertEqual(target["EXPECTED_ACCOUNT_ID"], "612504579039")
+        self.assertEqual(target["EXPECTED_ACCOUNT_ID"], "190932707962")
         self.assertEqual(target["DEPLOYMENT_STACK"], "clean-platform")
         self.assertEqual(target["PUBLIC_URL"], "https://qa.huellamap.dynv6.net")
 
