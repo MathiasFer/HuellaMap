@@ -252,17 +252,17 @@ class CaptureTest(unittest.TestCase):
                 self.aws, aws.count = aws, count
                 account.state["integration"] = dict.fromkeys(clean_account.INTEGRATION, True)
             return prepare
-        # Map, Organization, Enrichment and Deduplication. The Scraper is a task that stops.
-        checks, record = self.capture("up", nine(9))
+        # Four services, the web and the five of HM-68.
+        checks, record = self.capture("up", nine(10))
         self.assertTrue(checks["services and images"], self.output)
-        self.assertIn("the 9 ECS services", self.output)
+        self.assertIn("the 10 ECS services", self.output)
         for name in clean_account.INTEGRATION:
             self.assertIn(f"huellamap/{name}-service", self.aws.repositories)
             self.assertIn(f"huellamap/{name}-service@sha256:1", record["persistent"]["images"])
-        for count in (5, 8, 10):
+        for count in (5, 8, 9):
             checks, _ = self.capture("up", nine(count))
             self.assertFalse(checks["services and images"])
-            self.assertIn(f"Expected 9 ECS services and found {count}", self.output)
+            self.assertIn(f"Expected 10 ECS services and found {count}", self.output)
 
     def test_a_replaced_task_is_waited_for_but_never_accepted(self):
         """After "up" 3 the old Analytics task was still draining. The capture failed, and nobody saw it end."""

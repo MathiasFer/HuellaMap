@@ -21,7 +21,7 @@ The cluster is `huellamap-qa-reports` for all of them. These are names, not secr
 | organization-service | huellamap-qa-organization | organization |
 | enrichment-service | huellamap-qa-enrichment | api |
 | deduplication-service | huellamap-qa-deduplication | api |
-| scraper-service | huellamap-qa-scraper (task definition: it has no ECS service) | collect |
+| scraper-service | huellamap-qa-scraper | api |
 
 ## Manual release and rollback
 

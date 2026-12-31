@@ -79,6 +79,7 @@ server {
   location /api/analytics/ { proxy_pass http://analytics-service:8080; }
   location /api/map/ { proxy_pass http://map-service:8080; }
   location /api/organizations { proxy_pass http://organization-service:8080; }
+  location /api/scraper/ { proxy_pass http://scraper-service:8080; }
   location /api/enrichment/ { proxy_pass http://enrichment-service:8080; }
   location /api/deduplication/ { proxy_pass http://deduplication-service:8080; }
   location /api/ { proxy_pass http://reports-service:8080; }
@@ -107,9 +108,7 @@ for var in CANDIDATE_WORK CANDIDATE_ORIGIN CANDIDATE_ADMIN_PASSWORD CANDIDATE_S3
 done
 start=("${services[@]}")
 if [[ "$extended" == true ]]; then
-  # The scraper is a task that the tests start. Two services also have workers.
-  start=()
-  for service in "${services[@]}"; do if [[ "$service" != scraper-service ]]; then start+=("$service"); fi; done
+  # Two services also have workers. The one of the scraper is started by the tests, with synthetic posts.
   start+=(enrichment-worker dedup-posts dedup-reports)
 fi
 # The gateway goes last: nginx stops if it starts before the services it names exist.
@@ -132,7 +131,7 @@ if [[ -v "tag[analytics-service]" ]]; then analytics=true; fi
 CANDIDATE_ANALYTICS_ENABLED="$analytics" CANDIDATE_CA="$WORK/tls/ca.pem" CANDIDATE_ORIGIN="$ORIGIN" ADMIN_PASSWORD="$admin_password" \
   python3 "$HERE/scripts/candidate-evidence.py" accounts "$WORK/candidate.env"
 if [[ "$extended" == true ]]; then
-  # For the tests: how to run the scraper of the candidate and read the queues.
+  # For the tests: how to run the worker of the scraper and read the queues.
   { printf 'CANDIDATE_NEW_SERVICES=true\n'; env | grep -E '^CANDIDATE_(WORK|S3_KEK|ADMIN_PASSWORD|ORGANIZATION_SECRET|WEBHOOK_KEY|[A-Z]+_IMAGE)='; } >> "$WORK/candidate.env"
 fi
 echo "candidate stack ready at $ORIGIN"

@@ -755,7 +755,7 @@
           ]
         },
         {
-          "name": "Collection status",
+          "name": "Reject anonymous status",
           "request": {
             "method": "GET",
             "url": "{{SCRAPER_BASE}}/api/scraper/status",
@@ -775,7 +775,146 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject anonymous collection",
+          "request": {
+            "method": "POST",
+            "url": "{{SCRAPER_BASE}}/api/scraper/collections",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Scraper admin",
+      "item": [
+        {
+          "name": "Collection status",
+          "request": {
+            "method": "GET",
+            "url": "{{SCRAPER_BASE}}/api/scraper/status",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_ADMIN_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
                   "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Scraper user denial",
+      "item": [
+        {
+          "name": "Reject non-admin status",
+          "request": {
+            "method": "GET",
+            "url": "{{SCRAPER_BASE}}/api/scraper/status",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject non-admin collection",
+          "request": {
+            "method": "POST",
+            "url": "{{SCRAPER_BASE}}/api/scraper/collections",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
                 ]
               }
             }

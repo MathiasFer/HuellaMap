@@ -8,7 +8,7 @@ Run `docker compose -f contracts/openapi/compose.yaml up -d` and open `http://12
 | Reports | GET /api/reports?page=0&size=5 | Public listing. Mutations and own reports use a Bearer token; ownership and roles are enforced by the API. |
 | Search | GET /api/search/reports?q=dog&page=0&size=5 | Anonymous reads, or a valid Bearer token when one is sent. |
 | Analytics | GET /api/analytics/reports/summary?from=2026-01-01&to=2026-01-31 | Bearer token for the service audience with USER, ORGANIZATION or ADMIN. |
-| Scraper | GET /api/scraper/status | Status endpoint as implemented; keep the service private. |
+| Scraper | GET /api/scraper/status, POST /api/scraper/collections | ADMIN only, with the token of Reports. Counts and dates, never posts. |
 | Enrichment | GET /api/enrichment/posts?limit=1 | Keycloak service-audience token and ADMIN. |
 | Map | GET /api/map/reports?west=-78.52&south=-0.23&east=-78.48&north=-0.18&zoom=13 | Public viewport and density queries. Coordinates are approximate. |
 | Organization | GET /api/organizations/mine | Bearer token with the organization-service audience. Member, owner and ADMIN checks depend on the operation. |

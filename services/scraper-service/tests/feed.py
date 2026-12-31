@@ -50,7 +50,7 @@ def fifty():
 
 def feed(stories, complete=True):
     posts = [to_post(s, GROUP, "Mascotas de prueba", {GROUP}) for s in find_stories("\n".join(json.dumps(s) for s in stories))]
-    return GroupFeed(GROUP, "Mascotas de prueba", NOW, complete, posts=[p for p in posts if p])
+    return GroupFeed(GROUP, "Mascotas de prueba", complete, posts=[p for p in posts if p])
 
 
 class Source:

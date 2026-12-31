@@ -418,8 +418,7 @@ class Capture:
                 if row["desiredCount"] < 1 or row["runningCount"] != row["desiredCount"] or len(row["deployments"]) != 1:
                     raise SystemExit(f"{row['serviceName']} is not stable: {row['runningCount']} of {row['desiredCount']} tasks")
                 count += 1
-        # The Scraper is a task that stops, so it has no ECS service.
-        expected = len(clean_account.SERVICES) + 1 + len(set(clean_account.enabled(account.state)) - {"scraper"})
+        expected = len(clean_account.SERVICES) + 1 + len(clean_account.enabled(account.state))
         if count != expected:
             raise SystemExit(f"Expected {expected} ECS services and found {count}")
         return f"release {self.release}: the {count} ECS services are stable and use its digests"

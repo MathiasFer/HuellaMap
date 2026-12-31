@@ -15,7 +15,7 @@ from huellamap_scraper.adapters.storage.local import (
     LocalImageStorage,
 )
 from huellamap_scraper.application.collect_posts import OVERLAP, CollectPosts
-from huellamap_scraper.application.ports import GroupFeed
+from huellamap_scraper.application.ports import GroupFeed, SessionExpired
 from huellamap_scraper.domain.models import Image, Post, Share, SourceType
 
 CONTRACT = Path(__file__).resolve().parents[3] / "contracts/events/scraper-telemetry/v1/schema.json"
@@ -38,9 +38,11 @@ class FakeSource:
     async def read_group(self, key, monitored, cutoff_for):
         if key == "roto":
             raise RuntimeError("sin acceso")
+        if key == "vencida":
+            raise SessionExpired("vencida")
         self.cutoffs.append(cutoff_for(key))
         posts = [p for p in self.posts if p.source_id == key]
-        return GroupFeed(key, "Grupo", NOW, self.complete, posts=posts)
+        return GroupFeed(key, "Grupo", self.complete, posts=posts)
 
 
 class FakeDownloader:
@@ -76,7 +78,8 @@ class CollectPostsTest(unittest.IsolatedAsyncioTestCase):
         source.posts = [post("1"), post("2")]
         await self.collect(source, downloader)
         self.assertEqual({p["post_id"] for p in self.saved()}, {"1", "2"})
-        self.assertEqual(source.cutoffs, [START, NOW - OVERLAP])
+        self.assertEqual(source.cutoffs[0], START)
+        self.assertLess(abs(source.cutoffs[1] - (datetime.now(timezone.utc) - OVERLAP)), timedelta(minutes=1))
 
     async def test_reposts_become_one_original_with_its_shares(self):
         source = FakeSource([post("1", shared_in=["100"]), post("1", shared_in=["200"]), post("1")])
@@ -106,6 +109,12 @@ class CollectPostsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed, 1)
         self.assertEqual(len(self.saved()), 1)
         self.assertFalse((self.dir / "state.json").exists())
+
+    async def test_an_expired_session_does_not_try_the_other_groups(self):
+        source = FakeSource([post("1")])
+        with self.assertLogs(level="ERROR"):
+            failed = await self.collect(source, FakeDownloader(), ("vencida", "100"))
+        self.assertEqual((failed, source.cutoffs), (2, []))
 
     async def test_one_failing_group_does_not_stop_the_rest(self):
         with self.assertLogs(level="ERROR"):

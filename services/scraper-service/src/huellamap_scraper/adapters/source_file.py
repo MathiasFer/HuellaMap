@@ -14,7 +14,7 @@ def load(path: Path, today: date) -> tuple[list[str], int]:
     """The groups that may be read, and how many entries were refused."""
     entries = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(entries, list):
-        raise SystemExit("The sources file must be a list")
+        raise ValueError("The sources file must be a list")
     keys, refused = [], 0
     for number, entry in enumerate(entries, 1):
         try:

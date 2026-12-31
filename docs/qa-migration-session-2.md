@@ -24,7 +24,8 @@ Search and Analytics were not validated: they are empty until the backfill of th
 
 The refusal was correct with what the tool knew: nothing was destroyed, and the repetition worked. If it appears again, repeat `down`. Never skip it.
 
-The capture now covers the nine services: their registries, their certificates and the exact number of ECS services (nine with the web, because the Scraper is a task that stops).
+The capture now covers the nine services: their registries, their certificates and the exact number of ECS services: nine with the web in session 2A, where the Scraper is
+a task that stops, and ten in session 2B.
 
 ## The held events of the demo seed
 
@@ -228,17 +229,25 @@ python scripts\validate_reconstruction.py compare "$output\captures\capture-befo
 
 ## 7. Session 2B: external posts
 
-Start with `session` and `up @qa` without `--release`: the progress file has the images. Compare with the captures of 2A. Then, with `events --set external_reports=on`:
+This session needs the candidate with the [collection on demand](hm-68-qa-integration.md#collection-on-demand). It is a **new** candidate, with its own four gates, and session 2A
+does not use it. Session 2A runs with the code and the candidate that were approved for it, so **do not merge this change into `dev` or `qa` before 2A ends**.
 
-```powershell
-$net = (python -c "import sys; sys.path.insert(0,'scripts'); import clean_account, json; a = clean_account.Account('qa', '$account'); a.load(); a.init(); print(json.dumps(a.outputs()['integration_ecs']['scraper']))" | Select-Object -Last 1) | ConvertFrom-Json
-aws ecs run-task --cluster $net.cluster --task-definition $net.task_definition --launch-type FARGATE --network-configuration "awsvpcConfiguration={subnets=[$($net.subnets -join ',')],securityGroups=[$($net.security_group)],assignPublicIp=ENABLED}" --query 'tasks[0].taskArn' --output text
-```
+1. Merge it into `dev`, open the promotion to `qa` and complete the four gates. Only `scraper-service` and the web are built again: the other eight images keep their archive.
+2. Download the candidate and check it as in block 2, with the hash of its own `candidate.json`.
+3. In the bindings of GitHub, `scraper-service` is now an ECS service with the container `api`, not `collect` ([table](clean-platform-delivery.md)).
+4. Start with `session`, then `up @qa --release <new candidate>`. The database `scraper` gets its second migration, which keeps the checkpoints.
 
-- [ ] The task ends with code 0. The MQTT monitor shows the end of the run.
+Before anything else, compare with the captures of 2A. Two differences are expected: one more ECS service, and the two images. Then turn on `events --set external_reports=on` and,
+as `ADMIN` in **Administración, Recolección**:
+
+- [ ] The pending interval starts at most 36 hours back, and never before 2026-12-28. A user without the role sees nothing, and the API answers 403.
+- [ ] Press the button. A second press, also from another window, is refused while the collection is active.
+- [ ] It ends as `Completada`. The MQTT monitor shows the same end.
 - [ ] Enrichment has the posts, Deduplication has their assessments, and no dead-letter queue has messages.
 - [ ] Reports has them as `PENDING` or in review. **None was published without a person.**
 - [ ] An `ADMIN` publishes one and rejects another. The published one reaches Search and Map.
+- [ ] Collect again: the interval is about two hours, and there are no repeated posts.
+- [ ] After the next restoration, the history and the coverage are the same, and the monitor shows the last state again.
 
 If the session of the source is refused, stop there: do not try to avoid its controls. The rest of 2B does not depend on it.
 

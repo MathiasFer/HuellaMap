@@ -253,10 +253,6 @@ def variables(settings, environment, account, state, stage):
             values["integration_ecs"] = {name: {"execution_role_arn": role, "desired_count": int(running)} for name in others}
         if "enrichment" in others and state.get("enrichment_groq"):
             values["enrichment_provider"] = "groq"
-        if "scraper" in others:
-            values["integration_ecs"]["scraper"]["start_at"] = state["scraper_start"]
-            if running and state.get("scraper_schedule"):
-                values["scraper_schedule"] = {"scheduler_role_arn": role, "expression": state["scraper_schedule"], "enabled": True}
         values["release_images"] |= {f"{name}-service": images[f"{name}-service"] for name in services}
         if running:
             values["events"] = {name: bool(state.get("events", {}).get(name)) for name in EVENTS}
@@ -1405,9 +1401,6 @@ class Account:
     def quiesce(self):
         """Stop every writer, so the databases, Kafka and the photos agree with each other."""
         self.running_tasks()
-        if self.scheduled():
-            # The scraper must not start during a teardown. "up" creates its schedule again.
-            self.aws("scheduler", "delete-schedule", "--name", f"{self.names}-scraper", raw=True)
         for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
             for service in (self.aws("ecs", "list-services", "--cluster", cluster, check=False) or {}).get("serviceArns", []):
                 self.aws("ecs", "update-service", "--cluster", cluster, "--service", service, "--desired-count", "0")
@@ -1421,11 +1414,6 @@ class Account:
             self.aws("ec2", "stop-instances", "--instance-ids", host["InstanceId"])
             self.aws("ec2", "wait", "instance-stopped", "--instance-ids", host["InstanceId"], raw=True)
         print("Services and data host stopped", flush=True)
-
-    def scheduled(self):
-        name = f"{self.names}-scraper"
-        return bool(self.state.get("scraper_schedule")) and any(
-            row["Name"] == name for row in self.aws("scheduler", "list-schedules", "--name-prefix", name)["Schedules"])
 
     def start_database(self):
         if self.database_exists() and self.status_of_database() in ("stopping", "stopped"):
@@ -1469,8 +1457,6 @@ class Account:
         if self.database_exists() and (state := self.status_of_database()) != "stopped":
             # In any other state AWS refuses the request, so it waits until the database is available.
             found["RDS"] = state, ("rds", "stop-db-instance", "--db-instance-identifier", self.database) if state == "available" else None
-        if self.scheduled():
-            found["scraper schedule"] = "exists", ("scheduler", "delete-schedule", "--name", f"{self.names}-scraper")
         for row in self.balancers() if balancers else ():
             found[f"load balancer {row['LoadBalancerName']}"] = "exists", (
                 "elbv2", "delete-load-balancer", "--load-balancer-arn", row["LoadBalancerArn"])
@@ -1921,7 +1907,7 @@ class Account:
         for cluster, services in ((f"{self.names}-identity-fargate", {"identity": f"{self.names}-identity", "web": f"{self.names}-web"}),
                                   (f"{self.names}-reports", {"reports": "reports", "search": f"{self.names}-search",
                                                              "analytics": f"{self.names}-analytics", **{
-                                      name: f"{self.names}-{name}" for name in enabled(self.state) if name != "scraper"}})):
+                                      name: f"{self.names}-{name}" for name in enabled(self.state)}})):
             rows = self.aws("ecs", "describe-services", "--cluster", cluster, "--services", *services.values())["services"]
             for container, service in services.items():
                 row = next(row for row in rows if row["serviceName"] == service)
@@ -1929,7 +1915,7 @@ class Account:
                 wanted = self.state["images"]["web" if container == "web" else f"{container}-service"]
                 # Enrichment and Deduplication have several containers of the same image, besides the credentials one.
                 same = [item["image"] for item in task["containerDefinitions"]
-                        if item["name"] == container or (container in ("enrichment", "deduplication") and item["name"] != "storage-credentials")]
+                        if item["name"] == container or (container in ("scraper", "enrichment", "deduplication") and item["name"] != "storage-credentials")]
                 if not same or any(image.rsplit("@", 1)[-1] != wanted for image in same):
                     raise SystemExit(f"{service} uses {', '.join(sorted(set(same)))} instead of the approved {wanted}")
         print("The services use the approved image digests")
@@ -2068,7 +2054,7 @@ class Account:
         if not any(state.get("events", {}).values()):
             print("Events are off, so Search and Analytics receive nothing yet (docs/account-replacement.md).")
 
-    def integration(self, changes, start, schedule):
+    def integration(self, changes):
         """Which services of HM-68 the next "up" builds. Only while QA is down: the databases, the data host and the registries come
         before the services, and "up" already has that order. Turning one off keeps its database, its files and its registry."""
         if self.environment != "qa":
@@ -2082,24 +2068,11 @@ class Account:
                 raise SystemExit(f"Use --set <{'|'.join(INTEGRATION)}>=<on|off>")
             if value == "on" or name in wanted:
                 wanted[name] = value == "on"
-        start = start or self.state.get("scraper_start")
-        if start:
-            try:
-                valid = datetime.datetime.fromisoformat(start).tzinfo is not None
-            except ValueError:
-                valid = False
-            if not valid:
-                raise SystemExit("--scraper-start needs a date with its time zone, such as 2027-01-04T00:00:00-05:00")
-        if wanted.get("scraper") and not start:
-            raise SystemExit("The scraper needs --scraper-start, the first day that it reads")
-        if schedule and not wanted.get("scraper"):
-            raise SystemExit("The schedule needs the scraper")
         needs = {"map_consumer": "map", "organization_batches": "organization"}
         events = {name: value and (name not in needs or bool(wanted.get(needs[name]))) and
                   (name != "external_reports" or any(wanted.values())) for name, value in self.state.get("events", {}).items()}
-        self.save(integration=wanted, events=events, scraper_start=start, scraper_schedule=schedule)
-        print("Next \"up\": " + ", ".join(f"{name}={'on' if wanted.get(name) else 'off'}" for name in INTEGRATION)
-              + f"; scraper schedule: {schedule or 'none'}")
+        self.save(integration=wanted, events=events)
+        print("Next \"up\": " + ", ".join(f"{name}={'on' if wanted.get(name) else 'off'}" for name in INTEGRATION))
 
     def events(self, changes):
         if self.state.get("stage") != "running" or self.state.get("lifecycle", "up") != "up":
@@ -2226,9 +2199,6 @@ def main(argv=None):
             command.add_argument("--set", action="append", required=True, metavar="NAME=on|off")
         elif name == "integration":
             command.add_argument("--set", action="append", default=[], metavar="SERVICE=on|off", help=", ".join(INTEGRATION))
-            command.add_argument("--scraper-start", metavar="TIME", help="First day that the scraper reads, with its time zone.")
-            command.add_argument("--scraper-schedule", metavar="EXPRESSION",
-                                 help="Such as \"rate(6 hours)\". Without it, the scraper only runs by hand.")
         elif name == "split":
             command.add_argument("--apply", action="store_true", help="Without it, only a rehearsal on copies of the states.")
         elif name == "down":
@@ -2301,7 +2271,7 @@ def main(argv=None):
             if args.command == "contain":
                 return 0 if account.contain(args.delete_load_balancers) else 1
             if args.command == "integration":
-                account.integration(args.set, args.scraper_start, args.scraper_schedule)
+                account.integration(args.set)
                 return 0
             if account.disposable and args.command != "down":
                 # Of these, only the backup makes the next teardown safer, so it does not keep time for another one.

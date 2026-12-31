@@ -8,8 +8,6 @@ variable "integration_ecs" {
     cpu                = optional(number)
     memory             = optional(number)
     desired_count      = optional(number, 1)
-    # Scraper: first day that it reads, with its time zone.
-    start_at = optional(string)
   }))
   default = {}
 
@@ -17,20 +15,6 @@ variable "integration_ecs" {
     condition     = length(setsubtract(keys(var.integration_ecs), ["organization", "scraper", "enrichment", "deduplication"])) == 0
     error_message = "Use organization, scraper, enrichment or deduplication."
   }
-  validation {
-    condition     = alltrue([for name, config in var.integration_ecs : name != "scraper" || can(formatdate("YYYY", config.start_at))])
-    error_message = "The scraper needs start_at with a time zone, for example 2027-01-04T00:00:00-05:00."
-  }
-}
-
-variable "scraper_schedule" {
-  description = "Periodic run of the scraper. Disabled unless enabled is true: it reads external sources with a session of a person."
-  type = object({
-    scheduler_role_arn = string
-    expression         = optional(string, "rate(6 hours)")
-    enabled            = optional(bool, false)
-  })
-  default = null
 }
 
 variable "enrichment_provider" {
@@ -182,8 +166,9 @@ module "organization" {
   depends_on = [terraform_data.account_guard, terraform_data.integration_guard]
 }
 
-# It runs by schedule or by hand and then stops, so it costs nothing in between. Its status API has no authorization and is
-# not deployed. The session and the list of authorized sources are secrets that the owner stores.
+# It only collects when an administrator asks for it: the API stores the request in PostgreSQL and the worker takes it. In
+# Academy no task may start another one, so the worker waits instead of being started. It has no schedule. The session and the
+# list of authorized sources are secrets that the owner stores, and only the worker receives the session.
 module "scraper" {
   count  = contains(keys(local.integration), "scraper") ? 1 : 0
   source = "../../modules/service-ecs"
@@ -196,23 +181,28 @@ module "scraper" {
   execution_role_arn = local.integration["scraper"].execution_role_arn
   cpu                = coalesce(local.integration["scraper"].cpu, 1024)
   memory             = coalesce(local.integration["scraper"].memory, 3072)
+  desired_count      = local.integration["scraper"].desired_count
   storage            = local.storage_sidecar["scraper"]
   tags               = var.extra_tags
 
   containers = [for name, extra in {
-    migrate = { command = ["python", "-m", "huellamap_scraper", "migrate"], essential = false, after = null, secrets = {} }
-    collect = { command = ["python", "-m", "huellamap_scraper", "collect", "--headless"], essential = true, after = "migrate", secrets = {
+    migrate = { command = ["python", "-m", "huellamap_scraper", "migrate"], secrets = {} }
+    worker = { command = ["python", "-m", "huellamap_scraper", "worker"], secrets = {
       SOURCE_SESSION = "${local.integration_ssm}/scraper/session"
       SOURCE_LIST    = "${local.integration_ssm}/scraper/sources"
       MQTT_URL       = "${local.integration_ssm}/mqtt/scraper/url"
+    } }
+    api = { command = ["uvicorn", "huellamap_scraper.adapters.api:app", "--host", "0.0.0.0", "--port", "8080"], secrets = {
+      SOURCE_LIST = "${local.integration_ssm}/scraper/sources"
     } }
     } : {
     name      = name
     image     = local.integration_image["scraper"]
     launch    = true
     command   = extra.command
-    essential = extra.essential
-    after     = extra.after
+    http      = name == "api"
+    essential = name != "migrate"
+    after     = name == "migrate" ? null : "migrate"
     environment = merge(local.rds_ca, {
       DATABASE_HOST          = local.rds_host
       DATABASE_NAME          = "scraper"
@@ -221,9 +211,11 @@ module "scraper" {
       AWS_DEFAULT_REGION     = var.aws_region
       EVENT_EXCHANGE         = local.queue.work
       EVENT_ROUTING_KEY      = "post.collected"
-      HUELLAMAP_START_AT     = local.integration["scraper"].start_at
       HUELLAMAP_COOKIES_FILE = "/tmp/cookies.json"
       HUELLAMAP_SOURCES_FILE = "/tmp/sources.json"
+      }, name != "api" ? {} : {
+      OIDC_ISSUER_URI = local.issuer
+      OIDC_AUDIENCE   = "reports-service"
     })
     secrets = merge(extra.secrets, {
       DATABASE_PASSWORD = "${local.integration_ssm}/scraper/db-password"
@@ -237,6 +229,10 @@ module "scraper" {
     storage  = local.data_peer.storage
     mqtt     = local.data_peer.mqtt
   }
+  http = merge(local.private_http, {
+    health_path = "/health/ready"
+    rules       = { "282" = { paths = ["/api/scraper/collections", "/api/scraper/status"], methods = ["GET", "POST"] } }
+  })
 
   depends_on = [terraform_data.account_guard, terraform_data.integration_guard]
 }
@@ -421,59 +417,10 @@ resource "aws_lb_listener_rule" "internal" {
   }
 }
 
-resource "aws_scheduler_schedule" "scraper" {
-  count                        = var.scraper_schedule == null ? 0 : 1
-  name                         = local.integration_name["scraper"]
-  description                  = "Collects the authorized public sources"
-  schedule_expression          = var.scraper_schedule.expression
-  schedule_expression_timezone = "America/Guayaquil"
-  state                        = var.scraper_schedule.enabled ? "ENABLED" : "DISABLED"
-
-  flexible_time_window {
-    mode = "OFF"
-  }
-
-  target {
-    arn      = one(module.reports_ecs_intermediary[*].cluster_arn)
-    role_arn = var.scraper_schedule.scheduler_role_arn
-
-    ecs_parameters {
-      task_definition_arn = one(module.scraper[*].task_definition_arn)
-      launch_type         = "FARGATE"
-      network_configuration {
-        subnets          = local.network.public_subnet_ids
-        security_groups  = module.scraper[*].security_group_id
-        assign_public_ip = true
-      }
-    }
-
-    # A run that could not start is lost: the next one continues from the checkpoint.
-    retry_policy {
-      maximum_retry_attempts       = 2
-      maximum_event_age_in_seconds = 900
-    }
-  }
-
-  lifecycle {
-    precondition {
-      condition = (
-        contains(keys(local.integration), "scraper") && startswith(var.scraper_schedule.scheduler_role_arn, "arn:aws:iam::${var.expected_account_id}:role/")
-      )
-      error_message = "The schedule needs the scraper and a role of the same account."
-    }
-  }
-}
-
 output "integration_ecs" {
-  description = "Deployments of the services of HM-68, and what is needed to run the scraper by hand."
-  value = length(local.integration) == 0 ? null : merge(
-    { for name, module_instance in { organization = module.organization, enrichment = module.enrichment, deduplication = module.deduplication } :
-    name => module_instance[0].deployment if length(module_instance) == 1 },
-    length(module.scraper) == 0 ? {} : { scraper = {
-      cluster         = one(module.reports_ecs_intermediary[*].cluster_arn)
-      task_definition = module.scraper[0].task_definition_arn
-      subnets         = local.network.public_subnet_ids
-      security_group  = module.scraper[0].security_group_id
-    } },
-  )
+  description = "Deployments of the services of HM-68."
+  value = length(local.integration) == 0 ? null : {
+    for name, module_instance in { organization = module.organization, scraper = module.scraper, enrichment = module.enrichment, deduplication = module.deduplication } :
+    name => module_instance[0].deployment if length(module_instance) == 1
+  }
 }

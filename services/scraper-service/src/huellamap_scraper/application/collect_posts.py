@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
+from ..domain.coverage import EARLIEST, extend, pending_from
 from ..domain.identity import protect
 from ..domain.models import StoredImage
 from .ports import (
@@ -13,15 +14,17 @@ from .ports import (
     ImageDownloader,
     ImageRejected,
     ImageStorage,
+    IncompleteReading,
     PostRepository,
     ReadyPosts,
     RunProgress,
+    SessionExpired,
     Telemetry,
 )
 
 log = logging.getLogger(__name__)
 
-OVERLAP = timedelta(hours=6)  # se relee este margen por si algo se aprobó tarde
+OVERLAP = timedelta(hours=2)  # se relee este margen por si algo se aprobó tarde
 IMAGE_RETRY_WINDOW = timedelta(days=7)  # después, el enlace de Facebook ya caducó
 PARALLEL_DOWNLOADS = 8
 
@@ -34,21 +37,23 @@ class CollectPosts:
         checkpoints: CheckpointRepository,
         downloader: ImageDownloader,
         images: ImageStorage,
-        start_at: datetime,
+        earliest: datetime = EARLIEST,
         ready: ReadyPosts | None = None,
         run_id: UUID | None = None,
         telemetry: Telemetry | None = None,
+        overlap: timedelta = OVERLAP,
     ):
         self.source = source
         self.posts = posts
         self.checkpoints = checkpoints
         self.downloader = downloader
         self.images = images
-        self.start_at = start_at
+        self.earliest, self.overlap = earliest, overlap
         self.ready = ready
         self.run_id = run_id or uuid4()
         self.telemetry = telemetry
         self.progress = RunProgress()
+        self.reason: str | None = None  # el código del último fallo
 
     async def run(self, group_keys: list[str], monitored: set[str]) -> int:
         """Procesa los grupos uno por uno y devuelve cuántos fallaron."""
@@ -59,8 +64,16 @@ class CollectPosts:
             log.info("[%d/%d] %s", number, len(group_keys), key)
             try:
                 await self._collect_group(key, monitored | self.checkpoints.group_ids())
+            except SessionExpired as exc:
+                # La misma sesión fallaría en los demás, e insistir puede bloquear la cuenta.
+                failed += len(group_keys) - number + 1
+                self.reason = "SESSION_EXPIRED"
+                log.error("  %s", exc)
+                self.progress = replace(self.progress, failures=failed)
+                break
             except Exception as exc:  # un grupo con problemas no frena a los demás
                 failed += 1
+                self.reason = "INCOMPLETE_READING" if isinstance(exc, IncompleteReading) else "SOURCE_FAILED"
                 log.error("  %s: %s", key, exc)
             self.progress = replace(self.progress, sources_done=number, failures=failed)
             self._report("PROGRESS")
@@ -75,12 +88,15 @@ class CollectPosts:
         if self.telemetry:
             self.telemetry.report(stage, self.progress, outcome)
 
-    def cutoff_for(self, group_id: str) -> datetime:
-        last = self.checkpoints.last_published_at(group_id, self.start_at)
-        return max(self.start_at, last - OVERLAP) if last else self.start_at
-
     async def _collect_group(self, key: str, monitored: set[str]) -> None:
-        feed = await self.source.read_group(key, monitored, self.cutoff_for)
+        # Se fija antes de abrir el grupo: lo que se publique durante la lectura queda para la siguiente.
+        until, cutoffs = datetime.now(timezone.utc), {}
+
+        def cutoff_for(group_id: str) -> datetime:
+            cutoffs[group_id] = pending_from(self.checkpoints.get(group_id), until, self.overlap, self.earliest)
+            return cutoffs[group_id]
+
+        feed = await self.source.read_group(key, monitored, cutoff_for)
         added = self.posts.add_new([protect(post) for post in feed.posts])
         self.progress = replace(self.progress, posts_found=self.progress.posts_found + len(feed.posts),
                                 posts_stored=self.progress.posts_stored + added)
@@ -90,8 +106,9 @@ class CollectPosts:
         )
         if not feed.complete:
             # No se avanza el checkpoint, así la próxima corrida cubre el hueco.
-            raise RuntimeError("lectura incompleta; se repetirá en la próxima corrida")
-        self.checkpoints.save(feed.group_id, self.start_at, feed.newest_at)
+            raise IncompleteReading("lectura incompleta; se repetirá en la próxima corrida")
+        since = cutoffs[feed.group_id]
+        self.checkpoints.save(feed.group_id, key, extend(self.checkpoints.get(feed.group_id), since, until))
 
     async def save_pending_images(self) -> None:
         """Incluye las que fallaron en corridas anteriores y cuyo enlace sigue vigente."""

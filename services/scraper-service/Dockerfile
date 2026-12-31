@@ -11,4 +11,4 @@ USER pwuser
 EXPOSE 8080
 # La sesión y las fuentes autorizadas se montan al ejecutar; nunca van en la imagen.
 ENTRYPOINT ["python", "-m", "huellamap_scraper"]
-CMD ["collect", "--headless"]
+CMD ["worker"]

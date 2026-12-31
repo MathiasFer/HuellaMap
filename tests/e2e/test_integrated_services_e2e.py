@@ -110,9 +110,33 @@ def dead_letters():
     return {name: int(count[f"candidate.{name}.dlq"]) for name in QUEUES}
 
 
-def scrape(posts):
-    output = compose("run", "--rm", "-T", "--no-deps", "scraper-service", data=json.dumps(posts).encode())
+def worker(posts):
+    output = compose("run", "--rm", "-T", "--no-deps", "scraper-worker", data=json.dumps(posts).encode())
     return json.loads(output.strip().splitlines()[-1])
+
+
+def scrape(posts):
+    """An administrator asks for it, and the worker takes the request."""
+    run = expect(202, "POST", "/api/scraper/collections", "ADMIN")
+    result = worker(posts)
+    last = expect(200, "GET", "/api/scraper/status", "ADMIN")["recent"][0]
+    check("the administrator sees the end of the collection", (last["runId"], last["state"]) == (run["runId"], "COMPLETED"), last)
+    return result
+
+
+def collection_on_demand():
+    for method, path in (("GET", "/api/scraper/status"), ("POST", "/api/scraper/collections")):
+        expect(401, method, path)
+        expect(403, method, path, "USER_A")
+    check("only an administrator can ask for a collection", True)
+    check("without a request the worker collects nothing", worker([{"number": 1, "text": "x"}])["state"] is None)
+    expect(202, "POST", "/api/scraper/collections", "ADMIN")
+    expect(409, "POST", "/api/scraper/collections", "ADMIN")
+    check("a second request is refused while one is active", worker([])["state"] == "COMPLETED")
+    now = expect(200, "GET", "/api/scraper/status", "ADMIN")
+    since, first = (datetime.fromisoformat(value) for value in (now["pending"]["since"], now["earliestDate"]))
+    check("the pending interval is at most 36 hours and never before the first day",
+          since >= first and datetime.fromisoformat(now["pending"]["until"]) - since <= timedelta(hours=36), now["pending"])
 
 
 def total(query):
@@ -170,7 +194,7 @@ def external_collection():
              f"Se perdió un gato gris atigrado macho muy tímido con arnés azul {RUN} en Cumbayá",
              f"Vendo muebles de sala {RUN} en buen estado, precio negociable, entrega a domicilio"]
     result = scrape([{"number": base + index, "text": text} for index, text in enumerate(texts)])
-    check("the Scraper sends the three posts", (result["failed"], result["sent"], result["not_sent"]) == (0, 3, 0), result)
+    check("the Scraper sends the three posts", (result["state"], result["stored"], result["not_sent"]) == ("COMPLETED", 3, 0), result)
     known = {}
 
     def arrived():
@@ -353,7 +377,7 @@ def burst(limit=240):
 
     before, dead = assessed(), dead_letters()
     result = scrape("fifty")
-    check("the Scraper sends the 50 posts", (result["failed"], result["sent"], result["not_sent"]) == (0, 50, 0), result)
+    check("the Scraper sends the 50 posts", (result["state"], result["stored"], result["not_sent"]) == ("COMPLETED", 50, 0), result)
     _, seconds = wait("the 50 assessments", lambda: assessed() >= before + 50, limit)
     check(f"50 posts assessed in {seconds} s (limit {limit} s)", True)
     rows, _ = wait("their proposals in Reports", lambda: (lambda value: value if len(value) >= 50 else None)(
@@ -372,6 +396,7 @@ def main():
         print(approved_organization().rsplit("/", 1)[1])
     elif not sys.argv[1:]:
         direct_publication()
+        collection_on_demand()
         external_collection()
         external_publication()
         organization_batch_and_export()

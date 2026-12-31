@@ -6,7 +6,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 SERVICES = {
-    "scraper-service": ("huellamap_scraper.adapters.api", None),
+    "scraper-service": ("huellamap_scraper.adapters.api", "reports-service"),
     "enrichment-service": ("enrichment.api", "enrichment-service"),
     "deduplication-service": ("dedup.api", "deduplication-service"),
 }

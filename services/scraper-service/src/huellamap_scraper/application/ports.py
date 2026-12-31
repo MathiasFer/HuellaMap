@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
+from ..domain.coverage import Coverage
 from ..domain.models import Post, StoredImage
 
 
@@ -12,7 +13,6 @@ from ..domain.models import Post, StoredImage
 class GroupFeed:
     group_id: str
     group_name: str
-    newest_at: datetime
     complete: bool  # False = pudo quedar un hueco sin leer
     discarded: int = 0  # reels, vacías y compartidos cuyo original ya no existe
     posts: list[Post] = field(default_factory=list)
@@ -57,10 +57,14 @@ class PostRepository(Protocol):
 class CheckpointRepository(Protocol):
     def group_ids(self) -> set[str]: ...
 
-    def last_published_at(self, group_id: str, start_at: datetime) -> datetime | None:
-        """None si el grupo nunca se completó o si se completó con otra fecha inicial."""
+    def get(self, group_id: str) -> Coverage | None:
+        """None si el grupo nunca se leyó completo."""
 
-    def save(self, group_id: str, start_at: datetime, last_published_at: datetime) -> None: ...
+    def save(self, group_id: str, source_key: str, coverage: Coverage) -> None: ...
+
+
+class IncompleteReading(RuntimeError):
+    """No se llegó a la fecha de corte: el intervalo sigue pendiente."""
 
 
 class SessionExpired(RuntimeError):

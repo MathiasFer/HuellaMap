@@ -239,7 +239,7 @@ class CleanStackTest(unittest.TestCase):
             for address in ((plan_check.BINDINGS[name][:2]) if name != "web" else
                             ('aws_ecs_task_definition.web["live"]', 'aws_ecs_service.web["live"]')):
                 rows[address] = deepcopy(self.rows[address])
-        containers = {"enrichment": ("worker", "api"), "deduplication": ("migrate", "posts", "reports", "api"), "scraper": ("migrate", "collect")}
+        containers = {"enrichment": ("worker", "api"), "deduplication": ("migrate", "posts", "reports", "api"), "scraper": ("migrate", "worker", "api")}
         for name in ("search", "analytics", "map", *plan_check.NEW_SERVICES):
             fresh = name in plan_check.NEW_SERVICES
             module = f"module.{name}[0]." if fresh else f'module.projection_ecs["{name}"].'
@@ -252,26 +252,18 @@ class CleanStackTest(unittest.TestCase):
             moved = name in changed
             rows[module + "aws_ecs_task_definition.this"] = {
                 "actions": ["create", "delete"] if moved else ["no-op"], "before": definition(old), "after": definition(new if moved else old)}
-            if name != "scraper":
-                rows[module + ("aws_ecs_service.this" + ('["live"]' if fresh else ""))] = {
-                    "actions": ["update"] if moved else ["no-op"], "before": {"task_definition": "x"}, "after": {},
-                    "after_unknown": {"task_definition": moved}}
+            rows[module + ("aws_ecs_service.this" + ('["live"]' if fresh else ""))] = {
+                "actions": ["update"] if moved else ["no-op"], "before": {"task_definition": "x"}, "after": {},
+                "after_unknown": {"task_definition": moved}}
 
-        def schedule(revision):
-            return {"state": "DISABLED", "target": [{"arn": "cluster", "ecs_parameters": [{"launch_type": "FARGATE", **revision}]}]}
-
-        rows[plan_check.SCRAPER_SCHEDULE] = {"actions": ["update"], "before": schedule({"task_definition_arn": "old"}), "after": schedule({}), "after_unknown": {
-            "target": [{"ecs_parameters": [{"task_definition_arn": True}]}]}} if "scraper" in changed else {
-            "actions": ["no-op"], "before": {}, "after": {}}
         self.manifest = manifest
         return rows
 
     def test_a_release_and_its_rollback_move_only_the_changed_new_service(self):
         for name in ("map", *plan_check.NEW_SERVICES):
             module = f"module.{name}[0]." if name in plan_check.NEW_SERVICES else f'module.projection_ecs["{name}"].'
-            expected = {module + "aws_ecs_task_definition.this"} | (
-                {plan_check.SCRAPER_SCHEDULE} if name == "scraper" else
-                {module + "aws_ecs_service.this" + ('["live"]' if name in plan_check.NEW_SERVICES else "")})
+            expected = {module + "aws_ecs_task_definition.this",
+                        module + "aws_ecs_service.this" + ('["live"]' if name in plan_check.NEW_SERVICES else "")}
             for new, old in ((NEW, OLD), (OLD, NEW)):  # The second one goes back to the previous manifest.
                 with self.subTest(name=name, new=new):
                     self.assertEqual(set(self.validate(self.nine((name,), new, old))), expected)
@@ -296,16 +288,6 @@ class CleanStackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing clean resources for scraper"):
             self.validate(rows)
 
-    def test_the_scraper_schedule_only_follows_its_revision(self):
-        for change in (lambda row: row["after"].update(state="ENABLED"),
-                       lambda row: row["after"]["target"][0].update(arn="other"),
-                       lambda row: row["after_unknown"]["target"][0].update(role_arn=True),
-                       lambda row: row.update(actions=["delete", "create"])):
-            rows = self.nine(("scraper",))
-            change(rows[plan_check.SCRAPER_SCHEDULE])
-            with self.assertRaises(ValueError):
-                self.validate(rows)
-
     def test_a_rollback_to_a_release_without_the_new_services_is_refused(self):
         rows = self.nine(("map",))
         self.manifest["projections"] = self.manifest["projections"][:2]
@@ -323,20 +305,13 @@ class CleanStackTest(unittest.TestCase):
 
     def test_every_container_of_a_new_service_runs_the_approved_image(self):
         renewer = {"name": runtime.RENEWER, "image": "other"}
-        good = [renewer, {"name": "migrate", "image": "approved"}, {"name": "collect", "image": "approved"}]
-        runtime.require_images(good, "approved", {"migrate", "collect"})
-        for bad in (good[:2], [*good[:2], {"name": "collect", "image": "old"}], [*good, {"name": "extra", "image": "other"}]):
+        good = [renewer, {"name": "migrate", "image": "approved"}, {"name": "worker", "image": "approved"}]
+        runtime.require_images(good, "approved", {"migrate", "worker"})
+        for bad in (good[:2], [*good[:2], {"name": "worker", "image": "old"}], [*good, {"name": "extra", "image": "other"}]):
             with self.assertRaises(ValueError):
-                runtime.require_images(bad, "approved", {"migrate", "collect"})
-        entry = {"name": "scraper-service", "repository": "huellamap/scraper-service", "digest": NEW}
-        image = f"{CLEAN['account_id']}.dkr.ecr.us-east-1.amazonaws.com/huellamap/scraper-service@{NEW}"
-        definition = {"taskDefinition": {"taskDefinitionArn": "arn", "containerDefinitions": [
-            {**item, "image": image if item is not renewer else "other"} for item in good]}}
-        with patch.object(runtime, "aws", return_value=definition):
-            self.assertEqual(runtime.verify_scraper(entry, dict(runtime.SCRAPER))["revision"], "arn")
-            for changes in ({"digest": OLD}, None):
-                with self.assertRaises(ValueError):
-                    runtime.verify_scraper({**entry, **(changes or {})}, {**runtime.SCRAPER, **({} if changes else {"service": "other"})})
+                runtime.require_images(bad, "approved", {"migrate", "worker"})
+        self.assertEqual(runtime.NEW_LIVE["scraper-service"][1:3], ("huellamap-qa-scraper", "api"))
+        self.assertEqual(runtime.WORKERS["scraper-service"], {"worker"})
 
     def test_new_service_requires_its_rule_and_its_gateway_routes(self):
         name, group, listener = "huellamap-qa-organization", "group", "listener"
