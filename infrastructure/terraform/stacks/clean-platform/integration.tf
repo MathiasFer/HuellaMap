@@ -17,6 +17,16 @@ variable "integration_ecs" {
   }
 }
 
+variable "scraper_overlap_minutes" {
+  description = "How far the Scraper reads again before its last complete reading, for posts that appear late."
+  type        = number
+  default     = 15
+  validation {
+    condition     = var.scraper_overlap_minutes >= 0 && var.scraper_overlap_minutes <= 720 && floor(var.scraper_overlap_minutes) == var.scraper_overlap_minutes
+    error_message = "Use whole minutes, from 0 to 720."
+  }
+}
+
 variable "enrichment_provider" {
   description = "Model of Enrichment. groq needs its key in SSM. local-rules uses no model."
   type        = string
@@ -213,6 +223,8 @@ module "scraper" {
       EVENT_ROUTING_KEY      = "post.collected"
       HUELLAMAP_COOKIES_FILE = "/tmp/cookies.json"
       HUELLAMAP_SOURCES_FILE = "/tmp/sources.json"
+      # The API shows the pending interval, so both need it.
+      HUELLAMAP_OVERLAP_MINUTES = tostring(var.scraper_overlap_minutes)
       }, name != "api" ? {} : {
       OIDC_ISSUER_URI = local.issuer
       OIDC_AUDIENCE   = "reports-service"

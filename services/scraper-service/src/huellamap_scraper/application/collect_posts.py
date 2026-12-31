@@ -24,7 +24,7 @@ from .ports import (
 
 log = logging.getLogger(__name__)
 
-OVERLAP = timedelta(hours=2)  # se relee este margen por si algo se aprobó tarde
+OVERLAP = timedelta(minutes=15)  # se relee este margen por si algo se aprobó tarde
 IMAGE_RETRY_WINDOW = timedelta(days=7)  # después, el enlace de Facebook ya caducó
 PARALLEL_DOWNLOADS = 8
 

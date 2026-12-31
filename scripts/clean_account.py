@@ -251,6 +251,8 @@ def variables(settings, environment, account, state, stage):
             values["projection_ecs"]["map"] = projection("map")
         if others := [name for name in services if name != "map"]:
             values["integration_ecs"] = {name: {"execution_role_arn": role, "desired_count": int(running)} for name in others}
+        if "scraper" in others and state.get("scraper_overlap") is not None:
+            values["scraper_overlap_minutes"] = state["scraper_overlap"]
         if "enrichment" in others and state.get("enrichment_groq"):
             values["enrichment_provider"] = "groq"
         values["release_images"] |= {f"{name}-service": images[f"{name}-service"] for name in services}
@@ -1401,9 +1403,11 @@ class Account:
     def quiesce(self):
         """Stop every writer, so the databases, Kafka and the photos agree with each other."""
         self.running_tasks()
-        for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports"):
-            for service in (self.aws("ecs", "list-services", "--cluster", cluster, check=False) or {}).get("serviceArns", []):
-                self.aws("ecs", "update-service", "--cluster", cluster, "--service", service, "--desired-count", "0")
+        services = [(cluster, service) for cluster in (f"{self.names}-identity-fargate", f"{self.names}-reports")
+                    for service in (self.aws("ecs", "list-services", "--cluster", cluster, check=False) or {}).get("serviceArns", [])]
+        # The Scraper goes first: no collection may start while the others stop. A request that stays in its database expires.
+        for cluster, service in sorted(services, key=lambda row: not row[1].endswith("-scraper")):
+            self.aws("ecs", "update-service", "--cluster", cluster, "--service", service, "--desired-count", "0")
         deadline = time.monotonic() + 10 * 60
         while running := self.running_tasks():
             if time.monotonic() > deadline:
@@ -1460,7 +1464,7 @@ class Account:
         for row in self.balancers() if balancers else ():
             found[f"load balancer {row['LoadBalancerName']}"] = "exists", (
                 "elbv2", "delete-load-balancer", "--load-balancer-arn", row["LoadBalancerArn"])
-        return found
+        return dict(sorted(found.items(), key=lambda row: not row[0].endswith("-scraper")))  # The same order as in quiesce.
 
     def contain(self, balancers=False, minutes=20):
         """Stop what costs money without deleting data. The requests take seconds; then it asks AWS until everything is really stopped,
@@ -2054,7 +2058,7 @@ class Account:
         if not any(state.get("events", {}).values()):
             print("Events are off, so Search and Analytics receive nothing yet (docs/account-replacement.md).")
 
-    def integration(self, changes):
+    def integration(self, changes, overlap=None):
         """Which services of HM-68 the next "up" builds. Only while QA is down: the databases, the data host and the registries come
         before the services, and "up" already has that order. Turning one off keeps its database, its files and its registry."""
         if self.environment != "qa":
@@ -2068,10 +2072,12 @@ class Account:
                 raise SystemExit(f"Use --set <{'|'.join(INTEGRATION)}>=<on|off>")
             if value == "on" or name in wanted:
                 wanted[name] = value == "on"
+        if overlap is not None and not 0 <= overlap <= 720:
+            raise SystemExit("--scraper-overlap goes from 0 to 720 minutes")
         needs = {"map_consumer": "map", "organization_batches": "organization"}
         events = {name: value and (name not in needs or bool(wanted.get(needs[name]))) and
                   (name != "external_reports" or any(wanted.values())) for name, value in self.state.get("events", {}).items()}
-        self.save(integration=wanted, events=events)
+        self.save(integration=wanted, events=events, **({} if overlap is None else {"scraper_overlap": overlap}))
         print("Next \"up\": " + ", ".join(f"{name}={'on' if wanted.get(name) else 'off'}" for name in INTEGRATION))
 
     def events(self, changes):
@@ -2199,6 +2205,8 @@ def main(argv=None):
             command.add_argument("--set", action="append", required=True, metavar="NAME=on|off")
         elif name == "integration":
             command.add_argument("--set", action="append", default=[], metavar="SERVICE=on|off", help=", ".join(INTEGRATION))
+            command.add_argument("--scraper-overlap", type=int, metavar="MINUTES",
+                                 help="How far the Scraper reads again for posts that appear late. 15 by default.")
         elif name == "split":
             command.add_argument("--apply", action="store_true", help="Without it, only a rehearsal on copies of the states.")
         elif name == "down":
@@ -2271,7 +2279,7 @@ def main(argv=None):
             if args.command == "contain":
                 return 0 if account.contain(args.delete_load_balancers) else 1
             if args.command == "integration":
-                account.integration(args.set)
+                account.integration(args.set, args.scraper_overlap)
                 return 0
             if account.disposable and args.command != "down":
                 # Of these, only the backup makes the next teardown safer, so it does not keep time for another one.

@@ -27,7 +27,7 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         home = Path(os.environ.get("HUELLAMAP_HOME") or Path(__file__).resolve().parents[2])
-        overlap = timedelta(minutes=int(os.environ.get("HUELLAMAP_OVERLAP_MINUTES") or 120))
+        overlap = timedelta(minutes=int(os.environ.get("HUELLAMAP_OVERLAP_MINUTES") or 15))
         if not timedelta() <= overlap <= timedelta(hours=12):
             raise ValueError("HUELLAMAP_OVERLAP_MINUTES va de 0 a 720")
         settings = cls(

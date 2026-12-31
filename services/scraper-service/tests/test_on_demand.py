@@ -1,12 +1,17 @@
 """Which interval is read, and who may ask for it."""
+import threading
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import jwt
+import psycopg
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
+from huellamap_scraper import worker
 from huellamap_scraper.adapters import api
 from huellamap_scraper.config import Settings
 from huellamap_scraper.domain.coverage import EARLIEST, WINDOW, Coverage, extend, missed, pending_from
@@ -33,6 +38,29 @@ def test_a_gap_older_than_the_window_is_shown_and_not_joined():
     assert missed(old, NOW) == (NOW - 50 * HOUR, NOW - WINDOW)
     assert extend(old, NOW - WINDOW, NOW) == Coverage(NOW - WINDOW, NOW)
     assert extend(Coverage(NOW - 30 * HOUR, NOW - 5 * HOUR), NOW - 7 * HOUR, NOW) == Coverage(NOW - 30 * HOUR, NOW)
+
+
+def test_an_error_while_closing_does_not_hide_the_stop(monkeypatch):
+    stopping, taken = threading.Event(), []
+
+    def run_once(*_):
+        taken.append(1)
+        stopping.set()  # the signal arrives, and the closing of the connection fails
+        raise psycopg.OperationalError("another command is already in progress")
+    monkeypatch.setattr(worker, "connect", lambda _url: nullcontext())
+    monkeypatch.setattr(worker, "single_run", lambda _connection: nullcontext())
+    monkeypatch.setattr(worker, "PostgresRuns", lambda _connection: SimpleNamespace(interrupt_abandoned=lambda: None))
+    monkeypatch.setattr(worker, "announce_last", lambda *_: None)
+    monkeypatch.setattr(worker, "run_once", run_once)
+    worker.serve(SimpleNamespace(database_url=""), stopping, poll_seconds=60)
+    assert taken == [1]
+
+
+def test_the_overlap_is_15_minutes_unless_it_is_configured(monkeypatch):
+    monkeypatch.delenv("HUELLAMAP_OVERLAP_MINUTES", raising=False)
+    assert Settings.from_env().overlap == timedelta(minutes=15)
+    monkeypatch.setenv("HUELLAMAP_OVERLAP_MINUTES", "60")
+    assert Settings.from_env().overlap == HOUR
 
 
 @pytest.mark.parametrize("minutes", ["-1", "721"])

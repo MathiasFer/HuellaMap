@@ -2,7 +2,6 @@
 import argparse
 import asyncio
 import logging
-import signal
 import sys
 from datetime import date
 
@@ -66,12 +65,14 @@ def main() -> None:
         sys.exit(1 if asyncio.run(collect(args, settings)) else 0)
     if args.command == "relay" and not settings.rabbitmq_url:
         raise SystemExit("Falta RABBITMQ_URL")
-    from .worker import send_events, serve
+    from .worker import send_events, serve, stop_on_signal
 
     if args.command == "relay":
         sys.exit(1 if send_events(settings)[1] else 0)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # deja la corrida como interrumpida
-    serve(settings)
+    try:
+        serve(settings, stop_on_signal())
+    except KeyboardInterrupt:
+        log.info("Detenido")  # la corrida quedó como interrumpida
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ el intervalo pendiente y las últimas diez recolecciones.
 | `S3_ENDPOINT_URL` | Solo para un S3 local |
 | `RABBITMQ_URL`, `EVENT_EXCHANGE`, `EVENT_ROUTING_KEY` | Van juntas y no tienen valor por defecto: los nombres son de HM-53 |
 | `MQTT_URL` | Opcional: `mqtts://usuario:clave@servidor:puerto/tema`. Sin ella no hay telemetría |
-| `HUELLAMAP_OVERLAP_MINUTES` | Margen que se relee. 120 por defecto, de 0 a 720 |
+| `HUELLAMAP_OVERLAP_MINUTES` | Margen que se relee. 15 por defecto, de 0 a 720 |
 | `HUELLAMAP_COOKIES_FILE`, `HUELLAMAP_SOURCES_FILE`, `HUELLAMAP_DATA_DIR` | Archivos |
 
 ## Garantías

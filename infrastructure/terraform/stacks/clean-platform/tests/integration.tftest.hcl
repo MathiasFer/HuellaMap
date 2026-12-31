@@ -229,6 +229,12 @@ run "services_reuse_the_platform" {
   }
   assert {
     condition = alltrue([for container in jsondecode(module.scraper[0].task.container_definitions) :
+      container.name == "storage-credentials" || contains([for item in container.environment : "${item.name}=${item.value}"], "HUELLAMAP_OVERLAP_MINUTES=15")
+    ])
+    error_message = "The default overlap is 15 minutes."
+  }
+  assert {
+    condition = alltrue([for container in jsondecode(module.scraper[0].task.container_definitions) :
       contains([for item in try(container.secrets, []) : item.name], "MQTT_URL") == (container.name == "worker")
     ])
     error_message = "Only the collection sends telemetry, and its address is a secret."

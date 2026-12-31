@@ -1,7 +1,8 @@
 """Collects only when an administrator asks for it. There is no schedule: the API stores the request and this process takes it."""
 import asyncio
 import logging
-import time
+import signal
+import threading
 from contextlib import nullcontext
 from datetime import date
 from uuid import UUID
@@ -125,17 +126,29 @@ def run_once(connection, settings: Settings, **adapters) -> str | None:
     return state
 
 
-def serve(settings: Settings, poll_seconds: float = 5) -> None:
-    while True:
+def stop_on_signal() -> threading.Event:
+    """KeyboardInterrupt, because psycopg then cancels the query that is running. The closing of the connection can still fail and hide
+    it, so the event also remembers the order: after it, no request is taken."""
+    stopping = threading.Event()
+
+    def stop(*_):
+        stopping.set()
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
+    return stopping
+
+
+def serve(settings: Settings, stopping: threading.Event, poll_seconds: float = 5) -> None:
+    while not stopping.is_set():
         try:
             with connect(settings.database_url) as connection, single_run(connection):
                 PostgresRuns(connection).interrupt_abandoned()
                 announce_last(connection, settings)
                 log.info("Waiting for a request")
-                while True:
+                while not stopping.is_set():
                     run_once(connection, settings)
-                    time.sleep(poll_seconds)
+                    stopping.wait(poll_seconds)
         except (psycopg.OperationalError, RunActive) as error:
             # During a deployment the previous worker may still be closing.
             log.warning("Not ready: %s", type(error).__name__)
-            time.sleep(poll_seconds)
+            stopping.wait(poll_seconds)

@@ -2,7 +2,10 @@
 import asyncio
 import json
 import os
+import subprocess
+import sys
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -237,7 +240,10 @@ def on_demand(db, dsn, bucket, tmp_path, monkeypatch):
 def test_an_administrator_collects_only_what_is_pending(on_demand, db):
     before = on_demand.client.get("/api/scraper/status").json()
     assert (before["sources"], before["sourcesNeverRead"], before["active"], before["recent"]) == (1, 1, None, [])
-    assert on_demand.work() is None  # nothing happens without a request
+    def forbidden(_settings):
+        raise AssertionError("the source was opened without a request")
+    assert worker.run_once(db, on_demand.settings, open_source=forbidden) is None
+    assert db.execute("SELECT count(*) FROM collection_run").fetchone() == (0,)
 
     asked = on_demand.client.post("/api/scraper/collections")
     assert (asked.status_code, asked.json()["state"]) == (202, "REQUESTED")
@@ -305,6 +311,33 @@ def test_a_restored_backup_keeps_the_coverage_and_the_last_state(on_demand, db):
         assert datetime.fromisoformat(received[0][1]["at"]) == runs.last_finished()[1]
     finally:
         client.disconnect()
+
+
+def test_a_stop_interrupts_the_collection_and_keeps_the_interval_pending(on_demand, db):
+    async def stop(*_):
+        raise SystemExit(0)  # what the signal of a teardown does
+    on_demand.source.read_group = stop
+    on_demand.client.post("/api/scraper/collections")
+    with pytest.raises(SystemExit):
+        on_demand.work()
+    now = on_demand.client.get("/api/scraper/status").json()
+    assert (now["active"], now["recent"][0]["state"], now["sourcesNeverRead"]) == (None, "INTERRUPTED", 1)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM")
+@pytest.mark.parametrize("delay", [0, 0.002, 0.005, 0.02, 1])
+def test_a_stopped_worker_takes_no_more_requests(on_demand, db, delay):
+    process = subprocess.Popen([sys.executable, "-m", "huellamap_scraper", "worker"], stderr=subprocess.PIPE, text=True)
+    try:
+        assert any("Waiting for a request" in line for line in process.stderr)
+        time.sleep(delay)  # also in the middle of a query
+        process.terminate()
+        assert process.wait(10) == 0
+        on_demand.client.post("/api/scraper/collections")
+        assert on_demand.client.get("/api/scraper/status").json()["active"]["state"] == "REQUESTED"
+    finally:
+        process.kill()
+        process.stderr.close()
 
 
 def test_the_checkpoints_of_the_first_version_are_kept(dsn):

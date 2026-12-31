@@ -149,8 +149,10 @@ python scripts/clean_account.py events --environment qa --account <id> --set out
 
 An administrator opens **Administración, Recolección** and presses the button. The API stores the request in PostgreSQL, and the worker takes it in a few seconds.
 
-- **Interval:** each source continues from its last complete reading, less two hours for the posts that a moderator approves late (`HUELLAMAP_OVERLAP_MINUTES`, from 0 to
-  720). It never reads more than 36 hours back, or before 2026-12-28 00:00 in Ecuador. These two limits are in the code, not in the configuration.
+- **Idle:** the worker only asks its database for a request every five seconds. It does not open the browser or the source until an administrator asks. It can still send events
+  that an earlier collection left waiting.
+- **Interval:** each source continues from its last complete reading, less 15 minutes for the posts that appear late. `integration --scraper-overlap <minutes>` changes it, from 0 to
+  720. It never reads more than 36 hours back, or before 2026-12-28 00:00 in Ecuador. These two limits are in the code, not in the configuration.
 - **A gap:** if nobody collects for more than 36 hours, the older part is lost. The page says so.
 - **Failures:** a source that was not read completely keeps its interval pending. An expired session stops the whole collection, because insisting can block the account.
 - **One at a time:** a unique index allows one active request, and a lock allows one worker. A request that nobody takes in ten minutes ends as interrupted.
@@ -158,6 +160,8 @@ An administrator opens **Administración, Recolección** and presses the button.
   repeated by itself.
 - **Token:** the API accepts the token of Reports with the role `ADMIN`, like the moderation of the external posts, so Keycloak does not change.
 - Nothing is published by itself. The posts still wait for a person.
+- **Not known yet:** whether the date of a post that a moderator approves is the one of the approval or the one of its creation. If it is the creation, a post approved more than
+  15 minutes later is not found. Session 2B checks it.
 
 ## Scraper telemetry
 
@@ -208,7 +212,8 @@ The photos are not in Supabase: the photo backup has them. **Tested** by `tests/
 **Rollback of a service:** `down`, `integration --set <service>=off`, `up`. Its database, files and registry stay, and turning it on again uses them. The previous
 services do not depend on the new ones. **Rollback of an image:** the sealed release decides it, as before.
 
-A collection that is running when `down` or `contain` stops the services ends as interrupted. Its interval stays pending.
+`down` and `contain` stop the Scraper before the other services, so no collection starts during a teardown. One that is running ends as interrupted, and its interval stays
+pending. A request that nobody took expires, also after a restoration.
 
 ## Tests
 

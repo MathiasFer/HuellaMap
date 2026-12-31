@@ -956,7 +956,9 @@ class DisposableTest(CleanAccountTest):
         self.down()
         stored = [path.name for path in (self.root / "backups").glob("*/s3-reports-v2/*.metadata.json.gpg")]
         self.assertEqual(stored, [hashlib.sha256(b"raw-posts/1.jpg").hexdigest() + ".metadata.json.gpg"], "uploads and platform files are not photos")
-        self.run_main("integration", FIRST, *every)
+        with self.assertRaisesRegex(SystemExit, "from 0 to 720"):
+            self.run_main("integration", FIRST, *every, "--scraper-overlap", "721")
+        self.run_main("integration", FIRST, *every, "--scraper-overlap", "45")
 
         with self.assertRaisesRegex(SystemExit, "Store these SecureString parameters first.*deduplication/url.*scraper/session"):
             self.run_main("up", FIRST)
@@ -979,6 +981,7 @@ class DisposableTest(CleanAccountTest):
         self.assertEqual(final["database_bootstrap"]["extra_databases"], ["map", "organizations", "scraper"])
         self.assertEqual({**self.digests, **EXTENDED}, final["release_images"])
         self.assertEqual(final["integration_ecs"]["scraper"], final["integration_ecs"]["enrichment"], "a service like the others, without a schedule")
+        self.assertEqual(final["scraper_overlap_minutes"], 45)
         self.assertIn("scraper-service", self.here["state"]["clean-persistent/qa.tfstate"]["integration_repositories"])
         self.run_main("events", FIRST, "--set", "map_consumer=on", "--set", "external_reports=on")
 
@@ -1056,6 +1059,22 @@ class DisposableTest(CleanAccountTest):
         with patch.object(clean_account.time, "monotonic", lambda: next(clock)), self.assertRaisesRegex(SystemExit, "still running"):
             self.down()
         self.assertEqual((len(here["snapshots"]), self.world.destroyed), (snapshots, destroyed))
+
+    def test_the_scraper_stops_before_the_other_services(self):
+        """HM-59: no collection may start while the others stop."""
+        account, order = clean_account.Account("qa", FIRST), []
+
+        def aws(_service, operation, *args, **_options):
+            if operation == "list-services":
+                found = ("identity", "web") if args[1].endswith("identity-fargate") else ("enrichment", "reports", "scraper")
+                return {"serviceArns": [f"arn:aws:ecs:service/{args[1]}/huellamap-qa-{name}" for name in found]}
+            order.append((args[1].rsplit("-", 1)[-1], args[3].rsplit("-", 1)[-1], args[5]))
+        with patch.object(account, "aws", aws), patch.object(account, "running_tasks", return_value=0), patch.object(
+                account, "instance", return_value=None):
+            account.quiesce()
+        self.assertEqual(order[0], ("reports", "scraper", "0"))
+        self.assertEqual({(name, count) for _, name, count in order}, {(name, "0") for name in (
+            "identity", "web", "enrichment", "reports", "scraper")})
 
     def test_task_shutdown_requires_explicit_stopped_status_after_partial_responses(self):
         account = clean_account.Account("qa", FIRST)

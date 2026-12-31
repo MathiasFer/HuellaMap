@@ -246,7 +246,9 @@ as `ADMIN` in **Administración, Recolección**:
 - [ ] Enrichment has the posts, Deduplication has their assessments, and no dead-letter queue has messages.
 - [ ] Reports has them as `PENDING` or in review. **None was published without a person.**
 - [ ] An `ADMIN` publishes one and rejects another. The published one reaches Search and Map.
-- [ ] Collect again: the interval is about two hours, and there are no repeated posts.
+- [ ] Collect again: the interval is about 15 minutes, and there are no repeated posts.
+- [ ] In a source with approval by a moderator, look for a post approved late and compare its date with the one stored. If it is the date of its creation, raise
+  `--scraper-overlap` with QA down.
 - [ ] After the next restoration, the history and the coverage are the same, and the monitor shows the last state again.
 
 If the session of the source is refused, stop there: do not try to avoid its controls. The rest of 2B does not depend on it.
