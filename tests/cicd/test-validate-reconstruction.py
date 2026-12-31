@@ -113,6 +113,20 @@ class CompareTest(unittest.TestCase):
         self.assertIn("changed", tool.compare({**capture(), "persistent": {"buckets": {own: "y"}}},
                                               {**capture("two"), "persistent": {"buckets": {own: "z"}}})[0][0])
 
+    def test_only_the_configuration_of_the_destroyed_host_may_leave_the_photos(self):
+        """Session 2A: the comparison said NO-GO for the file that Terraform deletes with the data host."""
+        def result(name, lifecycle="down"):
+            one, two = capture(), capture("two", lifecycle=lifecycle)
+            one["persistent"], two["persistent"] = {"photos": {name: "x", "report-images/a": "y"}}, {"photos": {"report-images/a": "y"}}
+            return tool.compare(one, two)
+        own = "platform/data-host-d8cc9cc98568.json.gz"
+        problems, notes = result(own)
+        self.assertEqual(problems, [])
+        self.assertIn("it is configuration, not a photo", " ".join(notes), "it is reported, not hidden")
+        self.assertEqual(result(own, "up")[0], [f"photos: {own} disappeared"], "a running host needs it")
+        for name in ("report-images/b", "platform/other.json.gz", "report-images/" + own, own + ".jpg"):
+            self.assertEqual(result(name)[0], [f"photos: {name} disappeared"])
+
     def test_the_summary_never_hides_a_failure_or_a_pending_criterion(self):
         with tempfile.TemporaryDirectory() as folder:
             rows = [capture("a", balance=8.0, lifecycle="down"),
