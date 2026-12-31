@@ -101,11 +101,18 @@ If the rows differ, no service has started. Keep the output and stop.
 
 ```powershell
 python scripts\validate_reconstruction.py capture --account $account --label restored --output "$output\captures" --balance 50
+
+$secure = Get-Content "$env:USERPROFILE\.huellamap-backup\hm57-e2e-accounts.dpapi" | ConvertTo-SecureString
+foreach ($line in (New-Object Net.NetworkCredential('', $secure)).Password -split "`r?`n") {
+    $label, $user, $password = $line -split "`t"
+    if ($label -eq 'USER_A') { $env:QA_E2E_USER_A_USERNAME = $user; $env:QA_E2E_USER_A_PASSWORD = $password }
+}
+Remove-Variable secure, line, label, user, password
 python scripts\validate_reconstruction.py report check --file C:\Projects\HuellaMap-hm57-captures\report.json
 ```
 
-The first command needs the real balance of the page. The second one signs in with the E2E accounts (`QA_E2E_USER_*` and `QA_E2E_ORG_*`, only in this window) and
-checks that the report and the photo of the previous account are identical. Do not add `--search`: Search is empty in this session.
+The first command needs the real balance of the page. The last one signs in with the E2E account of HM-57 and checks that the
+report and the photo of the previous account are identical. That report is valid until 2027-01-23. Do not add `--search`: Search is empty in this session.
 
 - [ ] Every line of the capture says PASS. A failed check is written down, not repeated until it passes.
 - [ ] The report and the bytes of its photo are the same.
@@ -118,7 +125,7 @@ Start it with at least 1 h 20 min left, even if block 5 is unfinished.
 ```powershell
 python scripts\clean_account.py down @qa --output "$output\backups"
 python scripts\clean_account.py status @qa
-Remove-Item Env:HUELLAMAP_BACKUP_PASSPHRASE, Env:AWS_PROFILE
+Remove-Item Env:HUELLAMAP_BACKUP_PASSPHRASE, Env:AWS_PROFILE, Env:QA_E2E_USER_A_USERNAME, Env:QA_E2E_USER_A_PASSWORD
 ```
 
 - [ ] The backup was rehearsed with 0 mismatches, and `Persistent resources verified` appears.
