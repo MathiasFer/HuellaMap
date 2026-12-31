@@ -15,6 +15,8 @@ GROUP = "100"
 NOW = datetime.now(UTC).replace(microsecond=0)
 START = NOW - timedelta(days=1)
 PEOPLE = ("Juana Quishpe", "Carlos Andrade", "Rosa Elena Vaca")
+# As long as a real one. A short number also appears by chance inside a random UUID, whose groups have at most 12 digits.
+AUTHOR = "100055005500550"
 CONTACTS = ("0987654321", "+593 98 765 4321", "ana.prueba@example.org", "https://www.facebook.com/juana.quishpe.9")
 SCHEMA = Draft202012Validator(json.loads((Path(__file__).resolve().parents[3] / "contracts/events/scraper/v1/schema.json")
                                          .read_text(encoding="utf-8")), format_checker=FormatChecker())
@@ -37,7 +39,7 @@ def story(number, attached=None, photos=1):
 
 def from_profile(number, post_id="77"):
     return {"id": "x", "post_id": post_id, "permalink_url": "https://www.facebook.com/juana.quishpe.9/posts/77",
-            "actors": [{"id": "5500", "name": "Juana Quishpe"}], "creation_time": int(NOW.timestamp()) - 60 * number,
+            "actors": [{"id": AUTHOR, "name": "Juana Quishpe"}], "creation_time": int(NOW.timestamp()) - 60 * number,
             "message": {"text": f"Encontré un gatito {number}. Soy Juana Quishpe"}, "attachments": []}
 
 
@@ -48,7 +50,7 @@ def fifty():
 
 def feed(stories, complete=True):
     posts = [to_post(s, GROUP, "Mascotas de prueba", {GROUP}) for s in find_stories("\n".join(json.dumps(s) for s in stories))]
-    return GroupFeed(GROUP, "Mascotas de prueba", NOW, complete, posts=[p for p in posts if p])
+    return GroupFeed(GROUP, "Mascotas de prueba", complete, posts=[p for p in posts if p])
 
 
 class Source:
@@ -79,4 +81,4 @@ class Downloader:
 
 
 def private_data(text):
-    return [secret for secret in (*CONTACTS, *PEOPLE, "juana.quishpe", "5500", "98 765", "Quishpe") if secret in text]
+    return [secret for secret in (*CONTACTS, *PEOPLE, "juana.quishpe", AUTHOR, "98 765", "Quishpe") if secret in text]

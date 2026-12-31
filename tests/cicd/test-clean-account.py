@@ -74,6 +74,7 @@ class World:
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
         self.damage, self.dns_records, self.dns_calls = None, {}, []
+        self.dns_zones = [{"id": 7, "name": "example.org"}]
         self.workflows = {**dict.fromkeys(disposable.GATES, "active"), **dict.fromkeys(disposable.INCOMPATIBLE, "disabled_manually")}
         self.qa_code = "old code"
         self.deployments, self.destroyed, self.extra_deletions, self.failed_destroys = [], 0, [], 0
@@ -252,8 +253,6 @@ class World:
                 clean_account.BROKER_PARAMETERS if "storage_broker" in wanted else ())
             if "messaging_role_arn" in wanted.get("data_host", {}):
                 published += tuple(name for name in clean_account.integration_parameters({"integration": dict.fromkeys(clean_account.INTEGRATION, True)}))
-            if "scraper_schedule" in wanted and saved["kind"] == "apply":
-                here["schedules"] = ["huellamap-qa-scraper"]
             for name in published:
                 here["parameters"].setdefault(prefix + name, "published by the host")
             if "reports_ecs_intermediary" in wanted:
@@ -358,12 +357,7 @@ class World:
             images = here["state"][clean_account.platform_key(self.environment, self.environment == "qa")]["release_images"]
             image = self.wrong_image or images["web" if name == "web" else f"{name}-service"]
             answer = {"taskDefinition": {"containerDefinitions": [{"name": "storage-credentials", "image": "x"}, {"name": name, "image": f"registry/{name}@{image}"}]}}
-        elif operation == "list-schedules":
-            answer = {"Schedules": [{"Name": name} for name in here.get("schedules", [])]}
-        elif operation == "delete-schedule":
-            here["schedules"].remove(option["--name"])
         elif operation in ("start-db-instance", "stop-db-instance"):
-            assert not here.get("schedules"), "the scraper could start during a teardown"
             here["power"].append(operation)
             here["database"] = "available" if operation.startswith("start") else "stopped"
         elif operation == "describe-volumes":
@@ -484,6 +478,9 @@ class World:
             return self.dynv6(address, parts.path.removeprefix("/api/v2"))
         elif parts.path in ("/api/analytics/reports/summary", "/api/organizations/mine"):
             raise clean_account.urllib.error.HTTPError(address, 401, "", {}, io.BytesIO())
+        elif parts.path == "/api/map/density" and not {"west", "south", "east", "north", "zoom"} <= set(urllib.parse.parse_qs(parts.query)):
+            # As the real service: without its viewport the answer is 400.
+            raise clean_account.urllib.error.HTTPError(address, 400, "", {}, io.BytesIO())
         response = io.BytesIO(body)
         response.status = status
         return response
@@ -493,9 +490,10 @@ class World:
         method = request.get_method()
         body = json.loads(request.data) if request.data else None
         if path.startswith("/zones/by-name/"):
-            if path != "/zones/by-name/example.org":
-                raise clean_account.urllib.error.HTTPError(path, 404, "", {}, io.BytesIO())
-            answer = {"id": 7, "name": "example.org"}
+            # As the real service with a name that is not a zone.
+            raise TimeoutError
+        if path == "/zones":
+            answer = self.dns_zones
         elif method == "GET":
             answer = [{"id": key, **row} for key, row in self.dns_records.items()]
         elif method == "POST":
@@ -821,6 +819,17 @@ class CleanAccountTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "other records"):
             self.up(FIRST)
 
+    def test_the_dns_zone_is_the_longest_parent_of_the_token(self):
+        dynv6, zones = clean_account.script("dynv6"), [{"id": 1, "name": "example.org"}, {"id": 2, "name": "qa.example.org"}]
+        self.world.dns_zones = zones
+        self.assertEqual(dynv6.zone_of("dns-token", "map.qa.example.org")["id"], 2)
+        self.assertEqual(dynv6.zone_of("dns-token", "map.example.org")["id"], 1)
+        for others in ([], [{"id": 3, "name": "other.org"}, {"id": 4, "name": "ple.org"}, {"id": 5, "name": "org"}]):
+            self.world.dns_zones = others
+            with self.assertRaisesRegex(SystemExit, "cannot edit the zone"):
+                dynv6.publish("dns-token", {"map.example.org": "balancer.example"})
+        self.assertEqual(self.world.dns_calls, [], "nothing is written in a zone that is not its own")
+
     def test_expired_credentials_and_another_account_are_different(self):
         self.world.valid = False
         with self.assertRaisesRegex(SystemExit, "expired"):
@@ -954,7 +963,7 @@ class DisposableTest(CleanAccountTest):
         """HM-68: enabled while QA is down, in the backup, and turned off without losing their data."""
         self.install()
         before, photos = self.final(FIRST), self.here["buckets"][f"huellamap-photos-qa-{FIRST}"]
-        self.assertFalse({"integration_ecs", "scraper_schedule"} & set(before))
+        self.assertFalse({"integration_ecs"} & set(before))
         self.assertNotIn("extra_databases", before["database_bootstrap"])
         photos["incoming/upload"], photos["platform/data-host.json.gz"], photos["raw-posts/1.jpg"] = ((b"x", "image/jpeg"),) * 3
         every = [part for name in clean_account.INTEGRATION for part in ("--set", f"{name}=on")]
@@ -963,11 +972,9 @@ class DisposableTest(CleanAccountTest):
         self.down()
         stored = [path.name for path in (self.root / "backups").glob("*/s3-reports-v2/*.metadata.json.gpg")]
         self.assertEqual(stored, [hashlib.sha256(b"raw-posts/1.jpg").hexdigest() + ".metadata.json.gpg"], "uploads and platform files are not photos")
-        with self.assertRaisesRegex(SystemExit, "needs --scraper-start"):
-            self.run_main("integration", FIRST, *every)
-        with self.assertRaisesRegex(SystemExit, "with its time zone"):
-            self.run_main("integration", FIRST, *every, "--scraper-start", "2027-01-04")
-        self.run_main("integration", FIRST, *every, "--scraper-start", "2027-01-04T00:00:00-05:00", "--scraper-schedule", "rate(6 hours)")
+        with self.assertRaisesRegex(SystemExit, "from 0 to 720"):
+            self.run_main("integration", FIRST, *every, "--scraper-overlap", "721")
+        self.run_main("integration", FIRST, *every, "--scraper-overlap", "45")
 
         with self.assertRaisesRegex(SystemExit, "Store these SecureString parameters first.*deduplication/url.*scraper/session"):
             self.run_main("up", FIRST)
@@ -989,18 +996,18 @@ class DisposableTest(CleanAccountTest):
         self.assertIn("map", final["projection_ecs"])
         self.assertEqual(final["database_bootstrap"]["extra_databases"], ["map", "organizations", "scraper"])
         self.assertEqual({**self.digests, **EXTENDED}, final["release_images"])
-        self.assertEqual(self.here["schedules"], ["huellamap-qa-scraper"])
+        self.assertEqual(final["integration_ecs"]["scraper"], final["integration_ecs"]["enrichment"], "a service like the others, without a schedule")
+        self.assertEqual(final["scraper_overlap_minutes"], 45)
         self.assertIn("scraper-service", self.here["state"]["clean-persistent/qa.tfstate"]["integration_repositories"])
         self.run_main("events", FIRST, "--set", "map_consumer=on", "--set", "external_reports=on")
 
         self.down()
-        self.assertEqual(self.here["schedules"], [])
         backup = clean_account.Vault(max((path.parent for path in (self.root / "backups").glob("*/backup.json")), key=lambda path: path.name))
         self.assertTrue({"db/map.dump", "db/organizations.dump", "db/scraper.dump"} <= set(backup.names("db")))
         self.run_main("integration", FIRST, *[part.replace("=on", "=off") for part in every])
         self.assertEqual(self.run_main("up", FIRST), 0)
         final = self.final(FIRST)
-        self.assertFalse({"integration_ecs", "scraper_schedule"} & set(final))
+        self.assertFalse({"integration_ecs"} & set(final))
         self.assertNotIn("messaging_role_arn", final["data_host"])
         self.assertFalse(final["events"]["map_consumer"] or final["events"]["external_reports"])
         self.assertEqual(final["database_bootstrap"]["extra_databases"], ["map", "organizations", "scraper"], "the data stays")
@@ -1029,11 +1036,17 @@ class DisposableTest(CleanAccountTest):
         self.here = self.world.accounts[FIRST]
 
         self.down()
-        every = [part for name in clean_account.INTEGRATION for part in ("--set", f"{name}=on")]
-        self.run_main("integration", FIRST, *every, "--scraper-start", "2027-01-04T00:00:00-05:00")
-        for names in clean_account.INTEGRATION_SECRETS.values():
-            self.here["parameters"] |= {f"/huellamap/qa/{name}": "external" for name in names}
+        # Session 2A: the approved candidate has the nine, and the Scraper and its secrets wait for session 2B.
+        first = [part for name in clean_account.INTEGRATION if name != "scraper" for part in ("--set", f"{name}=on")]
+        self.run_main("integration", FIRST, *first)
+        self.here["parameters"] |= {f"/huellamap/qa/{name}": "external" for name in clean_account.INTEGRATION_SECRETS["deduplication"]}
         self.candidate["images"] = nine
+        self.assertEqual(self.up(FIRST), 0)
+        self.assertEqual({*nine, "web"} - {"scraper-service"}, {*self.final(FIRST)["release_images"]} - {"storage-renewer"})
+        self.assertNotIn("scraper", self.final(FIRST)["integration_ecs"])
+        self.down()
+        self.run_main("integration", FIRST, "--set", "scraper=on")
+        self.here["parameters"] |= {f"/huellamap/qa/{name}": "external" for name in clean_account.INTEGRATION_SECRETS["scraper"]}
         self.assertEqual(self.up(FIRST), 0)
         self.assertEqual({*nine, "web"}, {*self.final(FIRST)["release_images"]} - {"storage-renewer"})
         self.assertEqual(json.dumps(self.world.accounts[SECOND]["state"], sort_keys=True), previous, "the previous account is untouched")
@@ -1069,6 +1082,22 @@ class DisposableTest(CleanAccountTest):
             self.down()
         self.assertEqual((len(here["snapshots"]), self.world.destroyed), (snapshots, destroyed))
 
+    def test_the_scraper_stops_before_the_other_services(self):
+        """HM-59: no collection may start while the others stop."""
+        account, order = clean_account.Account("qa", FIRST), []
+
+        def aws(_service, operation, *args, **_options):
+            if operation == "list-services":
+                found = ("identity", "web") if args[1].endswith("identity-fargate") else ("enrichment", "reports", "scraper")
+                return {"serviceArns": [f"arn:aws:ecs:service/{args[1]}/huellamap-qa-{name}" for name in found]}
+            order.append((args[1].rsplit("-", 1)[-1], args[3].rsplit("-", 1)[-1], args[5]))
+        with patch.object(account, "aws", aws), patch.object(account, "running_tasks", return_value=0), patch.object(
+                account, "instance", return_value=None):
+            account.quiesce()
+        self.assertEqual(order[0], ("reports", "scraper", "0"))
+        self.assertEqual({(name, count) for _, name, count in order}, {(name, "0") for name in (
+            "identity", "web", "enrichment", "reports", "scraper")})
+
     def test_task_shutdown_requires_explicit_stopped_status_after_partial_responses(self):
         account = clean_account.Account("qa", FIRST)
         cluster = f"{account.names}-reports"
@@ -1093,6 +1122,50 @@ class DisposableTest(CleanAccountTest):
             self.assertEqual(account.running_tasks(), 1)
             reply["failures"].clear()
             self.assertEqual(account.running_tasks(), 0)
+
+    def test_a_task_that_ecs_forgets_after_an_hour_stays_confirmed(self):
+        """Session 1 in the new account: the bootstrap task was STOPPED in every check, and the teardown refused one hour later because ECS
+        still listed it but no longer described it."""
+        cluster = "huellamap-qa-reports"
+        listed, described = {"RUNNING": [], "STOPPED": ["task/old"]}, {}
+
+        def aws(_service, operation, *args):
+            if operation == "describe-clusters":
+                return {"clusters": [{"clusterName": cluster}],
+                        "failures": [{"arn": name, "reason": "MISSING"} for name in args[1:] if name != cluster]}
+            if operation == "list-tasks":
+                return {"taskArns": list(listed[args[-1]])}
+            tasks = args[args.index("--tasks") + 1:]
+            return {"tasks": [{"taskArn": task, "lastStatus": described[task]} for task in tasks if task in described],
+                    "failures": [{"arn": task, "reason": "MISSING"} for task in tasks if task not in described]}
+
+        def account():
+            new = clean_account.Account("qa", FIRST)
+            new.aws = aws
+            return new
+
+        described["task/old"] = "STOPPED"
+        seen = account()
+        self.assertEqual(seen.running_tasks(), 0)
+        described.clear()
+        self.assertEqual(seen.running_tasks(), 0, "it was STOPPED, and a stopped task never starts again")
+        seen.require_stopped_tasks()
+
+        # Another process never saw it STOPPED: MISSING is not a proof, so it refuses and says which task it is.
+        with self.assertRaisesRegex(SystemExit, "unconfirmed for 1 ECS tasks: old"):
+            account().require_stopped_tasks()
+        # A new task blocks, also when ECS forgets it before anybody saw it STOPPED.
+        listed["RUNNING"], described["task/new"] = ["task/new"], "DEPROVISIONING"
+        self.assertEqual(seen.running_tasks(), 1)
+        listed["RUNNING"] = []
+        described.clear()
+        with self.assertRaisesRegex(SystemExit, "unconfirmed for 1 ECS tasks: new"):
+            seen.require_stopped_tasks()
+        described["task/new"] = "STOPPED"
+        self.assertEqual(seen.running_tasks(), 0)
+        # An earlier confirmation is not trusted if ECS says that the task should run.
+        listed["RUNNING"], described["task/old"] = ["task/old"], "RUNNING"
+        self.assertEqual(seen.running_tasks(), 1)
 
     def test_teardown_rechecks_checksum_and_version_after_confirmation(self):
         for change, error in (("checksum", "checksum mismatch"), ("version", "version changed"),
@@ -1637,6 +1710,38 @@ class DisposableTest(CleanAccountTest):
         self.assertEqual(self.run_main("up", FIRST), 0, "it can also be started again")
         self.assertEqual({host["State"]["Name"] for host in self.here["hosts"].values()}, {"running"})
 
+    def test_a_contained_reconstruction_continues_without_restoring_again(self):
+        """Session 2A: AWS refused one resource of the services, and the next lab session continues."""
+        self.install()
+        self.down()
+        self.session("3:40")
+        apply, compare, compared = clean_account.Account.apply, clean_account.Account.compare_recovery, []
+
+        def refused(account, stage):
+            if stage == "services":
+                account.save(stage=stage)
+                raise SystemExit("terraform apply failed")
+            return apply(account, stage)
+
+        def counted(account):
+            compared.append(1)
+            return compare(account)
+        with patch.object(clean_account.Account, "compare_recovery", counted):
+            with patch.object(clean_account.Account, "apply", refused), self.assertRaisesRegex(SystemExit, "terraform apply failed"):
+                self.run_main("up", FIRST)
+            destroyed, restored = self.world.destroyed, self.here["restored_from"]
+            self.assertEqual(self.run_main("contain", FIRST), 0)
+            self.assertEqual((self.here["database"], self.progress()["lifecycle"]), ("stopped", "starting"))
+            self.clock += datetime.timedelta(hours=6)
+            self.session("3:55")
+            self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertEqual((len(compared), self.world.destroyed, self.here["restored_from"]), (1, destroyed, restored))
+        self.assertEqual((self.progress()["lifecycle"], self.progress()["contained"]), ("up", None))
+        # The services already wrote, so the teardown needs a new backup.
+        backups = len(self.rehearsed)
+        self.assertEqual(self.down(), 0)
+        self.assertEqual(len(self.rehearsed), backups + 1)
+
     def test_containment_deletes_load_balancers_only_when_asked(self):
         self.install()
         self.world.balancers = ("huellamap-qa-alb", "huellamap-prod-alb", "another-project")
@@ -1917,8 +2022,8 @@ class GeneratedInputTest(unittest.TestCase):
             state = {"host": f"{environment}.example.org", "ami_id": "ami-0123456789abcdef0", "academy_lab_role": True, "groq": True,
                      "certificate_arn": f"arn:aws:acm:us-east-1:{account}:certificate/one", "images": {**CONTENT, **EXTENDED}}
             if extended:
-                state |= {"integration": dict.fromkeys(clean_account.INTEGRATION, True), "scraper_start": "2027-01-04T00:00:00-05:00",
-                          "scraper_schedule": "rate(6 hours)", "enrichment_groq": True}
+                state |= {"integration": dict.fromkeys(clean_account.INTEGRATION, True), "enrichment_groq": True,
+                          "scraper_start": "2026-12-28T00:00:00-05:00", "scraper_schedule": None}  # Session 2A leaves these two; they mean nothing now.
             if environment == "qa":
                 state["persistent"] = {**PERSISTENT, "ecr_repository_urls": {
                     name: f"{account}.dkr.ecr.us-east-1.amazonaws.com/huellamap/{name}" for name in state["images"]}}

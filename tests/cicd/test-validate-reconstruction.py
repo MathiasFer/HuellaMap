@@ -92,6 +92,41 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(self.problems(account="1"), ["The captures belong to different accounts"])
         self.assertIn("services: down", self.problems(checks=[{"name": "services", "passed": False, "detail": "down"}])[0])
 
+    def test_only_the_first_backup_may_create_its_bucket(self):
+        """Session 1 in the new account: the first "down" creates the bucket of the backups, and the comparison said NO-GO."""
+        own, old = f"huellamap-backups-qa-{ACCOUNT}", {"huellamap-photos-qa": "x"}
+
+        def result(added, backup=(None, "20260102T000000Z"), before=old):
+            one, two = capture(backup=backup[0]), capture("two", backup=backup[1])
+            one["persistent"]["buckets"], two["persistent"]["buckets"] = before, {**before, **dict.fromkeys(added, "y")}
+            return tool.compare(one, two)
+        problems, notes = result([own])
+        self.assertEqual(problems, [])
+        self.assertIn("created by the first backup, 20260102T000000Z", " ".join(notes), "it is reported, not hidden")
+        self.assertEqual(result(["other"])[0], ["buckets: there are new ones, other"])
+        self.assertEqual(result([own, "other"])[0], ["buckets: there are new ones, other"])
+        self.assertIn("there are new ones", result(["huellamap-backups-qa-999999999999"])[0][0], "the one of another account")
+        self.assertIn("there are new ones", result([own], (None, None))[0][0], "without a verified backup")
+        self.assertIn("there are new ones", result([own], ("20260101T000000Z", "20260102T000000Z"))[0][0], "it already had backups")
+        self.assertIn("disappeared", tool.compare(
+            {**capture(), "persistent": {"buckets": {own: "y"}}}, {**capture("two"), "persistent": {"buckets": {}}})[0][0])
+        self.assertIn("changed", tool.compare({**capture(), "persistent": {"buckets": {own: "y"}}},
+                                              {**capture("two"), "persistent": {"buckets": {own: "z"}}})[0][0])
+
+    def test_only_the_configuration_of_the_destroyed_host_may_leave_the_photos(self):
+        """Session 2A: the comparison said NO-GO for the file that Terraform deletes with the data host."""
+        def result(name, lifecycle="down"):
+            one, two = capture(), capture("two", lifecycle=lifecycle)
+            one["persistent"], two["persistent"] = {"photos": {name: "x", "report-images/a": "y"}}, {"photos": {"report-images/a": "y"}}
+            return tool.compare(one, two)
+        own = "platform/data-host-d8cc9cc98568.json.gz"
+        problems, notes = result(own)
+        self.assertEqual(problems, [])
+        self.assertIn("it is configuration, not a photo", " ".join(notes), "it is reported, not hidden")
+        self.assertEqual(result(own, "up")[0], [f"photos: {own} disappeared"], "a running host needs it")
+        for name in ("report-images/b", "platform/other.json.gz", "report-images/" + own, own + ".jpg"):
+            self.assertEqual(result(name)[0], [f"photos: {name} disappeared"])
+
     def test_the_summary_never_hides_a_failure_or_a_pending_criterion(self):
         with tempfile.TemporaryDirectory() as folder:
             rows = [capture("a", balance=8.0, lifecycle="down"),
@@ -137,7 +172,7 @@ class Aws:
     """QA in one of its states. It accepts nothing that changes AWS."""
 
     def __init__(self, lifecycle):
-        self.up, self.calls, self.failure, self.extra = lifecycle == "up", [], {}, {}
+        self.up, self.calls, self.failure, self.extra, self.count, self.repositories = lifecycle == "up", [], {}, {}, 5, []
         self.parameters = {clean_account.HOST_READY: "i-1", "automation/N8N_ENCRYPTION_KEY": SECRET}
 
     def __call__(self, *args, **_options):
@@ -147,6 +182,8 @@ class Aws:
         if operation in self.failure:
             return self.failure[operation]
         up = self.up
+        if operation == "describe-repositories":
+            self.repositories = list(args[args.index("--repository-names") + 1:])
         rows = {
             "describe-vpcs": {"Vpcs": [{"VpcId": "vpc-1", "CidrBlock": "10", "IsDefault": False}, {"VpcId": "vpc-0", "CidrBlock": "1", "IsDefault": True}]},
             "describe-subnets": {"Subnets": []},
@@ -162,8 +199,9 @@ class Aws:
             "list-clusters": {"clusterArns": []}, "describe-nat-gateways": {"NatGateways": []}, "describe-addresses": {"Addresses": []},
             "describe-network-interfaces": {"NetworkInterfaces": [{"Association": {"PublicIp": "1"}}] * up},
             "get-parameters-by-path": {"Parameters": [{"Name": f"/huellamap/qa/{name}", "Value": value} for name, value in self.parameters.items()]},
-            "list-services": {"serviceArns": ["one"]},
-            "describe-services": {"services": [{"serviceName": "one", "desiredCount": 1, "runningCount": 1, "deployments": [{}]}]},
+            "list-services": {"serviceArns": [f"s{n}" for n in range(2 if "identity-fargate" in " ".join(args) else self.count - 2)]},
+            "describe-services": {"services": [{"serviceName": name, "desiredCount": 1, "runningCount": 1, "deployments": [{}]}
+                                               for name in args[args.index("--services") + 1:]] if "--services" in args else []},
             "describe-target-groups": {"TargetGroups": [{"TargetGroupName": "g", "TargetGroupArn": "g"}]},
             "describe-target-health": {"TargetHealthDescriptions": [{"TargetHealth": {"State": "healthy"}}]},
             "send-command": {"Command": {"CommandId": "c"}},
@@ -221,6 +259,24 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual([key for key, passed in checks.items() if not passed], [name])
         checks, _ = self.capture("up", lambda _aws, account: account.state["recovery"].update(verified=False))
         self.assertFalse(checks["restored data"])
+
+    def test_the_nine_services_are_all_checked(self):
+        def nine(count):
+            def prepare(aws, account):
+                self.aws, aws.count = aws, count
+                account.state["integration"] = dict.fromkeys(clean_account.INTEGRATION, True)
+            return prepare
+        # Four services, the web and the five of HM-68.
+        checks, record = self.capture("up", nine(10))
+        self.assertTrue(checks["services and images"], self.output)
+        self.assertIn("the 10 ECS services", self.output)
+        for name in clean_account.INTEGRATION:
+            self.assertIn(f"huellamap/{name}-service", self.aws.repositories)
+            self.assertIn(f"huellamap/{name}-service@sha256:1", record["persistent"]["images"])
+        for count in (5, 8, 9):
+            checks, _ = self.capture("up", nine(count))
+            self.assertFalse(checks["services and images"])
+            self.assertIn(f"Expected 10 ECS services and found {count}", self.output)
 
     def test_a_replaced_task_is_waited_for_but_never_accepted(self):
         """After "up" 3 the old Analytics task was still draining. The capture failed, and nobody saw it end."""

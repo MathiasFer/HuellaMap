@@ -13,7 +13,7 @@ DISPOSABLE = {
     "aws_apigatewayv2_stage", "aws_apigatewayv2_vpc_link", "aws_appautoscaling_policy", "aws_appautoscaling_target",
     "aws_cloudwatch_log_group", "aws_db_instance", "aws_db_parameter_group", "aws_db_subnet_group", "aws_ecs_cluster",
     "aws_ecs_service", "aws_ecs_task_definition", "aws_instance", "aws_lambda_function", "aws_lambda_permission", "aws_lb", "aws_lb_listener", "aws_lb_listener_rule",
-    "aws_lb_target_group", "aws_lb_target_group_attachment", "aws_s3_bucket_notification", "aws_scheduler_schedule",
+    "aws_lb_target_group", "aws_lb_target_group_attachment", "aws_s3_bucket_notification",
     "aws_security_group", "aws_security_group_rule", "aws_sqs_queue",
     # Only files that Terraform wrote, such as the ones of the data host. It never manages a photo.
     "aws_s3_object",

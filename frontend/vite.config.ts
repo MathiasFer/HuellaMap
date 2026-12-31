@@ -28,6 +28,10 @@ export default defineConfig({
         // For the browser this is the same origin. The service only accepts HTTPS origins, so the local one is not sent.
         configure: (proxy) => proxy.on('proxyReq', (request) => request.removeHeader('origin')),
       },
+      '/api/scraper': {
+        target: process.env.VITE_SCRAPER_PROXY_TARGET || process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8082',
+        changeOrigin: true,
+      },
       '/api': {
         target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8082',
         changeOrigin: true,

@@ -169,7 +169,6 @@ class FacebookFeedSource:
         return GroupFeed(
             group_id=group_id,
             group_name=group_name,
-            newest_at=max(published_at(s) for s in stories.values()),
             complete=reached_cutoff() and not unread,
             discarded=len(recent) - len(posts),
             posts=posts,

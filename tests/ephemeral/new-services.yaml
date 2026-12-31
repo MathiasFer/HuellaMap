@@ -212,17 +212,39 @@ services:
     healthcheck: *python-health
     depends_on: *deduplication-needs
 
-  # The scraper is a task: it runs by order of a test, with synthetic posts on its standard input (synthetic_posts.py).
+  # An administrator asks for a collection through this API. A test then runs the worker once, with synthetic posts on its
+  # standard input (synthetic_posts.py): only the page of the platform is replaced.
+  scraper-migrate:
+    image: &scraper-image ${CANDIDATE_SCRAPER_IMAGE:-hm-candidate/scraper-service:unset}
+    command: ["migrate"]
+    environment: &scraper-environment
+      <<: [*oidc, *raw]
+      OIDC_AUDIENCE: reports-service
+      DATABASE_URL: postgresql://scraper:candidate-only@postgres:5432/scraper
+      RABBITMQ_URL: amqp://candidate:candidate-only@rabbitmq:5672/
+      EVENT_EXCHANGE: candidate.work
+      EVENT_ROUTING_KEY: post.collected
+      HUELLAMAP_SOURCES_FILE: /app/sources.json
+    depends_on:
+      new-databases: { condition: service_completed_successfully }
+      new-buckets: { condition: service_completed_successfully }
   scraper-service:
-    image: ${CANDIDATE_SCRAPER_IMAGE:-hm-candidate/scraper-service:unset}
+    image: *scraper-image
+    mem_limit: 256m
+    entrypoint: ["uvicorn", "huellamap_scraper.adapters.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    command: []
+    environment: *scraper-environment
+    volumes: ["./synthetic_sources.json:/app/sources.json:ro"]
+    healthcheck: *python-health
+    depends_on: { scraper-migrate: { condition: service_completed_successfully } }
+  scraper-worker:
+    image: *scraper-image
     profiles: [tools]
     entrypoint: ["python", "/repo/tests/ephemeral/synthetic_posts.py"]
     command: []
     volumes:
       - ./synthetic_posts.py:/repo/tests/ephemeral/synthetic_posts.py:ro
+      - ./synthetic_sources.json:/app/sources.json:ro
       - ../../services/scraper-service/tests:/repo/services/scraper-service/tests:ro
       - ../../contracts/events:/repo/contracts/events:ro
-    environment:
-      <<: *raw
-      DATABASE_URL: postgresql://scraper:candidate-only@postgres:5432/scraper
-      RABBITMQ_URL: amqp://candidate:candidate-only@rabbitmq:5672/
+    environment: *scraper-environment

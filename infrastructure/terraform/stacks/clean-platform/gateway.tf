@@ -25,7 +25,7 @@ module "reports_http_api" {
   tags                  = var.extra_tags
   projection_routes     = toset([for service, config in var.projection_ecs : service if config.expose])
   integration_routes = toset(concat(
-    [for service in keys(var.integration_ecs) : service if service != "scraper"],
+    keys(var.integration_ecs),
     var.events.external_reports ? ["external-posts"] : [],
   ))
 

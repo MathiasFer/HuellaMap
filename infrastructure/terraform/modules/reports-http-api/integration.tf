@@ -5,13 +5,14 @@ variable "integration_routes" {
   default     = []
 
   validation {
-    condition     = length(setsubtract(var.integration_routes, ["organization", "enrichment", "deduplication", "external-posts"])) == 0
+    condition     = length(setsubtract(var.integration_routes, ["organization", "scraper", "enrichment", "deduplication", "external-posts"])) == 0
     error_message = "Unknown integration routes."
   }
 }
 
 locals {
-  organization = "/api/organizations"
+  organization     = "/api/organizations"
+  reports_audience = ["external-posts", "scraper"]
   integration_routes = {
     organization = [
       "POST ${local.organization}",
@@ -38,7 +39,9 @@ locals {
       "PUT ${local.organization}/{id}/webhook",
       "DELETE ${local.organization}/{id}/webhook",
     ]
-    enrichment    = ["GET /api/enrichment/posts", "GET /api/enrichment/posts/{postId}"]
+    enrichment = ["GET /api/enrichment/posts", "GET /api/enrichment/posts/{postId}"]
+    # Administration page. It uses the token of Reports, like the moderation of the external posts.
+    scraper       = ["GET /api/scraper/status", "POST /api/scraper/collections"]
     deduplication = ["GET /api/deduplication/assessments", "GET /api/deduplication/assessments/{postId}"]
     external-posts = [
       "GET /api/reports/admin/external-posts",
@@ -53,7 +56,7 @@ locals {
 }
 
 resource "aws_apigatewayv2_authorizer" "integration" {
-  for_each         = setsubtract(var.integration_routes, ["external-posts"])
+  for_each         = setsubtract(var.integration_routes, local.reports_audience)
   api_id           = aws_apigatewayv2_api.this.id
   authorizer_type  = "JWT"
   identity_sources = ["$request.header.Authorization"]
@@ -72,7 +75,7 @@ resource "aws_apigatewayv2_route" "integration" {
   api_id               = aws_apigatewayv2_api.this.id
   route_key            = each.key
   authorization_type   = "JWT"
-  authorizer_id        = each.value == "external-posts" ? aws_apigatewayv2_authorizer.keycloak.id : aws_apigatewayv2_authorizer.integration[each.value].id
+  authorizer_id        = contains(local.reports_audience, each.value) ? aws_apigatewayv2_authorizer.keycloak.id : aws_apigatewayv2_authorizer.integration[each.value].id
   authorization_scopes = ["profile"]
   target               = "integrations/${aws_apigatewayv2_integration.this.id}"
 }

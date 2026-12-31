@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ...domain.coverage import Coverage
 from ...domain.models import Image, Post, Share, SourceType, StoredImage
 
 
@@ -99,17 +100,18 @@ class JsonCheckpointRepository:
     def group_ids(self) -> set[str]:
         return set(_read_json(self.path, {}))
 
-    def last_published_at(self, group_id: str, start_at: datetime) -> datetime | None:
+    def get(self, group_id: str) -> Coverage | None:
         saved = _read_json(self.path, {}).get(group_id)
-        if not saved or datetime.fromisoformat(saved["start_at"]) != start_at:
+        if not saved or "covered_until" not in saved:
             return None
-        return datetime.fromisoformat(saved["last_published_at"])
+        return Coverage(datetime.fromisoformat(saved["covered_from"]), datetime.fromisoformat(saved["covered_until"]))
 
-    def save(self, group_id: str, start_at: datetime, last_published_at: datetime) -> None:
+    def save(self, group_id: str, source_key: str, coverage: Coverage) -> None:
         state = _read_json(self.path, {})
         state[group_id] = {
-            "start_at": start_at.isoformat(),
-            "last_published_at": last_published_at.isoformat(),
+            "source_key": source_key,
+            "covered_from": coverage.covered_from.isoformat(),
+            "covered_until": coverage.covered_until.isoformat(),
         }
         _write_json(self.path, state)
 

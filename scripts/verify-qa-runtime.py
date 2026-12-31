@@ -33,18 +33,18 @@ CLEAN_LIVE = {
 # HM-58: the services of HM-68, only in QA. A release has none of them or all.
 NEW_LIVE = {
     f"{name}-service": (f"{PREFIX}-reports", f"{PREFIX}-{name}", container, {f"{PREFIX}-{name}"})
-    for name, container in {"map": "map", "organization": "organization", "enrichment": "api", "deduplication": "api"}.items()
+    for name, container in {"map": "map", "organization": "organization", "scraper": "api", "enrichment": "api", "deduplication": "api"}.items()
 }
-# A task that its schedule starts. There is no replica to check, only the revision that the next run will use.
-SCRAPER = {"cluster": f"{PREFIX}-reports", "service": f"{PREFIX}-scraper", "container": "collect"}
 # Containers of the same task that also run the image of the service. "migrate" ends before them.
-WORKERS = {"enrichment-service": {"worker"}, "deduplication-service": {"posts", "reports"}}
+WORKERS = {"scraper-service": {"worker"}, "enrichment-service": {"worker"}, "deduplication-service": {"posts", "reports"}}
 RENEWER = "storage-credentials"
-# One rule of the private load balancer for each one: paths, methods, and prefix of its gateway routes.
+# Rules of the private load balancer: paths, methods of each rule, and prefix of the gateway routes. A rule admits five values, so the
+# two paths and four methods of Organization need two rules.
 NEW_RULES = {
-    f"{PREFIX}-organization": ({"/api/organizations", "/api/organizations/*"}, {"GET", "POST", "PUT", "DELETE"}, "/api/organizations"),
-    f"{PREFIX}-enrichment": ({"/api/enrichment/posts", "/api/enrichment/posts/*"}, {"GET"}, "/api/enrichment/"),
-    f"{PREFIX}-deduplication": ({"/api/deduplication/assessments", "/api/deduplication/assessments/*"}, {"GET"}, "/api/deduplication/"),
+    f"{PREFIX}-organization": ({"/api/organizations", "/api/organizations/*"}, ({"GET", "POST", "PUT"}, {"DELETE"}), "/api/organizations"),
+    f"{PREFIX}-enrichment": ({"/api/enrichment/posts", "/api/enrichment/posts/*"}, ({"GET"},), "/api/enrichment/"),
+    f"{PREFIX}-scraper": ({"/api/scraper/status", "/api/scraper/collections"}, ({"GET", "POST"},), "/api/scraper/"),
+    f"{PREFIX}-deduplication": ({"/api/deduplication/assessments", "/api/deduplication/assessments/*"}, ({"GET"},), "/api/deduplication/"),
 }
 PROJECTION_PATHS = {
     f"{PREFIX}-map": {"/api/map/density", "/api/map/reports"},
@@ -55,9 +55,8 @@ PROJECTION_PATHS = {
 
 def live_topology(manifest):
     """The approved services of this manifest."""
-    new = set(NEW_LIVE) | {"scraper-service"}
-    if ENVIRONMENT == "qa" and new & {entry["name"] for entry in manifest["projections"]}:
-        return {**CLEAN_LIVE, **NEW_LIVE, "scraper-service": tuple(SCRAPER.values())}
+    if ENVIRONMENT == "qa" and set(NEW_LIVE) & {entry["name"] for entry in manifest["projections"]}:
+        return {**CLEAN_LIVE, **NEW_LIVE}
     return CLEAN_LIVE
 
 
@@ -66,15 +65,6 @@ def require_images(containers, image, names):
     own = {item["name"]: item["image"] for item in containers if item["name"] != RENEWER}
     if not names <= set(own) or set(own.values()) != {image}:
         raise ValueError("Task definition digest differs from the clean manifest")
-
-
-def verify_scraper(entry, binding):
-    if binding != SCRAPER:
-        raise ValueError("Binding does not identify the approved scraper task")
-    definition = aws("ecs", "describe-task-definition", "--task-definition", SCRAPER["service"])["taskDefinition"]
-    image = f"{TARGET['account_id']}.dkr.ecr.us-east-1.amazonaws.com/{entry['repository']}@{entry['digest']}"
-    require_images(definition["containerDefinitions"], image, {"migrate", SCRAPER["container"]})
-    return {"binding": binding, "revision": definition["taskDefinitionArn"], "digest": entry["digest"]}
 
 
 def clean_services(manifest):
@@ -109,10 +99,9 @@ def require_serving_rule(group, name):
     expected = {} if name == f"{PREFIX}-web" else {"path-pattern": paths}
     if not private:
         expected["host-header"] = {TARGET["public_host"]}
-    if name in NEW_RULES:
-        expected = {"path-pattern": NEW_RULES[name][0], "http-request-method": NEW_RULES[name][1]}
     matched = []
     projection_matches = {}
+    new_matches = {}
     fields = {"path-pattern": "PathPatternConfig", "host-header": "HostHeaderConfig",
               "http-request-method": "HttpRequestMethodConfig"}
     for listener in listeners:
@@ -132,11 +121,20 @@ def require_serving_rule(group, name):
                         and len(actions) == 1 and actions[0].get("TargetGroupArn") == group):
                     projection_matches.setdefault(listener["ListenerArn"], []).extend(pattern)
                 continue
+            if name in NEW_RULES:
+                methods = conditions.get("http-request-method")
+                if (conditions == {"path-pattern": NEW_RULES[name][0], "http-request-method": methods}
+                        and len(actions) == 1 and actions[0].get("TargetGroupArn") == group):
+                    new_matches.setdefault(listener["ListenerArn"], []).append(sorted(methods))
+                continue
             if conditions == expected and len(actions) == 1 and actions[0].get("TargetGroupArn") == group:
                 matched.append(listener["ListenerArn"])
     if name in PROJECTION_PATHS:
         matched = [arn for arn, observed in projection_matches.items()
                    if set(observed) == paths and len(observed) == len(paths)]
+    if name in NEW_RULES:
+        # Exactly these rules, once each: one that is missing, repeated or different is refused.
+        matched = [arn for arn, observed in new_matches.items() if sorted(observed) == sorted(map(sorted, NEW_RULES[name][1]))]
     if len(matched) != 1:
         raise ValueError("Expected exactly one canonical serving route")
     if private:
@@ -224,10 +222,6 @@ def main():
         revisions = {}
         for entry in entries:
             binding = bindings[entry["name"]]
-            if entry["name"] == "scraper-service":
-                revisions[entry["name"]] = verify_scraper(entry, binding)
-                print("scraper-service: verified the task of its next run")
-                continue
             cluster, name, container, groups = topology[entry["name"]]
             if (binding["cluster"], binding["service"], binding["container"]) != (cluster, name, container):
                 raise ValueError("Binding does not identify the approved live service")

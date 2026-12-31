@@ -1,28 +1,23 @@
-"""Runs the collection of the candidate's Scraper with synthetic posts: only the page of the platform is replaced.
+"""Runs the worker of the candidate's Scraper once, for the request of an administrator. Only the page of the platform is replaced.
 
 Reads the posts from standard input, [{"number": 1, "text": "..."}, ...], or the word "fifty" for the set of the service's tests.
 Parsing, privacy, PostgreSQL, storage, outbox and RabbitMQ are the real ones of the image. It prints one JSON line.
 """
-import asyncio
 import json
-import os
 import sys
 import time
 import types
+from contextlib import asynccontextmanager
 
 # The feed validates events with jsonschema, a test dependency that the image does not carry. This run does not validate them.
 sys.modules.setdefault("jsonschema", types.SimpleNamespace(Draft202012Validator=lambda *_, **__: None, FormatChecker=lambda: None))
 sys.path.insert(0, "/repo/services/scraper-service")
 
-import boto3  # noqa: E402
-from huellamap_scraper.adapters.http_images import CleanImageDownloader  # noqa: E402
-from huellamap_scraper.adapters.postgres import connect, migrate  # noqa: E402
-from huellamap_scraper.adapters.postgres.repositories import PostgresCheckpoints, PostgresOutbox, PostgresPosts  # noqa: E402
-from huellamap_scraper.adapters.rabbitmq import RabbitPublisher  # noqa: E402
-from huellamap_scraper.adapters.storage.s3 import S3ImageStorage  # noqa: E402
-from huellamap_scraper.application.collect_posts import CollectPosts  # noqa: E402
-from huellamap_scraper.application.relay import relay  # noqa: E402
-from tests.feed import GROUP, START, Downloader, Source, fifty, story  # noqa: E402
+from huellamap_scraper.adapters.postgres import connect  # noqa: E402
+from huellamap_scraper.adapters.postgres.repositories import PostgresRuns, single_run  # noqa: E402
+from huellamap_scraper.config import Settings  # noqa: E402
+from huellamap_scraper.worker import run_once  # noqa: E402
+from tests.feed import Downloader, Source, fifty, story  # noqa: E402
 
 
 def stories(spec):
@@ -39,17 +34,17 @@ def stories(spec):
 
 
 def main():
-    storage = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT_URL"])
-    with connect(os.environ["DATABASE_URL"]) as database:
-        migrate(database)
-        posts = PostgresPosts(database)
-        failed = asyncio.run(CollectPosts(
-            Source(stories(json.load(sys.stdin))), posts, PostgresCheckpoints(database), CleanImageDownloader(Downloader()),
-            S3ImageStorage(storage, os.environ["S3_BUCKET"], posts.find_photo), START, posts).run([GROUP], {GROUP}))
-        publisher = RabbitPublisher(os.environ["RABBITMQ_URL"], "candidate.work", "post.collected")
-        sent = relay(PostgresOutbox(database), publisher)
-        publisher.close()
-    print(json.dumps({"failed": failed, "sent": sent[0], "not_sent": sent[1]}))
+    settings, source = Settings.from_env(), Source(stories(json.load(sys.stdin)))
+
+    @asynccontextmanager
+    async def opened(_settings):
+        yield source
+
+    with connect(settings.database_url) as database, single_run(database):
+        state = run_once(database, settings, open_source=opened, downloader=Downloader())
+        pending = database.execute("SELECT count(*) FROM outbox WHERE published_at IS NULL").fetchone()[0]
+        run = PostgresRuns(database).recent(1)
+    print(json.dumps({"state": state, "stored": run[0]["postsStored"] if run else 0, "not_sent": pending}))
 
 
 if __name__ == "__main__":
