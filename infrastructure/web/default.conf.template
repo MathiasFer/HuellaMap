@@ -18,7 +18,7 @@ server {
         return 200 "ok";
     }
 
-    location ~ ^/api/((search|analytics|map)/|organizations(/|$)) {
+    location ~ ^/api/((search|analytics|map|scraper)/|organizations(/|$)) {
         # Organization accepts batches of up to 2 MiB.
         client_max_body_size 3m;
         # A variable makes nginx resolve the name again when the addresses of the HTTP API change.
