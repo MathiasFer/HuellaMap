@@ -1687,6 +1687,38 @@ class DisposableTest(CleanAccountTest):
         self.assertEqual(self.run_main("up", FIRST), 0, "it can also be started again")
         self.assertEqual({host["State"]["Name"] for host in self.here["hosts"].values()}, {"running"})
 
+    def test_a_contained_reconstruction_continues_without_restoring_again(self):
+        """Session 2A: AWS refused one resource of the services, and the next lab session continues."""
+        self.install()
+        self.down()
+        self.session("3:40")
+        apply, compare, compared = clean_account.Account.apply, clean_account.Account.compare_recovery, []
+
+        def refused(account, stage):
+            if stage == "services":
+                account.save(stage=stage)
+                raise SystemExit("terraform apply failed")
+            return apply(account, stage)
+
+        def counted(account):
+            compared.append(1)
+            return compare(account)
+        with patch.object(clean_account.Account, "compare_recovery", counted):
+            with patch.object(clean_account.Account, "apply", refused), self.assertRaisesRegex(SystemExit, "terraform apply failed"):
+                self.run_main("up", FIRST)
+            destroyed, restored = self.world.destroyed, self.here["restored_from"]
+            self.assertEqual(self.run_main("contain", FIRST), 0)
+            self.assertEqual((self.here["database"], self.progress()["lifecycle"]), ("stopped", "starting"))
+            self.clock += datetime.timedelta(hours=6)
+            self.session("3:55")
+            self.assertEqual(self.run_main("up", FIRST), 0)
+        self.assertEqual((len(compared), self.world.destroyed, self.here["restored_from"]), (1, destroyed, restored))
+        self.assertEqual((self.progress()["lifecycle"], self.progress()["contained"]), ("up", None))
+        # The services already wrote, so the teardown needs a new backup.
+        backups = len(self.rehearsed)
+        self.assertEqual(self.down(), 0)
+        self.assertEqual(len(self.rehearsed), backups + 1)
+
     def test_containment_deletes_load_balancers_only_when_asked(self):
         self.install()
         self.world.balancers = ("huellamap-qa-alb", "huellamap-prod-alb", "another-project")

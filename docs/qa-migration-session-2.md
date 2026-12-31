@@ -87,7 +87,7 @@ Set-Location $repo
 
 git fetch origin
 git status --short                                                        # empty
-git diff --stat origin/qa -- infrastructure/terraform infrastructure/data-host services frontend   # only services/scraper-service/tests/feed.py
+git diff --stat origin/qa -- infrastructure/terraform infrastructure/data-host services frontend   # feed.py of the Scraper tests, and the two files of the Organization rule
 python scripts\qa-deployment-freeze.py status                             # FROZEN
 python scripts\candidate-evidence.py verify-archives $candidate
 (Get-FileHash "$candidate\candidate.json").Hash                           # CF1D9B4D6F6EF4EA788DD35BAFFAF2C4AE6C60403FFDD2B6BCE7FF706E057AF3
@@ -128,6 +128,24 @@ python scripts\validate_reconstruction.py capture --account $account --label nin
 ```
 
 This is the new baseline. The captures of session 1 have four services, so do not compare with them.
+
+### Continue the attempt of 2026-12-31
+
+The first attempt stopped in the step of the services: a rule of the load balancer admits five values, and the one of Organization had six (two paths and four methods). Now it is two
+rules with the same paths and methods. The images and the candidate do not change. The data was already restored and compared (180 tables, 0 mismatches), and `contain` stopped
+everything without deleting it. There was no quarantine, backfill or new backup.
+
+With new credentials in the profile and the passphrase loaded, do not publish the secrets or run `integration` again:
+
+```powershell
+python scripts\clean_account.py session @qa --remaining 03:55             # the time of the lab page
+python scripts\clean_account.py up @qa --yes --release $candidate         # --yes: it does not ask, and still refuses to delete protected resources
+```
+
+- It starts RDS and the hosts, does not restore the data again, and creates what was missing. The first plan must not remove or replace a protected resource.
+- If an interrupted attempt left its lock, check that no `python` or `terraform` is running, and use `unlock`.
+- Keep the window active. Low memory with an idle session stopped `up` once.
+- Its duration does not count for HM-57.
 
 ## 4. Session 2A: projections
 
@@ -238,7 +256,7 @@ python scripts\validate_reconstruction.py compare "$output\captures\capture-befo
 - `down` saves the databases of RDS (seven in 2A, eight with the Scraper), the photos and the data volume, and rehearses the restoration before it destroys anything.
 - **Supabase is not in that backup.** With QA already down nothing writes to it, so save it then, without AWS, with `scripts/supabase-backup.py` ([steps](hm-68-qa-integration.md#supabase)).
 - Every backup is a new folder. Do not delete the two previous ones, their copies in S3 or the snapshots.
-- If the time runs out: `python scripts\clean_account.py contain @qa`.
+- If the time runs out: `python scripts\clean_account.py contain @qa`. The load balancers still cost money, and AWS starts RDS again after seven days.
 
 ## 7. Session 2B: external posts
 
@@ -296,7 +314,7 @@ Then, in this order:
 
 1. `python scripts\clean_account.py ready @qa --minutes 30`. It refuses without time for the release and a teardown.
 2. `python scripts\qa-deployment-freeze.py off --apply`. Rollback stays disabled.
-3. Deploy QA from `qa` with `stage_only`. The commit must be `9fba2ab`, the exact tree of the approved candidate. Write down run, attempt and SHA-256 of `release.json`.
+3. Deploy QA from `qa` with `stage_only`. The commit must be the exact tree of the candidate of 2B. `9fba2ab` does not have the correction of the Organization rule, so it cannot be used. Write down run, attempt and SHA-256 of `release.json`.
 4. QA ECS Terraform release with those values. The images already run, so **the plan must have no changes. Any other plan is a reason to stop.**
 5. Deploy QA without `stage_only`: verification, load, E2E and seal.
 6. `python scripts\qa-deployment-freeze.py on --apply`, and then block 6.
