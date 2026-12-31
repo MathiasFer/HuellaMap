@@ -294,7 +294,7 @@ Not covered: external posts, the model provider, exports and the webhook of Orga
 ## 7. Session 2B: external posts
 
 This session needs the candidate with the [collection on demand](hm-68-qa-integration.md#collection-on-demand). It is a **new** candidate, with its own four gates, and session 2A
-does not use it. Session 2A runs with the code and the candidate that were approved for it, so **do not merge this change into `dev` or `qa` before 2A ends**.
+did not use it.
 
 1. Merge it into `dev`, open the promotion to `qa` and complete the four gates. Only `scraper-service` and the web are built again: the other eight images keep their archive.
 2. Download the candidate and check it as in block 2, with the hash of its own `candidate.json`.
