@@ -1,6 +1,7 @@
 # Move QA to a new AWS Academy account
 
-**Status: prepared offline. Nothing ran in AWS.** QA moves from 612504579039 to **190932707962**, both in us-east-1. The new account starts with USD 50. The previous account and its backups stay untouched until the
+**Status: session 1 ran on 2026-12-30 and is accepted as an account migration. It is not an HM-57 cycle.** 167 tables and 66 photos came back without differences, and QA was destroyed
+with a new verified backup, `20261231T024642Z`. Search and Analytics are still empty. Next: [session 2](qa-migration-session-2.md). QA moves from 612504579039 to **190932707962**, both in us-east-1. The new account starts with USD 50. The previous account and its backups stay untouched until the
 restoration is verified. The commands are explained in [account-replacement.md](account-replacement.md) and [ephemeral-qa.md](ephemeral-qa.md).
 
 ## What is reused
@@ -107,10 +108,12 @@ photos, a known report, and `down` with the first verified backup of the new acc
 
 ## Session 2: the nine services
 
+The commands, the secrets, the GitHub values and the estimates are in [qa-migration-session-2.md](qa-migration-session-2.md). It needs two lab sessions.
+
 1. With QA down: `integration --set map=on --set organization=on --set scraper=on --set enrichment=on --set deduplication=on --scraper-start <date>`,
    without a schedule. Store the parameters of the table.
 2. `up --release <nine-service candidate>`. The account has no sealed release yet, so it accepts the new candidate.
-3. Turn on the events and run the backfill once, with a new job number. It fills Search, Analytics and Map. The endpoint is private, so it needs a tunnel and a
+3. Park the held events of the demo seed, turn on the events and run the backfill once, with a new job number. It fills Search, Analytics and Map. The endpoint is private, so it needs a tunnel and a
    temporary network rule.
 4. Set the GitHub values, lift the freeze and follow [qa-promotion.md](qa-promotion.md) to seal the release. Automatic publication stays off.
 5. `down`.
@@ -140,6 +143,5 @@ These are estimates ([source](hm-68-qa-integration.md)). The USD 50 allow about 
 
 ## Not verified
 
-- `up --restore` in a real new account, and how long it takes.
-- The limits of the new account: instance types, quotas and `LabRole`.
+- The nine services in AWS, and the projections after the backfill.
 - The real Supabase project and the scraper session.

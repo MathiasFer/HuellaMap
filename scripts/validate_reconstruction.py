@@ -285,7 +285,7 @@ REGENERATED = {
     "reports-service/ecs/BROKER_STORE_PASSWORD": "the password of that identity",
 }
 # Reissued by the same CA only when the certificate is close to its expiry.
-RENEWABLE = re.compile(r"^kafka/(reports|search|analytics)/(certificate|key)-pem$")
+RENEWABLE = re.compile(rf"^kafka/(reports|search|analytics|{'|'.join(clean_account.INTEGRATION)})/(certificate|key)-pem$")
 
 
 def fingerprints(rows, prefix, passphrase):
@@ -358,7 +358,9 @@ class Capture:
     def persistent(self):
         """The whole account, not only what the state names: a second network must be visible."""
         aws, account = self.aws, self.account
-        names = [f"{account.project}/{name}" for name in (*clean_account.SERVICES, "web", "storage-renewer")]
+        # Also the registries of a service that was turned off: "up" keeps them.
+        new = [f"{name}-service" for name in clean_account.INTEGRATION if name in account.state.get("integration", {})]
+        names = [f"{account.project}/{name}" for name in (*clean_account.SERVICES, *new, "web", "storage-renewer")]
         images = {}
         for name in names:
             images[name] = sorted({row["imageDigest"] for row in aws("ecr", "list-images", "--repository-name", name)["imageIds"]})
@@ -409,12 +411,18 @@ class Capture:
         if wrong := sorted(name for name, digest in self.digests.items() if account.state["images"].get(name) != digest):
             raise SystemExit(f"The installed images are not the sealed ones: {', '.join(wrong)}")
         account.check_images()
+        count = 0
         for cluster in (f"{account.names}-identity-fargate", f"{account.names}-reports"):
             names = aws("ecs", "list-services", "--cluster", cluster)["serviceArns"]
             for row in aws("ecs", "describe-services", "--cluster", cluster, "--services", *names)["services"]:
                 if row["desiredCount"] < 1 or row["runningCount"] != row["desiredCount"] or len(row["deployments"]) != 1:
                     raise SystemExit(f"{row['serviceName']} is not stable: {row['runningCount']} of {row['desiredCount']} tasks")
-        return f"release {self.release}: the five services are stable and use its digests"
+                count += 1
+        # The Scraper is a task that stops, so it has no ECS service.
+        expected = len(clean_account.SERVICES) + 1 + len(set(clean_account.enabled(account.state)) - {"scraper"})
+        if count != expected:
+            raise SystemExit(f"Expected {expected} ECS services and found {count}")
+        return f"release {self.release}: the {count} ECS services are stable and use its digests"
 
     def balancers(self, minutes=8):
         """Every target must be healthy. A replaced task stays in "draining" for 5 minutes, so only that state is waited for."""
@@ -533,6 +541,10 @@ class Capture:
 
 
 # --- Comparison ------------------------------------------------------------------------------------------------------
+def backup_bucket(account):
+    return clean_account.Account("qa", account).backups
+
+
 def compare(before, after):
     """(problems, notes). New photos, snapshots and images are normal. Nothing may disappear or change."""
     problems, notes = [], []
@@ -547,6 +559,11 @@ def compare(before, after):
             elif found[name] != value:
                 problems.append(f"{kind}: {name} changed")
         added = sorted(set(found) - set(rows))
+        first = backup_bucket(after["account"])
+        if kind == "buckets" and first in added and not before.get("backup") and after.get("backup"):
+            # The first "down" of an account creates it. Any other bucket, or this one at another moment, is still a problem.
+            added.remove(first)
+            notes.append(f"buckets: {first} was created by the first backup, {after['backup']}")
         if added and kind in unique:
             problems.append(f"{kind}: there are new ones, {', '.join(added)}")
         elif added:

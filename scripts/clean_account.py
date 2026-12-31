@@ -446,7 +446,7 @@ class Account:
         self.transfer = f"{self.project}-restore-{environment}-{account}"
         self.backups = f"{self.project}-backups-{environment}-{account}"
         self.database = f"{self.project}-{environment}-postgres"
-        self.unconfirmed_tasks = {}
+        self.unconfirmed_tasks, self.stopped_tasks = {}, set()
         self.state, self.steps, self.began = {}, {}, time.monotonic()
         # PROD is permanent: it keeps one state and has no teardown.
         self.disposable = environment == "qa"
@@ -1223,7 +1223,10 @@ class Account:
 
     def running_tasks(self):
         """Tasks that could still write while the backup is made, until AWS says that they are really STOPPED. A task that is shutting
-        down no longer has the desired status RUNNING, but its containers still work, for example while its load balancer drains."""
+        down no longer has the desired status RUNNING, but its containers still work, for example while its load balancer drains.
+
+        STOPPED is final. ECS forgets a task about an hour later, and can still list it when it no longer describes it. So a task that this
+        process saw STOPPED stays confirmed. One that it never saw STOPPED blocks, also when ECS answers MISSING."""
         names = {f"{self.names}-{name}" for name in ("identity-fargate", "reports", "bootstrap")}
         result = self.aws("ecs", "describe-clusters", "--clusters", *sorted(names))
         clusters = {row["clusterName"] for row in result["clusters"]}
@@ -1234,8 +1237,12 @@ class Account:
         for cluster in clusters:
             pending = self.unconfirmed_tasks.setdefault(cluster, set())
             for status in ("RUNNING", "STOPPED"):
-                pending.update(self.aws("ecs", "list-tasks", "--cluster", cluster, "--desired-status", status)["taskArns"])
-            tasks = sorted(pending)
+                found = self.aws("ecs", "list-tasks", "--cluster", cluster, "--desired-status", status)["taskArns"]
+                pending.update(found)
+                if status == "RUNNING":
+                    # It must never happen. If it does, the earlier answer is not trusted.
+                    self.stopped_tasks.difference_update(found)
+            tasks = sorted(pending - self.stopped_tasks)
             for first in range(0, len(tasks), 100):
                 batch = set(tasks[first:first + 100])
                 result = self.aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *sorted(batch))
@@ -1244,13 +1251,15 @@ class Account:
                 observed = {row.get("taskArn") for row in rows}
                 if len(observed) != len(rows) or not (observed | failed) <= batch:
                     raise SystemExit("ECS returned an inconsistent task inventory")
-                pending.difference_update(row["taskArn"] for row in rows
+                self.stopped_tasks.update(row["taskArn"] for row in rows
                                           if row["lastStatus"] == "STOPPED" and row["taskArn"] not in failed)
+            pending -= self.stopped_tasks
         return sum(map(len, self.unconfirmed_tasks.values()))
 
     def require_stopped_tasks(self):
         if pending := self.running_tasks():
-            raise SystemExit(f"Shutdown is unconfirmed for {pending} ECS tasks")
+            names = sorted(task.rsplit("/", 1)[-1] for tasks in self.unconfirmed_tasks.values() for task in tasks)
+            raise SystemExit(f"Shutdown is unconfirmed for {pending} ECS tasks: {', '.join(names[:5])}")
 
     def backup_head(self, stamp, name):
         return self.aws("s3api", "head-object", "--bucket", self.backups, "--key", f"{stamp}/{name}",
