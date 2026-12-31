@@ -74,6 +74,7 @@ class World:
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
         self.damage, self.dns_records, self.dns_calls = None, {}, []
+        self.dns_zones = [{"id": 7, "name": "example.org"}]
         self.workflows = {**dict.fromkeys(disposable.GATES, "active"), **dict.fromkeys(disposable.INCOMPATIBLE, "disabled_manually")}
         self.qa_code = "old code"
         self.deployments, self.destroyed, self.extra_deletions, self.failed_destroys = [], 0, [], 0
@@ -489,9 +490,10 @@ class World:
         method = request.get_method()
         body = json.loads(request.data) if request.data else None
         if path.startswith("/zones/by-name/"):
-            if path != "/zones/by-name/example.org":
-                raise clean_account.urllib.error.HTTPError(path, 404, "", {}, io.BytesIO())
-            answer = {"id": 7, "name": "example.org"}
+            # As the real service with a name that is not a zone.
+            raise TimeoutError
+        if path == "/zones":
+            answer = self.dns_zones
         elif method == "GET":
             answer = [{"id": key, **row} for key, row in self.dns_records.items()]
         elif method == "POST":
@@ -816,6 +818,17 @@ class CleanAccountTest(unittest.TestCase):
         self.world.dns = False
         with self.assertRaisesRegex(SystemExit, "other records"):
             self.up(FIRST)
+
+    def test_the_dns_zone_is_the_longest_parent_of_the_token(self):
+        dynv6, zones = clean_account.script("dynv6"), [{"id": 1, "name": "example.org"}, {"id": 2, "name": "qa.example.org"}]
+        self.world.dns_zones = zones
+        self.assertEqual(dynv6.zone_of("dns-token", "map.qa.example.org")["id"], 2)
+        self.assertEqual(dynv6.zone_of("dns-token", "map.example.org")["id"], 1)
+        for others in ([], [{"id": 3, "name": "other.org"}, {"id": 4, "name": "ple.org"}, {"id": 5, "name": "org"}]):
+            self.world.dns_zones = others
+            with self.assertRaisesRegex(SystemExit, "cannot edit the zone"):
+                dynv6.publish("dns-token", {"map.example.org": "balancer.example"})
+        self.assertEqual(self.world.dns_calls, [], "nothing is written in a zone that is not its own")
 
     def test_expired_credentials_and_another_account_are_different(self):
         self.world.valid = False
