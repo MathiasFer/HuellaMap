@@ -1,0 +1,108 @@
+global:
+  scrape_interval: 30s
+  scrape_timeout: 8s
+
+scrape_configs:
+  - job_name: health
+    metrics_path: /probe
+    params: {module: [readiness]}
+    static_configs:
+      - targets: [http://identity-service:9000/auth/health/ready]
+        labels: {service: identity}
+      - targets: [http://reports-service:8080/actuator/health/readiness]
+        labels: {service: reports}
+      - targets: [http://search-service:8080/actuator/health/readiness]
+        labels: {service: search}
+      - targets: [http://analytics-service:8080/actuator/health/readiness]
+        labels: {service: analytics}
+      - targets: [http://map-service:8080/actuator/health/readiness]
+        labels: {service: map}
+      - targets: [http://organization-service:8080/actuator/health/readiness]
+        labels: {service: organization}
+      - targets: [http://scraper-service:8080/health/ready]
+        labels: {service: scraper}
+      - targets: [http://enrichment-service:8080/health/ready]
+        labels: {service: enrichment}
+      - targets: [http://deduplication-service:8080/health/ready]
+        labels: {service: deduplication}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [service]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-query:9115
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: probe_(success|duration_seconds|http_status_code)
+        action: keep
+  - job_name: identity-native
+    metrics_path: /auth/metrics
+    static_configs:
+      - targets: [identity-service:9000]
+        labels: {service: identity}
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: (jvm_memory_used_bytes|process_cpu_usage|system_cpu_usage|http_server_requests_seconds_(count|sum|bucket))
+        action: keep
+      - source_labels: [__name__,uri]
+        regex: 'http_server_requests_seconds_.*;/.*'
+        action: drop
+  - job_name: reports-native
+    metrics_path: /actuator/prometheus
+    # Prometheus asks Keycloak for a token of its own service account, and for another one before it expires.
+    oauth2: &metrics_account
+      client_id: observability
+      client_secret_file: /run/secrets/observability_client_secret
+      token_url: http://identity-service:8080/auth/realms/huellamap/protocol/openid-connect/token
+    static_configs:
+      - targets: [reports-service:8080]
+        labels: {service: reports}
+    metric_relabel_configs: &jvm_metrics
+      - source_labels: [__name__]
+        regex: (jvm_memory_used_bytes|process_cpu_usage|http_server_requests_seconds_(count|sum|bucket)|reports_outbox_.*|search_(consumer_.*|index_pending_operations)|analytics_(consumer_.*|quarantine_.*)|map_(consumer_.*|quarantine_.*))
+        action: keep
+      # Accept only known Spring MVC templates. Never retain a raw path with IDs or user data.
+      - source_labels: [__name__, uri]
+        regex: 'http_server_requests_seconds_.*;(/api/analytics/admin/quarantine|/api/analytics/admin/quarantine/\{id\}/discard|/api/analytics/admin/quarantine/\{id\}/retry|/api/analytics/reports/dashboard|/api/analytics/reports/distribution|/api/analytics/reports/summary|/api/analytics/reports/trend|/api/geocoding/reverse|/api/geocoding/search|/api/map/density|/api/map/reports|/api/organizations|/api/organizations/admin|/api/organizations/admin/\{id\}/status|/api/organizations/invitations/accept|/api/organizations/mine|/api/organizations/\{id\}|/api/organizations/\{id\}/invitations|/api/organizations/\{id\}/members|/api/organizations/\{id\}/members/\{accountId\}|/api/organizations/\{organizationId\}/batches|/api/organizations/\{organizationId\}/batches/\{batchId\}|/api/organizations/\{organizationId\}/batches/\{batchId\}/rows|/api/organizations/\{organizationId\}/exports|/api/organizations/\{organizationId\}/exports/\{exportId\}|/api/organizations/\{organizationId\}/exports/\{exportId\}/file|/api/organizations/\{organizationId\}/exports/\{exportId\}/items|/api/organizations/\{organizationId\}/quota|/api/organizations/\{organizationId\}/webhook|/api/reports|/api/reports/admin/external-posts|/api/reports/admin/external-posts/evaluation|/api/reports/admin/external-posts/settings|/api/reports/admin/external-posts/\{postId\}|/api/reports/admin/external-posts/\{postId\}/decisions|/api/reports/analyze-image|/api/reports/mine|/api/reports/organization-reports|/api/reports/\{reportId\}|/api/reports/\{reportId\}/close|/api/reports/\{reportId\}/images/\{imageId\}|/api/reports/\{reportId\}/images/\{imageId\}/public-url|/api/search/reports|UNKNOWN|NOT_FOUND|REDIRECTION)'
+        target_label: __tmp_route
+        replacement: allowed
+      - source_labels: [__name__, __tmp_route]
+        regex: 'http_server_requests_seconds_.*;'
+        action: drop
+  - job_name: search-native
+    metrics_path: /actuator/prometheus
+    oauth2: *metrics_account
+    static_configs:
+      - targets: [search-service:8080]
+        labels: {service: search}
+    metric_relabel_configs: *jvm_metrics
+  - job_name: analytics-native
+    metrics_path: /actuator/prometheus
+    oauth2: *metrics_account
+    static_configs:
+      - targets: [analytics-service:8080]
+        labels: {service: analytics}
+    metric_relabel_configs: *jvm_metrics
+  - job_name: map-native
+    metrics_path: /actuator/prometheus
+    oauth2: *metrics_account
+    static_configs:
+      - targets: [map-service:8080]
+        labels: {service: map}
+    metric_relabel_configs: *jvm_metrics
+  - job_name: organization-native
+    metrics_path: /actuator/prometheus
+    oauth2: *metrics_account
+    static_configs:
+      - targets: [organization-service:8080]
+        labels: {service: organization}
+    metric_relabel_configs: *jvm_metrics
+  - job_name: scraper-mqtt
+    static_configs:
+      - targets: [mqtt-metrics:9095]
+        labels: {service: scraper}
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: scraper_mqtt_(run_active|heartbeat_age_seconds|heartbeat_alert|posts_found|posts_stored|failures)
+        action: keep

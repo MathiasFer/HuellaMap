@@ -38,6 +38,10 @@
       {
         "name": "ORGANIZATION_SERVICE",
         "description": "Service account of Organization Service. Never assigned to a person."
+      },
+      {
+        "name": "METRICS_READER",
+        "description": "Service account of Prometheus. Never assigned to a person."
       }
     ]
   },
@@ -447,6 +451,32 @@
         "basic",
         "roles",
         "reports-service-audience"
+      ]
+    },
+    {
+      "clientId": "observability",
+      "name": "HuellaMap Prometheus",
+      "description": "Service account. infrastructure/realm/reconcile.py enables it only when its secret exists, and limits its token to METRICS_READER.",
+      "enabled": false,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "authorizationServicesEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": [],
+      "webOrigins": [],
+      "attributes": {},
+      "optionalClientScopes": [],
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "reports-service-audience",
+        "search-service-audience",
+        "analytics-service-audience",
+        "organization-service-audience"
       ]
     }
   ]

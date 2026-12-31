@@ -1,0 +1,7 @@
+modules:
+  readiness:
+    prober: http
+    timeout: 4s
+    http:
+      method: GET
+      follow_redirects: false

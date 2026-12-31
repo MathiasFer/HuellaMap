@@ -77,17 +77,19 @@ def check_destroy(document, account, environment, persistent):
         reasons = []
         if row["change"]["actions"] != ["delete"]:
             reasons.append("it is not a deletion")
-        bastion_disposable = environment == "qa" and (
+        qa_access_disposable = environment == "qa" and (
             (row["type"] == "aws_vpc_endpoint" and row["address"] in {
                 'aws_vpc_endpoint.database_bastion_ssm["ssm"]',
                 'aws_vpc_endpoint.database_bastion_ssm["ssmmessages"]',
             } and before.get("vpc_endpoint_type") == "Interface")
-            or (row["type"] == "aws_ssm_document" and row["address"] == "aws_ssm_document.database_bastion[0]"
+            or (row["type"] == "aws_ssm_document" and row["address"] in {
+                "aws_ssm_document.database_bastion[0]", "aws_ssm_document.grafana_tunnel[0]",
+            }
                 and before.get("document_type") == "Session")
         )
-        if row["type"] in PERSISTENT and not bastion_disposable:
+        if row["type"] in PERSISTENT and not qa_access_disposable:
             reasons.append("it is persistent")
-        elif row["type"] not in DISPOSABLE and not bastion_disposable:
+        elif row["type"] not in DISPOSABLE and not qa_access_disposable:
             reasons.append("its type is not classified")
         if {before.get("id"), before.get("arn")} & kept:
             reasons.append("the persistent state owns it")

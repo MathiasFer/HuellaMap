@@ -1,0 +1,84 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=3d
+      - --storage.tsdb.retention.size=256MB
+      - --web.listen-address=${OBS_QUERY_PREFIX:-172.30.248}.3:9090
+    volumes:
+      - ${OBS_PROMETHEUS_CONFIG:-./prometheus.yml}:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    secrets: [observability_client_secret]
+    networks:
+      query:
+        ipv4_address: ${OBS_QUERY_PREFIX:-172.30.248}.3
+      targets: {}
+    mem_limit: 256m
+    security_opt: [no-new-privileges:true]
+  blackbox:
+    image: prom/blackbox-exporter:v0.27.0@sha256:a50c4c0eda297baa1678cd4dc4712a67fdea713b832d43ce7fcc5f9bea05094d
+    command:
+      - --config.file=/etc/blackbox_exporter/config.yml
+      - --web.listen-address=${OBS_QUERY_PREFIX:-172.30.248}.5:9115
+    volumes:
+      - ./blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    networks:
+      query:
+        ipv4_address: ${OBS_QUERY_PREFIX:-172.30.248}.5
+        aliases: [blackbox-query]
+      targets: {}
+    mem_limit: 64m
+    security_opt: [no-new-privileges:true]
+  mqtt-metrics:
+    profiles: [mqtt]
+    image: nginx:1.27.3-alpine@sha256:814a8e88df978ade80e584cc5b333144b9372a8e3c98872d07137dbf3b44d0e4
+    volumes:
+      - ./mqtt-nginx.conf:/etc/nginx/nginx.conf:ro
+      - type: bind
+        source: ${OBS_MQTT_METRICS_DIR:-./mqtt-state}
+        target: /var/monitor
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [query]
+    mem_limit: 32m
+    security_opt: [no-new-privileges:true]
+  grafana:
+    image: grafana/grafana:12.1.1@sha256:a1701c2180249361737a99a01bc770db39381640e4d631825d38ff4535efa47d
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+    secrets: [grafana_admin_password]
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:${OBS_GRAFANA_PORT:-3000}:3000"]
+    networks: [query]
+    mem_limit: 256m
+    security_opt: [no-new-privileges:true]
+networks:
+  query:
+    ipam:
+      config:
+        - subnet: ${OBS_QUERY_PREFIX:-172.30.248}.0/28
+          ip_range: ${OBS_QUERY_PREFIX:-172.30.248}.8/29
+  targets:
+    name: ${OBS_TARGET_NETWORK:-huellamap-observability-targets}
+    internal: true
+volumes:
+  prometheus-data:
+  grafana-data:
+secrets:
+  grafana_admin_password:
+    file: ${OBS_GRAFANA_PASSWORD_FILE:?Set OBS_GRAFANA_PASSWORD_FILE}
+  observability_client_secret:
+    file: ${OBS_CLIENT_SECRET_FILE:?Set OBS_CLIENT_SECRET_FILE}

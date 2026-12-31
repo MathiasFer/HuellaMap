@@ -58,4 +58,15 @@ class SecurityConfigTest {
         assertThat(searchOnly.validate(token(ISSUER, List.of("reports-service"), subject, later)).hasErrors()).isTrue();
         assertThat(searchOnly.validate(token(ISSUER, List.of("search-service"), subject, later)).hasErrors()).isFalse();
     }
+
+    @Test
+    void onlyTheRoleOfPrometheusGivesAnAuthority() {
+        String user = UUID.randomUUID().toString();
+        for (Object access : new Object[]{java.util.Map.of("roles", List.of("ADMIN", "USER")), java.util.Map.of(), "METRICS_READER"}) {
+            assertThat(SecurityConfig.authentication(Jwt.withTokenValue("t").header("alg", "RS256").subject(user).claim("realm_access", access).build()).getAuthorities()).isEmpty();
+        }
+        var access = java.util.Map.<String, Object>of("roles", List.of("ADMIN", "METRICS_READER"));
+        assertThat(SecurityConfig.authentication(Jwt.withTokenValue("t").header("alg", "RS256").subject(user).claim("realm_access", access).build()).getAuthorities()).extracting(Object::toString)
+                .containsExactly("ROLE_METRICS_READER");
+    }
 }

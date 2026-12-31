@@ -30,7 +30,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Authorization, validation, privacy and error responses of the REST API; checks the OpenAPI contract. */
-@SpringBootTest(properties = "API_CORS_ORIGINS=https://frontend.example.test")
+@SpringBootTest(properties = {"API_CORS_ORIGINS=https://frontend.example.test",
+        "management.prometheus.metrics.export.enabled=true",
+        "management.endpoints.web.exposure.include=health,info,metrics,prometheus"})
 @AutoConfigureMockMvc
 class ApiSecurityIT extends IntegrationTestSupport {
     /** The versioned contract, relative to the module (Maven runs tests from there). */
@@ -98,6 +100,19 @@ class ApiSecurityIT extends IntegrationTestSupport {
         mvc.perform(as("ADMIN", get("/actuator/metrics"))).andExpect(status().isOk());
         mvc.perform(as("ADMIN", post("/api/analytics/reports/summary"))).andExpect(status().isForbidden());
         mvc.perform(as("ADMIN", get("/api/other"))).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void onlyTheAccountOfPrometheusReadsItsMetricsAndNothingElse() throws Exception {
+        mvc.perform(get("/actuator/prometheus")).andExpect(status().isUnauthorized());
+        for (String role : new String[]{"USER", "ORGANIZATION", "ADMIN"}) {
+            mvc.perform(as(role, get("/actuator/prometheus"))).andExpect(status().isForbidden());
+        }
+        mvc.perform(as("METRICS_READER", get("/actuator/prometheus"))).andExpect(status().isOk());
+        for (String path : new String[]{"/actuator/metrics", "/actuator/health/consumer", "/api/analytics/reports/summary",
+                "/api/analytics/admin/quarantine"}) {
+            mvc.perform(as("METRICS_READER", get(path))).andExpect(status().isForbidden());
+        }
     }
 
     @Test

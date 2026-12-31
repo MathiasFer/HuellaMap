@@ -57,6 +57,14 @@ server:
   shutdown: graceful
 
 management:
+  prometheus:
+    metrics:
+      export:
+        enabled: ${OBS_PROMETHEUS_ENABLED:false}
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: ${OBS_PROMETHEUS_ENABLED:false}
   health:
     # The load balancer reads the general health. Reports answers without the broker, which only brings external posts.
     rabbit:

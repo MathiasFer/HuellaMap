@@ -54,6 +54,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "huellamap.events.enabled=false",
         "N8N_ENABLED=false",
         "huellamap.events.backfill-enabled=true",
+        "management.prometheus.metrics.export.enabled=true",
+        "management.endpoints.web.exposure.include=health,info,prometheus",
         "spring.kafka.listener.auto-startup=false",
         "spring.kafka.admin.auto-create=false"
 })
@@ -138,6 +140,23 @@ class ReportsServiceIntegrationTest {
                 SELECT published_at IS NULL AND parked_at IS NOT NULL FROM outbox_event WHERE id = ?
                 """, Boolean.class, first));
         assertEquals(second, repository.claimOutboxRecord().orElseThrow().id());
+    }
+
+    @Test
+    void onlyTheAccountOfPrometheusReadsTheMetricsAndNothingElse() throws Exception {
+        String endpoint = "/actuator/prometheus";
+        mockMvc.perform(get(endpoint)).andExpect(status().isUnauthorized());
+        for (String role : new String[]{"USER", "ORGANIZATION", "ADMIN", "ORGANIZATION_SERVICE"}) {
+            mockMvc.perform(get(endpoint).with(jwt().authorities(new SimpleGrantedAuthority("ROLE_" + role))))
+                    .andExpect(status().isForbidden());
+        }
+        // Keycloak gives USER to every account. Even so, the one of Prometheus never acts as a person.
+        mockMvc.perform(get("/api/reports/mine").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"),
+                new SimpleGrantedAuthority("ROLE_METRICS_READER")))).andExpect(status().isForbidden());
+        mockMvc.perform(get(endpoint).with(jwt().authorities(new SimpleGrantedAuthority("ROLE_METRICS_READER"))))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .string(org.hamcrest.Matchers.containsString("reports_outbox_pending")));
     }
 
     @Test

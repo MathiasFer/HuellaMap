@@ -40,6 +40,14 @@ server:
     include-stacktrace: never
 
 management:
+  prometheus:
+    metrics:
+      export:
+        enabled: ${OBS_PROMETHEUS_ENABLED:false}
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: ${OBS_PROMETHEUS_ENABLED:false}
   endpoints:
     web:
       exposure:
