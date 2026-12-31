@@ -1909,7 +1909,7 @@ class Account:
         self.check_images()
         for path, expected in {"/": 200, "/auth/realms/huellamap": 200, "/api/reports": 200, "/api/search/reports": 200,
                                "/api/analytics/reports/summary": 401,
-                               **({"/api/map/density?zoom=5": 200} if "map" in enabled(self.state) else {}),
+                               **({"/api/map/density?west=-82&south=-6&east=-74&north=2&zoom=5": 200} if "map" in enabled(self.state) else {}),
                                **({"/api/organizations/mine": 401} if "organization" in enabled(self.state) else {})}.items():
             wait_for(host + path, path, expected)
         if self.plan("running"):

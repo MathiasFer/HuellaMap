@@ -1,6 +1,6 @@
 # Session 2 in account 190932707962: nine services, projections and first sealed release
 
-**Prepared offline on 2026-12-30. Nothing here has run in AWS, and every block from 3 on needs the authorization of the owner.** The context is in
+**Prepared offline on 2026-12-30. Session 2A ran on 2026-12-31 ([result](#result-of-session-2a)); 2B has not run, and needs the authorization of the owner.** The context is in
 [qa-account-migration.md](qa-account-migration.md). All commands are for one PowerShell window, which stays open.
 
 The plan has two lab sessions, because one does not have the time (see [Time, cost and memory](#time-cost-and-memory)):
@@ -257,6 +257,38 @@ python scripts\validate_reconstruction.py compare "$output\captures\capture-befo
 - **Supabase is not in that backup.** With QA already down nothing writes to it, so save it then, without AWS, with `scripts/supabase-backup.py` ([steps](hm-68-qa-integration.md#supabase)).
 - Every backup is a new folder. Do not delete the two previous ones, their copies in S3 or the snapshots.
 - If the time runs out: `python scripts\clean_account.py contain @qa`. The load balancers still cost money, and AWS starts RDS again after seven days.
+
+## Result of session 2A
+
+Two attempts on 2026-12-31. The first one ended with `contain` at the step of the services. The second one continued it, with the candidate `caf81fe` (not sealed) and the correction of #271, which
+is only infrastructure: the images did not change.
+
+| Check | Result |
+|---|---|
+| Deployment | Nine services with the approved digests. `A second plan shows no changes` |
+| Memory of the data host | 4.0 GB available after the backfill |
+| Held events of the seed | 140 parked, with the same SHA-256 before and after |
+| Propagation | `reports=131 snapshots=131 waiting=0 seed_released=0 analytics=131 map=131 quarantined=0+0`, lag 0 in the three groups |
+| Isolation of the databases | `none` |
+| Search and Map | 56 and 51. Exactly 51 of the 56 have a location |
+| Temporary rule of the tunnel | Used twice, and its absence confirmed after each one |
+| Reports, browser and integration suites, and the report of HM-57 in Search | Pass |
+| Gateway without a token, and without the role | 401 and 403 in Enrichment and Deduplication; 401 in Organization |
+| Organization | Application, approval by the owner as `ADMIN`, a batch of four rows (three reports, one explained), and repetition without duplicates |
+| Queues of RabbitMQ | Empty, with no dead letters |
+
+**Backup and teardown.** Backup `20261231T185610Z`: 7 databases, 68 photos, 53 parameters, restoration rehearsed with 0 mismatches, and a copy in S3. The database of Deduplication, in Supabase, has its
+own backup, `supabase-20261231T184939Z`. `down` took 45.7 minutes (stop 7.7, backup 16.4, destroy 20.0) and destroyed 277 resources. No host, database, load balancer or address remains.
+**It is not an HM-57 cycle**: `up` had interruptions, and `down` exceeds the criterion of 35 minutes.
+
+Not covered: external posts, the model provider, exports and the webhook of Organization, Analytics against a complete month, load, seal and rollback.
+
+| Finding | Correction |
+|---|---|
+| The last check of `up` asked for the density of Map without its viewport, so Map answered 400 and `up` waited | The check sends the viewport, and the simulated service refuses it without one |
+| The tunnel closes after 20 minutes without use | Open it when the `ADMIN` is present, or send a request through it every minute |
+| `compare` said NO-GO after `down`: `platform/data-host-d8cc9cc98568.json.gz` disappeared from the bucket of the photos | It is configuration that Terraform creates and deletes with the data host. It is now a note, only for that name and only with QA down. The 68 photos did not change |
+| The E2E suites share the port of the local sign-in | Run them one after another |
 
 ## 7. Session 2B: external posts
 
