@@ -26,10 +26,12 @@ def call(token, method, path, body=None):
 
 def zone_of(token, name):
     """The zone is the longest parent of the name that belongs to the account of the token."""
+    # One request for all of them. Asking for each parent by its name stopped "up": dynv6 did not answer in 30 seconds for a name that is
+    # not a zone (2026-12-31).
+    zones = {zone["name"].rstrip(".").lower(): zone for zone in call(token, "GET", "/zones") or []}
     labels = name.split(".")
     for start in range(len(labels) - 1):
-        zone = call(token, "GET", f"/zones/by-name/{'.'.join(labels[start:])}")
-        if zone:
+        if zone := zones.get(".".join(labels[start:])):
             return zone
     raise SystemExit(f"The dynv6 token cannot edit the zone of {name}")
 
