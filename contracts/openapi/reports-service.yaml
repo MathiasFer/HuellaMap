@@ -22,7 +22,7 @@ paths:
         - {name: locality, in: query, schema: {type: string}}
         - {name: nearLatitude, in: query, schema: {$ref: '#/components/schemas/Latitude'}}
         - {name: nearLongitude, in: query, schema: {$ref: '#/components/schemas/Longitude'}}
-        - {name: radiusMeters, in: query, description: Requires both nearby coordinates., schema: {type: number, minimum: 1, maximum: 100000, default: 5000}}
+        - {name: radiusMeters, in: query, description: Requires both nearby coordinates. 5000 when it is omitted., schema: {type: number, minimum: 1, maximum: 100000}}
       responses:
         '200':
           description: Published, unexpired reports.
