@@ -12,6 +12,8 @@ fi
 echo "### Host"
 free -m 2>/dev/null; df -h / | tail -1
 sudo -n dmesg -T 2>/dev/null | grep -iE 'out of memory|oom-kill|killed process' | tail -20
+echo "### Crash or memory errors of Reports"
+docker logs "$project-reports-service-1" 2>&1 | grep -aE '^(#|[VCJj]  |siginfo|Current thread)|OutOfMemoryError|StackOverflowError' | head -60 | cut -c1-300
 for service in gateway reports-service postgres; do
   echo "### Last lines of $service"
   docker logs --tail 25 "$project-$service-1" 2>&1 | cut -c1-300
