@@ -1,4 +1,4 @@
-# TEMPORARY, only on this branch and never merged: repeats the Reports load of the gate to find why Reports stops.
+# TEMPORARY, only on this branch and never merged: measures the memory of the sealed Reports image under the load of the gate.
 name: Reports stop trial
 on:
   push:
@@ -8,18 +8,16 @@ permissions:
   actions: read
 jobs:
   trial:
-    name: ${{ matrix.image.name }} ${{ matrix.copy }}
+    name: ${{ matrix.limit }} ${{ matrix.mode }} ${{ matrix.copy }}
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3, 4, 5]
-        image:
-          - { name: stopped, run: "53096775965", artifact: qa-candidate-2 }
-          - { name: sealed, run: "53055824085", artifact: qa-candidate-1 }
+        copy: [1, 2, 3]
+        limit: [1g, 2g]
+        mode: [close, keepalive]
     steps:
-      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -29,28 +27,8 @@ jobs:
           token: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
         with:
-          name: ${{ matrix.image.artifact }}
-          run-id: ${{ matrix.image.run }}
+          name: qa-candidate-1
+          run-id: "53055824085"
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate
-      - run: bash scripts/candidate-stack.sh up "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/stack"
-      - run: docker compose -p hm-candidate stop dedup-reports dedup-posts
-      - name: Ten rounds
-        run: |
-          set -uo pipefail
-          set -a; . "$RUNNER_TEMP/stack/candidate.env"; set +a
-          grep -m1 'model name' /proc/cpuinfo
-          k6() { docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
-            -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
-            grafana/k6:0.54.0 run --quiet "tests/load/$1" 2>&1 | grep http_req_failed; }
-          k6 identity-api.js
-          for round in $(seq 1 10); do
-            k6 reports-api.js
-            state="$(docker inspect -f '{{.State.Running}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' hm-candidate-reports-service-1)"
-            echo "TRIAL ${{ matrix.image.name }} round $round $state $(free -m | awk '/Mem/{print "available=" $7} /Swap/{print "swap=" $3}' | xargs) $(docker stats --no-stream --format '{{.MemUsage}}' hm-candidate-reports-service-1)"
-            [[ "$state" == true* ]] || { echo "::error::Reports stopped in round $round"; exit 1; }
-          done
-      - if: failure()
-        run: bash scripts/candidate-diagnostics.sh
-      - if: always()
-        run: bash scripts/candidate-stack.sh down "$RUNNER_TEMP/stack"
+      - run: bash tests/load/reports-memory-trial.sh "$RUNNER_TEMP/candidate" ${{ matrix.limit }} ${{ matrix.mode }}
