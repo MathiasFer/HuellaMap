@@ -1329,8 +1329,8 @@ class Account:
         self.aws("s3", "cp", str(folder / manifest), f"{target}/{manifest}", *options, raw=True)
         print(f"Copy in {target}")
         if manifest == "backup.json":
-            names = sorted({*local, manifest})
-            return dict(zip(names, each(lambda name: self.backup_head(stamp, name).get("VersionId"), names), strict=True))
+            listed = self.backup_versions(stamp)
+            return {name: listed[name][0] for name in sorted({*local, manifest})}
         return None
 
     def expired_backups(self, keep):
@@ -1539,15 +1539,16 @@ class Account:
               "next lab session starts the hosts. Use \"down\" at the beginning of that session.")
         return not active
 
-    def verify_downloaded(self, stamp, files, versions):
-        """The same versions and the SHA-256 of every file, from one download. One request for each file took almost five minutes of "up"."""
-        def current():
-            rows = self.aws("s3api", "list-object-versions", "--bucket", self.backups, "--prefix", f"{stamp}/").get("Versions") or []
-            # Without versioning this list says "null", and HEAD, which recorded the versions, says nothing.
-            return {row["Key"].removeprefix(f"{stamp}/"): (None if row["VersionId"] == "null" else row["VersionId"], row["ETag"])
-                    for row in rows if row["IsLatest"]}
+    def backup_versions(self, stamp):
+        """Version and ETag of every file. Without versioning this list says "null", and HEAD says nothing."""
+        rows = self.aws("s3api", "list-object-versions", "--bucket", self.backups, "--prefix", f"{stamp}/").get("Versions") or []
+        return {row["Key"].removeprefix(f"{stamp}/"): (None if row["VersionId"] == "null" else row["VersionId"], row["ETag"])
+                for row in rows if row["IsLatest"]}
 
-        before = current()
+    def verify_downloaded(self, stamp, files, versions):
+        """The same versions and the SHA-256 of every file, from one download. Each run of the AWS client takes seconds, so one request
+        for each file took minutes of "up" and of "down"."""
+        before = self.backup_versions(stamp)
         if changed := sorted(name for name, version in (versions or {}).items() if name not in before or before[name][0] != version):
             raise SystemExit(f"Backup object version changed: {changed[0]}")
         with tempfile.TemporaryDirectory() as folder:
@@ -1556,10 +1557,10 @@ class Account:
                 path = Path(folder) / name
                 if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                     raise SystemExit(f"Backup object checksum mismatch: {name}")
-        if current() != before:
+        if self.backup_versions(stamp) != before:
             raise SystemExit("The backup changed during its verification")
 
-    def verify_recovery(self, download=False):
+    def verify_recovery(self):
         """The backup that will rebuild the environment, checked in AWS right before it is needed."""
         recovery = self.state["recovery"]
         one = self.aws("rds", "describe-db-snapshots", "--db-snapshot-identifier", recovery["database"])["DBSnapshots"][0]
@@ -1572,14 +1573,7 @@ class Account:
         if versions is not None and set(versions) != {*files, "backup.json"}:
             raise SystemExit("The recorded backup versions do not match the manifest")
 
-        def verify(name):
-            self.verify_backup_object(stamp, name, files[name], versions)
-            return name
-
-        if download:
-            self.verify_downloaded(stamp, files, versions)
-        elif list(each(verify, files)) != list(files):
-            raise SystemExit("Not every file of the backup was verified")
+        self.verify_downloaded(stamp, files, versions)
         print(f"Backup {stamp} verified: two encrypted snapshots and {len(files) + 1} files", flush=True)
 
     def compare_recovery(self):
@@ -1662,10 +1656,16 @@ class Account:
         groups = [item["attributes"]["name"] for row in json.loads(state or b"{}").get("resources", [])
                   if row["type"] == "aws_cloudwatch_log_group" and row["mode"] == "managed" for item in row["instances"]]
         saved = {}
-        for group in groups:
+
+        def read(group):
             found = self.aws("logs", "describe-log-groups", "--log-group-name-prefix", group)["logGroups"]
             if any(row["logGroupName"] == group for row in found):
-                events = self.aws("logs", "filter-log-events", "--log-group-name", group)["events"]
+                return self.aws("logs", "filter-log-events", "--log-group-name", group)["events"]
+            return None
+
+        # Only the reads are simultaneous. Each group is encrypted here, one by one.
+        for group, events in zip(groups, each(read, groups), strict=True):
+            if events is not None:
                 vault.write(f"logs/{group.strip('/').replace('/', '__')}.json", json.dumps(events).encode())
                 saved[group] = len(events)
         vault.seal({"environment": self.environment, "created": stamp, "backup": self.state["recovery"]["stamp"],
@@ -2071,7 +2071,7 @@ class Account:
         if rebuild:
             self.attempt("up")
             # Before anything is billed: the backup and the approved images must exist.
-            self.verify_recovery(download=True)
+            self.verify_recovery()
             self.use_sealed(candidate)
         if not installed:
             self.database_host("pending")

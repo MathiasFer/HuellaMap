@@ -73,7 +73,7 @@ class World:
     def __init__(self):
         self.backup_versions, self.composite_backups = {}, set()
         self.ignored, self.gate = {}, []
-        self.counting, self.answers, self.asked = threading.Lock(), {}, []
+        self.counting, self.answers, self.asked, self.downloads = threading.Lock(), {}, [], {}
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
         self.damage, self.dns_records, self.dns_calls = None, {}, []
@@ -410,8 +410,15 @@ class World:
             source, target = rest[0], rest[1]
             if "--recursive" in rest and source.startswith("s3://"):
                 name, key = source[5:].split("/", 1)
-                for found, (contents, _kind) in buckets[name].items():
+                for found, (contents, _kind) in list(buckets[name].items()):
                     if found.startswith(f"{key}/"):
+                        self.asked.append(found)
+                        # What arrives in place of the truth: other contents, nothing (None), or a failure after a part of the files.
+                        contents = self.downloads.get(found, contents)
+                        if callable(contents):
+                            return contents()
+                        if contents is None:
+                            continue
                         path = Path(target) / found.removeprefix(f"{key}/")
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_bytes(contents)
@@ -1195,7 +1202,7 @@ class DisposableTest(CleanAccountTest):
 
     def test_teardown_rechecks_checksum_and_version_after_confirmation(self):
         for change, error in (("checksum", "checksum mismatch"), ("version", "version changed"),
-                              ("multipart", "checksum or version mismatch")):
+                              ("multipart", "checksum mismatch")):
             with self.subTest(change=change):
                 self.install()
                 original = clean_account.Account.confirm
@@ -1243,20 +1250,20 @@ class DisposableTest(CleanAccountTest):
         self.install()
         approved = False
         confirm = clean_account.Account.confirm
-        verify = clean_account.Account.verify_backup_object
+        verify = clean_account.Account.verify_downloaded
 
         def approve(account, message):
             nonlocal approved
             confirm(account, message)
             approved = approved or message == "Destroy them?"
 
-        def interrupt(account, stamp, name, *args, **kwargs):
-            if approved and name == "db/reports.dump.gpg":
+        def interrupt(account, *args):
+            if approved:
                 raise Interrupted
-            return verify(account, stamp, name, *args, **kwargs)
+            return verify(account, *args)
 
         with (patch.object(clean_account.Account, "confirm", approve),
-              patch.object(clean_account.Account, "verify_backup_object", interrupt),
+              patch.object(clean_account.Account, "verify_downloaded", interrupt),
               self.assertRaises(Interrupted)):
             self.down()
         self.assertTrue(approved)
@@ -1291,33 +1298,64 @@ class DisposableTest(CleanAccountTest):
         self.assertGreater(len(self.recovery_files()), clean_account.REQUESTS)
         self.assertLessEqual(self.recovery_files(), set(self.world.asked))
 
+    def test_the_damage_of_any_file_is_detected(self):
+        self.install()
+        self.down()
+        account, bucket = clean_account.Account("qa", FIRST), self.here["buckets"][f"huellamap-backups-qa-{FIRST}"]
+        account.load()
+        account.verify_recovery()
+        for key in sorted(self.recovery_files()):
+            contents, kind = bucket[key]
+            bucket[key] = (contents[:-1] + bytes([contents[-1] ^ 1]), kind)
+            with self.subTest(file=key), self.assertRaisesRegex(SystemExit, "mismatch"):
+                account.verify_recovery()
+            bucket[key] = (contents, kind)
+        account.verify_recovery()
+
     def test_a_partial_answer_never_counts_as_verified(self):
-        # Without its checksum the file is downloaded and hashed; without its version, or without anything, it is refused.
-        cases = ((b'{"ChecksumType": "FULL_OBJECT", "ChecksumSHA256": "AAAA"}', "version changed"), (b"{}", "version changed"), (b"", "version changed"),
-                 (b'{"VersionId": "v1", "ChecksumType": "FULL_OBJECT", "ChecksumSHA256": "AAAA"}', "checksum mismatch"))
-        for answer, error in cases:
+        # The manifest: without its version, or without anything, it is refused.
+        for answer in (b'{"ChecksumType": "FULL_OBJECT", "ChecksumSHA256": "AAAA"}', b"{}", b""):
             with self.subTest(answer=answer):
                 self.install()
-                with self.final_check(lambda key, answer=answer: self.world.answers.update({key("db/reports.dump.gpg"): [(answer, 0)]})):
-                    self.refused(error)
+                with self.final_check(lambda key, answer=answer: self.world.answers.update({key("backup.json"): [(answer, 0)]})):
+                    self.refused("version changed: backup.json")
                 self.assertFalse(self.progress().get("destroying"))
                 self.run_main("up", FIRST)
+        # The other files: the download says that it finished, but a file is missing, cut or empty.
+        for contents in (None, b"cut", b""):
+            with self.subTest(contents=contents):
+                self.install()
+                with self.final_check(lambda key, contents=contents: self.world.downloads.update({key("db/reports.dump.gpg"): contents})):
+                    self.refused("checksum mismatch: db/reports.dump.gpg")
+                self.assertFalse(self.progress().get("destroying"))
+                self.world.downloads.clear()
+                self.run_main("up", FIRST)
 
-    def test_an_answer_without_checksum_downloads_the_file_and_detects_the_damage(self):
+    def test_a_file_that_changes_during_the_download_is_not_verified(self):
         self.install()
 
-        def damage(key):
-            bucket, name = self.here["buckets"][f"huellamap-backups-qa-{FIRST}"], key("db/reports.dump.gpg")
-            bucket[name] = (b"damaged", bucket[name][1])
-            self.world.answers[name] = [(b'{"VersionId": "v1"}', 0)]
-        with self.final_check(damage):
-            self.refused("checksum or version mismatch")
+        def replace(key):
+            name = key("db/reports.dump.gpg")
+            bucket = self.here["buckets"][f"huellamap-backups-qa-{FIRST}"]
+            original = bucket[name][0]
+
+            class Later(dict):
+                def get(self, found, default=None):
+                    if found == name:
+                        bucket[name] = (b"written later", None)
+                        return original
+                    return default
+            self.world.downloads = Later()
+        with self.final_check(replace):
+            self.refused("changed during its verification")
+        self.assertFalse(self.progress().get("destroying"))
 
     def test_one_failed_request_stops_the_teardown_and_the_retry_verifies_everything_again(self):
         self.install()
-        with self.final_check(lambda key: self.world.answers.update({key("inventory.json.gpg"): [(b"", 1)]})):
+        with self.final_check(lambda key: self.world.downloads.update({key("inventory.json.gpg"): lambda: (b"", 1)})):
             self.refused("us-east-1 failed")
         self.assertFalse(self.progress().get("destroying"))
+        self.world.downloads.clear()
         stamp = self.progress()["recovery"]["stamp"]
         with self.final_check(lambda _key: None):
             self.assertEqual(self.down(), 0)
@@ -1341,10 +1379,11 @@ class DisposableTest(CleanAccountTest):
 
     def test_an_incomplete_verification_is_not_a_verification(self):
         self.install()
-        original = clean_account.each
-        with (self.final_check(lambda _key: setattr(clean_account, "each", lambda work, items: list(original(work, items))[:-1])),
-              patch.object(clean_account, "each", original)):
-            self.refused("Not every file")
+
+        def lose(key):
+            self.world.downloads.update(dict.fromkeys(sorted(self.recovery_files() - {key("backup.json")})[1:]))
+        with self.final_check(lose):
+            self.refused("checksum mismatch")
 
     def test_simultaneous_requests_are_bounded_ordered_and_stop_at_the_first_failure(self):
         lock, state = threading.Lock(), {"now": 0, "most": 0}
@@ -1495,7 +1534,7 @@ class DisposableTest(CleanAccountTest):
             self.here["buckets"][account.backups].pop(f"{stamp}/db/reports.dump.gpg")
             return versions
         with patch.object(clean_account.Account, "upload_backup", lost):
-            self.refused("aws --region .* failed")
+            self.refused("version changed: db/reports.dump.gpg")
         # A writer that starts during the backup.
         with patch.object(clean_account.Account, "quiesce", lambda account: self.here["running"].append("task")):
             self.refused("Shutdown is unconfirmed")

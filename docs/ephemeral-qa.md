@@ -86,7 +86,7 @@ The storage broker hosts keep the address of their load balancer, so a new load 
 5. Saves the evidence that nothing can rebuild: every CloudWatch log group of the state, the ECS services with their events and task
    definitions, the state and the list of resources to destroy. It is encrypted in `evidence-<time>` and copied to `evidence/<time>` in
    the backup bucket. If this fails, nothing is destroyed.
-6. Asks for confirmation, then rechecks the encrypted snapshots and the current S3 checksums and recorded version IDs before
+6. Asks for confirmation, then rechecks the encrypted snapshots, the recorded version IDs and the SHA-256 of every file, downloaded from S3, before
    switching off RDS deletion protection. That plan may change nothing else.
 7. Plans the destruction again, rechecks the backup, and applies exactly that plan. Slow network interfaces are retried.
 8. Checks that nothing billable is left and that every persistent resource still exists.
