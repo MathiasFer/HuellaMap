@@ -6,7 +6,7 @@ P=hm-candidate
 id() { docker compose -p $P ps -q "$1"; }
 pg() { docker exec -i "$(id postgres)" psql -qAtU reports reports "$@"; }
 out() { tee -a "$GITHUB_STEP_SUMMARY"; }
-docker compose -p $P stop dedup-posts dedup-reports enrichment-worker enrichment-service deduplication-service scraper-service organization-service >/dev/null 2>&1
+docker compose -p $P stop dedup-posts dedup-reports enrichment-worker >/dev/null 2>&1
 pg <<'SQL'
 INSERT INTO locality (name) VALUES ('Carga') ON CONFLICT DO NOTHING;
 INSERT INTO reports (publisher_id, type, species, sex, size, age_range, colors, description, location, location_accuracy_meters, locality_id, valid_until, created_at)
