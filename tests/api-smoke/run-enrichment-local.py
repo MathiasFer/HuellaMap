@@ -89,7 +89,7 @@ def main():
             }
             runtime = {**os.environ, "ENRICHMENT_BASE": base, "ENRICHMENT_ADMIN_TOKEN": tokens["ADMIN"],
                        "ENRICHMENT_USER_TOKEN": tokens["USER"]}
-            subprocess.run(("node", str(Path(__file__).with_name("run.cjs")), "Enrichment public",
+            subprocess.run(("node", str(Path(__file__).with_name("run.cjs")), "Enrichment health", "Enrichment public",
                             "Enrichment admin", "Enrichment user denial"), env=runtime, check=True)
         finally:
             server.should_exit = True
