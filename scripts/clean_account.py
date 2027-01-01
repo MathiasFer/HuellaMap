@@ -1539,7 +1539,25 @@ class Account:
               "next lab session starts the hosts. Use \"down\" at the beginning of that session.")
         return not active
 
-    def verify_recovery(self):
+    def verify_downloaded(self, stamp, files, versions):
+        """The same versions and the SHA-256 of every file, from one download. One request for each file took almost five minutes of "up"."""
+        def current():
+            rows = self.aws("s3api", "list-object-versions", "--bucket", self.backups, "--prefix", f"{stamp}/").get("Versions") or []
+            return {row["Key"].removeprefix(f"{stamp}/"): row["VersionId"] for row in rows if row["IsLatest"]}
+
+        before = current()
+        if changed := sorted(name for name, version in (versions or {}).items() if before.get(name) != version):
+            raise SystemExit(f"Backup object version changed: {changed[0]}")
+        with tempfile.TemporaryDirectory() as folder:
+            self.aws("s3", "cp", f"s3://{self.backups}/{stamp}", folder, "--recursive", "--only-show-errors", raw=True)
+            for name, digest in files.items():
+                path = Path(folder) / name
+                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                    raise SystemExit(f"Backup object checksum mismatch: {name}")
+        if current() != before:
+            raise SystemExit("The backup changed during its verification")
+
+    def verify_recovery(self, download=False):
         """The backup that will rebuild the environment, checked in AWS right before it is needed."""
         recovery = self.state["recovery"]
         one = self.aws("rds", "describe-db-snapshots", "--db-snapshot-identifier", recovery["database"])["DBSnapshots"][0]
@@ -1556,7 +1574,9 @@ class Account:
             self.verify_backup_object(stamp, name, files[name], versions)
             return name
 
-        if list(each(verify, files)) != list(files):
+        if download:
+            self.verify_downloaded(stamp, files, versions)
+        elif list(each(verify, files)) != list(files):
             raise SystemExit("Not every file of the backup was verified")
         print(f"Backup {stamp} verified: two encrypted snapshots and {len(files) + 1} files", flush=True)
 
@@ -1864,8 +1884,8 @@ class Account:
                 self.init(layer)
 
     # --- Services ----------------------------------------------------------------------------------------------------
-    def check_dns(self, outputs):
-        """The certificate and the public name depend on an external DNS."""
+    def check_dns(self, outputs, wait=True):
+        """The certificate and the public name depend on an external DNS. Without waiting it only publishes the records."""
         host, balancer = self.state["host"], outputs["gateway_public_alb_dns_name"]
 
         def pending():
@@ -1880,10 +1900,10 @@ class Account:
             changed = script("dynv6").publish(self.value(DNS_TOKEN), records)
             print(f"DNS records updated: {', '.join(changed) or 'none, they were already correct'}", flush=True)
             deadline = time.monotonic() + 15 * 60
-            while records and time.monotonic() < deadline:
+            while wait and records and time.monotonic() < deadline:
                 time.sleep(15)
                 status, records = pending()
-        if records:
+        if records and wait:
             raise Waiting("Publish these records in the external DNS, wait a few minutes and repeat the same command:\n  "
                           + "\n  ".join(f"CNAME  {name}  ->  {value}" for name, value in records.items())
                           + f"\nCertificate: {status}")
@@ -2049,12 +2069,15 @@ class Account:
         if rebuild:
             self.attempt("up")
             # Before anything is billed: the backup and the approved images must exist.
-            self.verify_recovery()
+            self.verify_recovery(download=True)
             self.use_sealed(candidate)
         if not installed:
             self.database_host("pending")
             with self.step("foundation"):
                 self.apply("foundation")
+            if self.disposable:
+                # The load balancer exists. The name takes more than a minute to change, while the databases are compared.
+                self.check_dns(self.outputs(), wait=False)
         if not self.use_sealed(candidate) and args.release:
             images, release = self.publish(args.release)
             self.save(images=images, release=release)
@@ -2068,19 +2091,21 @@ class Account:
                     self.save(extra_databases=sorted(created_databases))
                 self.save(**({"restore": "done"} if vault else {}),
                           **({"recovery": {**state["recovery"], "verified": True}} if rebuild else {}))
-            with self.step("data host"):
-                # The stage changes first: from here n8n can write, so an interrupted reconstruction needs a new backup.
+            # The step checks the time before n8n can write.
+            with self.step("DNS"):
+                # The stage changes first: an interrupted reconstruction then needs a new backup.
                 self.apply("data")
                 self.database_host(self.outputs()["postgres_rds_address"])
-                self.wait_for_parameters((*DATA_PARAMETERS, *integration_parameters(state)), "The data host")
-                self.wait_for_host()
-            with self.step("DNS"):
                 outputs = self.outputs()
                 self.check_dns(outputs)
                 self.save(certificate_arn=outputs["certificate_arn"])
             with self.step("identity"):
                 self.apply("identity")
                 self.realm()
+            # Identity only needs RDS, so it starts while n8n and the messaging do. Every other service needs the data host.
+            with self.step("data host"):
+                self.wait_for_parameters((*DATA_PARAMETERS, *integration_parameters(state)), "The data host")
+                self.wait_for_host()
             with self.step("services"):
                 self.apply("services")
                 # The parameters of the previous hosts survive a teardown, so only the ones of these hosts count.

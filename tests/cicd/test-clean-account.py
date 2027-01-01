@@ -314,7 +314,8 @@ class World:
             answer = {"Contents": [{"Key": key, "Size": len(value[0])} for key, value in buckets[bucket].items()
                                    if key.startswith(option.get("--prefix", ""))]}
         elif operation == "list-object-versions":
-            answer = {"Versions": list(buckets[bucket])}
+            answer = {"Versions": [{"Key": key, "VersionId": self.backup_versions.get(key, "v1"), "IsLatest": True}
+                                   for key in buckets[bucket] if key.startswith(option.get("--prefix", ""))]}
         elif operation == "describe-db-instances":
             answer = {"DBInstances": [{"DBInstanceIdentifier": "huellamap-qa-postgres", "DBInstanceStatus": here["database"]}]
                       if here["database"] else []}
@@ -405,6 +406,14 @@ class World:
             answer = {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}}
         elif arguments[0] == "s3" and operation == "cp":
             source, target = rest[0], rest[1]
+            if "--recursive" in rest and source.startswith("s3://"):
+                name, key = source[5:].split("/", 1)
+                for found, (contents, _kind) in buckets[name].items():
+                    if found.startswith(f"{key}/"):
+                        path = Path(target) / found.removeprefix(f"{key}/")
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(contents)
+                return b"", 0
             if "--recursive" in rest:
                 name, key = target[5:].split("/", 1)
                 for path in Path(source).rglob("*"):
@@ -1585,6 +1594,43 @@ class DisposableTest(CleanAccountTest):
             self.run_main("ready", FIRST)
         self.world.wrong_image = None
         self.assertEqual(self.run_main("up", FIRST), 0)
+
+    def test_a_reconstruction_verifies_every_file_of_its_backup_before_anything_is_billed(self):
+        self.install()
+        self.down()
+        applied, bucket = len(self.world.applied), self.here["buckets"][f"huellamap-backups-qa-{FIRST}"]
+        stamp = self.progress()["recovery"]["stamp"]
+        original = dict(bucket)
+        for name in sorted(key for key in original if key.startswith(f"{stamp}/")):
+            for error, change in (("does not|checksum", lambda key: bucket.update({key: (original[key][0] + b"x", None)})),
+                                  ("version", lambda key: self.world.backup_versions.update({key: "v2"})),
+                                  ("missing|version", lambda key: bucket.pop(key))):
+                with self.subTest(name=name, error=error):
+                    change(name)
+                    with self.assertRaisesRegex(SystemExit, f"{error}|failed"):
+                        self.run_main("up", FIRST)
+                    bucket.update(original)
+                    self.world.backup_versions.clear()
+        self.assertEqual(len(self.world.applied), applied)
+        self.assertEqual(self.run_main("up", FIRST), 0)
+
+    def test_the_services_wait_for_the_data_host_and_the_address_for_the_comparison(self):
+        self.install()
+        self.down()
+        order, names = [], ("apply", "compare_recovery", "database_host", "check_dns", "realm", "wait_for_host")
+        with contextlib.ExitStack() as stack:
+            for name in names:
+                original = getattr(clean_account.Account, name)
+
+                def record(account, *args, _name=name, _original=original, **kwargs):
+                    result = _original(account, *args, **kwargs)
+                    order.append(" ".join([_name, *(value for value in args if isinstance(value, str))]))
+                    return result
+                stack.enter_context(patch.object(clean_account.Account, name, record))
+            self.run_main("up", FIRST)
+        address = "database_host database.example.us-east-1.rds.amazonaws.com"
+        self.assertEqual(order[:11], ["database_host pending", "apply foundation", "check_dns", "compare_recovery", "apply data", address,
+                                      "check_dns", "apply identity", "realm", "wait_for_host", "apply services"])
 
     def test_restored_rows_that_differ_stop_the_reconstruction(self):
         self.install()

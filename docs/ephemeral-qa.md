@@ -63,12 +63,13 @@ There is no option to skip these checks.
 ### up
 
 1. Checks the account, takes the lock and checks that no deployment is running.
-2. Checks that the last backup and the images of the sealed release exist. It never builds an image.
+2. Checks the SHA-256 and the version of every file of the last backup, its snapshots, and that the images of the sealed release exist. It never builds an image.
 3. Applies the persistent stack, which may not delete anything, and creates RDS from the snapshot. The data host starts at the same
-   time, with Kafka and Elasticsearch only.
+   time, with Kafka and Elasticsearch only, and the DNS records are published while the databases are prepared.
 4. Compares every table of the five databases with the backup, before any service can write.
 5. Publishes the address of the verified database (`data/database-host` in SSM). Until then the data host does not start n8n, RabbitMQ
-   or MongoDB. Then it updates dynv6 with the token in SSM, and starts Identity, the storage broker and the services.
+   or MongoDB. Identity starts at the same time, because it only needs RDS. The storage broker and the other services wait for the
+   data host.
 6. Checks HTTPS, the image digests and a second plan without changes. Only then the workflows can deploy again.
 
 The storage broker hosts keep the address of their load balancer, so a new load balancer replaces them.
