@@ -8,10 +8,10 @@ export MSYS_NO_PATHCONV=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && { pwd -W 2>/dev/null || pwd; })"
 set -a; . "${1:?candidate.env}"; set +a
 stack() { docker compose -p "${COMPOSE_PROJECT_NAME:-hm-candidate}" "$@"; }
-# Only what these measurements use. The post pipeline starts later.
+# Only what these measurements use. The workers of the post pipeline start later. Its first step is a request to the Scraper.
 stack stop dedup-posts dedup-reports enrichment-worker >/dev/null 2>&1
 stack start postgres elasticsearch s3mock rabbitmq mongo dedup-db pooler geocoder >/dev/null 2>&1
-stack start analytics-service reports-service search-service map-service organization-service enrichment-service deduplication-service >/dev/null 2>&1
+stack start analytics-service reports-service search-service map-service organization-service enrichment-service deduplication-service scraper-service >/dev/null 2>&1
 # A container that starts again can have another address. nginx reads the names only once, and does not start if one is missing.
 stack restart gateway >/dev/null 2>&1
 # Analytics is measured alone, before.
