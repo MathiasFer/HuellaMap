@@ -318,6 +318,9 @@ jobs:
         run: |
           set -o pipefail
           bash tests/load/new-services.sh "$RUNNER_TEMP/stack/candidate.env" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Show what stopped
+        if: failure()
+        run: bash scripts/candidate-diagnostics.sh
       - name: Remove the disposable environment
         if: always()
         run: bash scripts/candidate-stack.sh down "$RUNNER_TEMP/stack"
@@ -399,6 +402,9 @@ jobs:
               IDENTITY_FORWARD_HEADERS=false python3 tests/identity/test_oidc_integration.py \
                 --mode login --state-file "$RUNNER_TEMP/stack/identity-e2e.json"
           fi
+      - name: Show what stopped
+        if: failure()
+        run: bash scripts/candidate-diagnostics.sh
       - name: Remove the disposable environment
         if: always()
         run: bash scripts/candidate-stack.sh down "$RUNNER_TEMP/stack"
