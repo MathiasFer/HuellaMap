@@ -54,6 +54,11 @@ def test_the_instructions_describe_the_whole_answer(instructions, schema):
     assert '{"value": "DOG", "confidence": 0.95' in shape
 
 
+def test_the_instructions_send_a_text_without_details_to_a_person():
+    """Otherwise a post whose data are only in its photo is discarded, and nobody sees it."""
+    assert "Use 0.5 or less when the text does not say enough" in prompts.TEXT
+
+
 def test_groq_sends_the_photos_inside_the_request():
     provider, requests = groq(reply(json.dumps({"animalPresent": False, "species": None, "size": None, "colors": None})))
     read_image_answer(provider.look_at([("image/jpeg", b"abc")], 5))

@@ -91,7 +91,9 @@ CAT_PHOTO = {"animalPresent": True, "species": {"value": "CAT", "confidence": 0.
 @pytest.mark.parametrize("changes, reasons", [
     ({"type": None}, ["unknown_type"]), ({"species": None}, ["unknown_species"]),
     ({"type": DOG["type"] | {"confidence": 0.69}}, ["uncertain_type"]), ({"species": DOG["species"] | {"confidence": 0.1}}, ["uncertain_species"]),
-    ({"type": DOG["type"] | {"evidence": "nobody wrote this"}}, ["unknown_type"]), ({"relevanceConfidence": 0.5}, ["uncertain_relevance"]),
+    ({"type": DOG["type"] | {"evidence": "nobody wrote this"}}, ["unknown_type"]),
+    # The real model answers this for posts that start with the emoji. Only that field is lost, not the post.
+    ({"species": DOG["species"] | {"evidence": "🐶"}}, ["unknown_species"]), ({"relevanceConfidence": 0.5}, ["uncertain_relevance"]),
     ({"relevant": False, "relevanceConfidence": 0.5}, ["uncertain_relevance"]), ({"photo": CAT_PHOTO}, ["species_conflict", "unknown_species"])],
     ids=str)
 def test_a_doubt_goes_to_review_with_its_reason(changes, reasons):

@@ -21,7 +21,8 @@ class Quoted(Frozen, Generic[T]):
     """A value of the text model, with the words of the post that support it."""
     value: T
     confidence: Confidence
-    evidence: Annotated[str, Field(min_length=2, max_length=300)]
+    # A real model quotes only an emoji sometimes. _says refuses it, and the rest of the answer is still good.
+    evidence: Annotated[str, Field(max_length=300)]
 
 
 class Seen(Frozen, Generic[T]):
@@ -83,7 +84,7 @@ def text_hash(text: str) -> str | None:
 
 def _says(post: str, quote: str) -> bool:
     quote = _plain(quote)
-    return bool(quote) and f" {quote} " in f" {_plain(post)} "
+    return len(quote) > 1 and f" {quote} " in f" {_plain(post)} "
 
 
 def _quoted(field: Quoted | None, post: str) -> Attributed:
