@@ -4,7 +4,7 @@ COPY pom.xml .
 COPY src ./src
 RUN mvn -B -DskipTests package
 
-FROM eclipse-temurin:21.0.8_9-jre-alpine
+FROM eclipse-temurin:21.0.13.1_2-jre-alpine
 RUN addgroup -S app && adduser -S -G app -u 10001 app
 WORKDIR /app
 COPY --from=build --chown=app:app /workspace/target/reports-service.jar /app/reports-service.jar
