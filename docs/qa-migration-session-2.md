@@ -313,9 +313,18 @@ Times of the files, the log and the guards of that run. The criterion of HM-57 i
 **The main cause is not AWS or the destruction.** Every verification asks S3 for the version and the SHA-256 of 151 files, and each request starts the AWS CLI again: 1.9 s one by one, and 0.6 s each with six
 at the same time, measured on this computer. The three verifications, the versions and the photos are about 740 requests, 15 to 20 minutes.
 
-**Proposal, not implemented:** the same requests, six at a time. No check disappears: the three verifications, the exact versions, the SHA-256, the rehearsal, the stopped tasks and the protection of RDS
-stay as they are, and one failure still stops the teardown. It should save 10 to 13 minutes, which leaves `down` between 33 and 36. The next candidate is to stop the data host while the last services drain,
-but it is **not recommended**: a service could still write.
+**Correction, approved by the owner on 2026-12-31:** the same requests, at most six at a time (`REQUESTS` in `clean_account.py`). It covers the three verifications, the record of the versions and the download of the
+photos. No check disappears: the exact versions, the SHA-256, the rehearsal, the stopped tasks and the protection of RDS stay as they are.
+
+- The first failure stops the teardown with its real cause, and no other request starts.
+- An answer without its version is refused. Without its checksum, the file is downloaded and hashed.
+- The verification has to return every file of the manifest. If not, nothing is destroyed.
+- The AWS CLI already repeats a request after a 503 or a dropped connection. A checksum or version that differs is never repeated.
+- After a failure, `down` starts the verification again from the first file.
+
+It should save 10 to 13 minutes, which leaves `down` between 33 and 36. **This is an estimate:** the criterion of 35 minutes needs a real run, and the checks are not reduced to reach it.
+
+It is **not recommended** to stop the data host while the last services drain: a service could still write.
 
 ## 7. Session 2B: external posts
 
