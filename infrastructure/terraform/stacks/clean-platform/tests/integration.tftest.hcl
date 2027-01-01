@@ -305,3 +305,40 @@ run "an_image_without_digest_is_refused" {
   }
   expect_failures = [var.release_images]
 }
+
+run "metrics_are_off_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      length(aws_vpc_security_group_ingress_rule.observability) == 0 && length(aws_vpc_security_group_egress_rule.observability) == 0 &&
+      !strcontains(module.organization[0].task.container_definitions, "OBS_PROMETHEUS_ENABLED") &&
+      !strcontains(aws_ecs_task_definition.realm["live"].container_definitions, "observability/client-secret")
+    )
+    error_message = "Without the flag, no rule, variable or secret of the metrics may appear."
+  }
+}
+
+run "metrics_only_open_the_tasks_to_the_data_host" {
+  command = plan
+
+  variables {
+    observability = true
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_vpc_security_group_ingress_rule.observability)) == setunion(["identity", "reports", "organization", "scraper", "enrichment", "deduplication"], keys(var.projection_ecs)) &&
+      alltrue([for name, rule in aws_vpc_security_group_ingress_rule.observability :
+      rule.cidr_ipv4 == null && rule.referenced_security_group_id != null && rule.from_port == (name == "identity" ? 9000 : 8080) && rule.to_port == rule.from_port])
+    )
+    error_message = "Each task accepts one port, and only from the security group of the data host."
+  }
+  assert {
+    condition = (
+      strcontains(module.organization[0].task.container_definitions, "OBS_PROMETHEUS_ENABLED") &&
+      strcontains(aws_ecs_task_definition.realm["live"].container_definitions, "parameter/huellamap/qa/observability/client-secret")
+    )
+    error_message = "The flag enables the metrics of the services and the account that reads them."
+  }
+}

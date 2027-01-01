@@ -85,33 +85,33 @@ Nobody renews a token by hand. Prometheus signs in to Keycloak as the service ac
 
 ## Optional ephemeral QA
 
-The default plan is unchanged. In a separately reviewed QA runtime configuration,
-enable `observability` to create only the scoped SSM Session document on the
-existing data host. The clean-account input generator can carry the flag from
-`infrastructure/terraform/environments/clean.json` under `qa.observability`
-when the owner approves it. The feature refuses PROD or a missing data host.
-The document belongs to the disposable QA state and can be removed in `down`.
+Off by default, and **never activated in AWS yet**. `observability` is part of the Terraform inputs of a release: turning it on makes the earlier sealed releases incompatible with a rollback. Turn it on only
+[after the rollback test](../../docs/final-acceptance.md).
 
-The flag does not install containers, and **the metrics do not work in QA yet**. Three things are pending, and each
-one needs approval because it changes AWS:
+With `"observability": true` in the `qa` part of `infrastructure/terraform/environments/clean.json`, `up` creates:
 
-1. **Targets.** The ECS tasks get another private address in every start, and the Docker names of this
-   Compose project do not exist there. Something has to write the current addresses for Prometheus.
-2. **Network.** The security groups of the services accept port 8080 only from their load balancer. The data host
-   needs its own rule. The metrics must stay out of the load balancer and API Gateway routes. The connection
-   between the host and the tasks is HTTP inside the VPC, so the token would travel without TLS.
-3. **Secret.** `organization/service-client-secret` is the model: a generated `SecureString`, passed to the realm
-   task as `METRICS_CLIENT_SECRET`. The backup already copies every parameter of the environment.
+| What | Detail |
+|---|---|
+| Two secrets | `observability/client-secret` and `observability/grafana-password`, generated `SecureString` parameters |
+| Network rules | The data host can reach port 8080 of each service and port 9000 of Identity. Nothing else can, and there is no route in the load balancers or the gateway |
+| Metrics of the five Java services | Their tasks start again with the endpoint enabled. Only the `METRICS_READER` role opens it |
+| The `observability` account | The realm task enables it with the generated secret |
+| A Session Manager document | Opens only Grafana, in the loopback interface of the host. It has no inbound rule |
 
-Nothing here has to survive a teardown: the dashboards come from Git, the metrics last 3 days and can be lost, and
-`down` accepts the SSM document as disposable. Without the flag, a reconstruction creates nothing of this.
+PROD and an environment without data host are refused. `up` does not install the containers:
 
-The SSM document scopes the destination to Grafana on port 3000 and does not
-grant access. The QA operator still needs a policy permitting this document for
-the specific data host. Use the named document and open Grafana at loopback
-port 13000. The stack adds no compute, load balancer, VPC endpoint or network
-ingress rule, and the Compose storage uses existing disk space. Finishing AWS
-runtime validation requires a separately approved maintenance window.
+```powershell
+python scripts/qa-observability.py install --account <id>     # repeat it after each deployment: a new task has another address
+python scripts/qa-observability.py remove --account <id>
+aws ssm start-session --document-name huellamap-qa-grafana --target <data host>     # then http://127.0.0.1:13000
+```
+
+`install` finds the healthy task of each service, sends this folder with those addresses, and ends well only with 15 series (nine readiness probes and the metrics of six services), an anonymous request to Grafana
+refused, and 1 GiB of memory available. Without that memory it does not start, or removes what it started. The user of Grafana is `admin`, with the generated password.
+
+- **The metrics travel by HTTP inside the VPC**, with a token that lasts five minutes and only reads metrics. Prometheus asks for that token through the public address, with TLS.
+- Nothing here has to survive a teardown. The dashboards come from Git and the metrics last three days. `down` removes the rules and the document. The two secrets stay, like every parameter.
+- The operator needs permission to open that document in the data host.
 
 ## Validate
 

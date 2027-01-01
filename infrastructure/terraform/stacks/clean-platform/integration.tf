@@ -131,7 +131,7 @@ module "organization" {
     name  = "organization"
     image = local.integration_image["organization"]
     http  = true
-    environment = {
+    environment = merge({
       ORGANIZATION_DB_URL             = "jdbc:postgresql://${local.rds_host}:5432/organizations?sslmode=verify-full&sslrootcert=/app/rds/bundle.pem"
       ORGANIZATION_DB_USER            = "organizations"
       DB_POOL_SIZE                    = "5"
@@ -151,7 +151,7 @@ module "organization" {
       OIDC_ISSUER_URI                 = local.issuer
       OIDC_AUDIENCES                  = "organization-service"
       API_CORS_ORIGINS                = "https://${local.qa_identity_origin}"
-    }
+    }, local.observed ? { OBS_PROMETHEUS_ENABLED = "true", MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE = "health,info,prometheus" } : {})
     secrets = {
       ORGANIZATION_DB_PASSWORD                            = "${local.integration_ssm}/organization/db-password"
       RABBITMQ_URL                                        = "${local.integration_ssm}/rabbitmq/organization/url"

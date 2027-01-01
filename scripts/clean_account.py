@@ -1042,6 +1042,8 @@ class Account:
             arguments.append("--restored-n8n")
         if self.state.get("integration"):
             arguments.append("--integration")
+        if self.environment == "qa" and self.settings["qa"].get("observability") is True:
+            arguments.append("--observability")
         script("bootstrap-secrets").main(arguments)
 
     def protect(self, bucket, encryption, *statements, days=None):

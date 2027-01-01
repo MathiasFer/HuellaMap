@@ -85,6 +85,7 @@ module "projection_ecs" {
   cluster_arn = one(module.reports_ecs_intermediary[*].cluster_arn)
 
   deregistration_delay = local.deregistration_delay
+  metrics              = local.observed
   config = merge(each.value, {
     image_digest     = lookup(var.release_images, "${each.key}-service", null)
     consumer_enabled = var.events["${each.key}_consumer"]

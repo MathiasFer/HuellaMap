@@ -37,6 +37,8 @@ EXTERNAL = ("reports-service/ecs/GROQ_API_KEY",)
 # Services of HM-68, only with --integration.
 WEBHOOK_KEY = "organization/webhook-master-key"
 INTEGRATION = ("map/db-password", "organization/db-password", "organization/service-client-secret", WEBHOOK_KEY, "scraper/db-password")
+# Prometheus and Grafana in the data host, only with --observability.
+OBSERVABILITY = ("observability/client-secret", "observability/grafana-password")
 INTEGRATION_EXTERNAL = (
     "deduplication/url", "deduplication/migration-url", "deduplication/database-ca-pem",
     "enrichment/groq-api-key", "scraper/session", "scraper/sources",
@@ -82,13 +84,14 @@ def main(argv=None):
     parser.add_argument("--restored-n8n", action="store_true",
                         help="The n8n database is restored: its original encryption key must already be stored.")
     parser.add_argument("--integration", action="store_true", help="Also the secrets of the services of HM-68.")
+    parser.add_argument("--observability", action="store_true", help="Also the secrets of Prometheus and Grafana.")
     parser.add_argument("--apply", action="store_true", help="Create the missing parameters.")
     args = parser.parse_args(argv)
 
     if aws(args.region, "sts", "get-caller-identity")["Account"] != args.expected_account:
         raise SystemExit("The active credentials do not belong to the expected account")
     prefix = f"/{args.project}/{args.environment}/"
-    generated = (*GENERATED, *(INTEGRATION if args.integration else ()))
+    generated = (*GENERATED, *(INTEGRATION if args.integration else ()), *(OBSERVABILITY if args.observability else ()))
     external = (*EXTERNAL, *(INTEGRATION_EXTERNAL if args.integration else ()))
     found = existing(args.region, [prefix + name for name in (*generated, *external)])
     missing = [name for name in generated if prefix + name not in found]
