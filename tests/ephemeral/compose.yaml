@@ -114,6 +114,8 @@ services:
     mem_limit: 1g
     environment:
       <<: *oidc
+      # The options of the image, and a crash of the JVM is written to the log and not to a file that is lost.
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60 -XX:InitialRAMPercentage=25 -XX:+ErrorFileToStdout"
       REPORTS_DB_URL: jdbc:postgresql://postgres:5432/reports
       REPORTS_DB_USER: reports
       REPORTS_DB_PASSWORD: candidate-only

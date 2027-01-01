@@ -264,6 +264,11 @@ jobs:
           docker run --rm --network host -e SSL_CERT_FILE=/ca.pem -e BASE_URL="$CANDIDATE_ORIGIN" \
             -v "$SSL_CERT_FILE:/ca.pem:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
             grafana/k6:0.54.0 run tests/load/reports-api.js
+          # A service that stops near the end of its load can stay under the limit of failed requests.
+          for service in identity-service reports-service; do
+            [[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "hm-candidate-$service-1")" == "true 0" ]] ||
+              { echo "::error::$service stopped during the load"; exit 1; }
+          done
           [[ -f services/search-service/Dockerfile && -f services/analytics-service/Dockerfile ]] || exit 0
           # HM-40 profile fixture: the k6 checks require unsuppressed figures, so publish the synthetic
           # Reports events through the disposable Kafka (the real consumer path) and wait for them.
