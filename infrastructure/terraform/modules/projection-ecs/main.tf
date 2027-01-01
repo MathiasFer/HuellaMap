@@ -110,12 +110,13 @@ resource "aws_vpc_security_group_egress_rule" "task_https" {
 }
 
 resource "aws_lb_target_group" "this" {
-  name        = var.name
-  vpc_id      = var.vpc_id
-  port        = 8080
-  protocol    = "HTTP"
-  target_type = "ip"
-  tags        = var.tags
+  name                 = var.name
+  vpc_id               = var.vpc_id
+  port                 = 8080
+  protocol             = "HTTP"
+  target_type          = "ip"
+  deregistration_delay = var.deregistration_delay
+  tags                 = var.tags
 
   health_check {
     path    = "/actuator/health/readiness"

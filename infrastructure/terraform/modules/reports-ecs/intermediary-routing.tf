@@ -5,12 +5,13 @@ locals {
 }
 
 resource "aws_lb_target_group" "intermediary_api" {
-  for_each    = local.intermediary_routes
-  name        = "${var.name}-api"
-  vpc_id      = var.vpc_id
-  target_type = "ip"
-  port        = local.port
-  protocol    = "HTTP"
+  for_each             = local.intermediary_routes
+  name                 = "${var.name}-api"
+  vpc_id               = var.vpc_id
+  target_type          = "ip"
+  port                 = local.port
+  protocol             = "HTTP"
+  deregistration_delay = var.deregistration_delay
 
   health_check {
     path     = "/actuator/health"

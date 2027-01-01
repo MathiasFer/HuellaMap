@@ -93,6 +93,11 @@ run "fresh_prod_account" {
   }
 
   assert {
+    condition     = tonumber(aws_lb_target_group.qa_identity["live"].deregistration_delay) == 300 && local.deregistration_delay == 300
+    error_message = "PROD keeps the draining time of AWS."
+  }
+
+  assert {
     condition     = aws_s3_bucket_public_access_block.report_photos[0].block_public_policy && module.reports_http_api[0].target_group_arn == null
     error_message = "The clean photos bucket must block public access."
   }

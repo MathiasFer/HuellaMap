@@ -214,6 +214,18 @@ def deliveries(received, secret, mark):
     check("the messages only have identifiers and totals", not any(mark.encode() in row["body"] for row in received))
 
 
+def closed_agrees(status, total, closed, privacy):
+    """Analytics withholds a group of 1 to minimumGroupSize - 1 reports, and a second one so that the first cannot be calculated. Then the
+    visible groups and the expected closed ones must still fit in the total."""
+    visible = sum(value for value in status.values() if value is not None)
+    if status["closed"] is not None:
+        return status["closed"] == closed and visible <= total and (visible == total or None in status.values())
+    hidden = [name for name, value in status.items() if value is None]
+    rest = total - visible - closed
+    return len(hidden) >= 2 and privacy["withheldValues"] >= len(hidden) and rest > 0 and (
+        0 < closed < privacy["minimumGroupSize"] or 0 < rest < privacy["minimumGroupSize"])
+
+
 def analytics(origin, month, total, closed):
     """total: reports of that complete month without the removed ones, as Reports has them."""
     first = datetime.date.fromisoformat(month + "-01")
@@ -229,8 +241,9 @@ def analytics(origin, month, total, closed):
         assert_status(status, 200, "Analytics of the month")
         check("the month is not withheld", not body["privacy"]["suppressed"])
         data = body["data"]
-        check(f"{month}: Analytics has the {total} reports of Reports, {closed} of them closed",
-              (data["totalReports"], (data.get("status") or {}).get("closed")) == (total, closed), data.get("status"))
+        check(f"{month}: Analytics has the {total} reports of Reports", data["totalReports"] == total, data["totalReports"])
+        check(f"{month}: {closed} of them closed, or hidden by the privacy protection",
+              closed_agrees(data["status"], total, closed, body["privacy"]), data["status"])
         check("a USER and an ORGANIZATION receive the same figures", data == same["data"])
         status, _ = json_request(address + "dashboard?" + query, token=user)
         assert_status(status, 200, "Dashboard of the month")

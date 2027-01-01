@@ -50,11 +50,12 @@ resource "aws_vpc_security_group_ingress_rule" "data_from_task" {
 }
 
 resource "aws_lb_target_group" "this" {
-  name        = aws_ecs_cluster.this.name
-  vpc_id      = var.vpc_id
-  target_type = "ip"
-  port        = local.port
-  protocol    = "HTTP"
+  name                 = aws_ecs_cluster.this.name
+  vpc_id               = var.vpc_id
+  target_type          = "ip"
+  port                 = local.port
+  protocol             = "HTTP"
+  deregistration_delay = var.deregistration_delay
 
   health_check {
     path     = local.synthetic ? "/health" : local.intermediary ? "/actuator/health" : "/actuator/health/readiness"
