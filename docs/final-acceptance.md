@@ -31,63 +31,203 @@ With the sealed release `qa-1fce6b815c33-53060814051-1`, whose images are all in
 
 The lab gives about 230 usable minutes. **Do not start `up` of cycle 2 with less than 130 minutes left.** If the first `down` is slower than expected, cycle 2 moves to the next session.
 
-- No new image, event, secret or configuration change between the cycles. Any failure, retry, exception or unfinished check means that the cycle does not count, and the two must be consecutive.
-- The time of `up` and `down` is the one that the tool prints. 45 and 35 minutes are limits, also by seconds.
-- Each comparison needs 0 differences, every load balancer target healthy, and the digests of the sealed release.
-- After each `up` also check the telemetry monitor and its stored state (#208), and the Supabase tables (#206).
+### Prerequisites
+
+- [ ] Written authorization of the owner for account 190932707962, and the balance and time that the lab page shows. At least 3 h 50 min.
+- [ ] The freeze is on, the worktree is clean at `origin/dev`, and Docker works with 4 GB of memory and 15 GB of disk free.
+- [ ] The candidate is the sealed one: SHA-256 of `candidate.json` starts with `52127A76`.
+- [ ] The backups `20270101T004901Z` and `supabase-20270101T015211Z` are verified.
+- [ ] The owner is available as `ADMIN` for 10 minutes after each `up`. Nobody else has that password.
+
+### Commands
+
+One PowerShell window. Load the passphrase, the profile and the E2E accounts as in [session 1](qa-migration-session-1.md#2-passphrase-and-credentials-never-on-the-screen): `USER_A`, `USER_B` and `ORG`.
+
+```powershell
+$repo      = '<worktree of origin/dev>'
+$output    = 'C:\Projects\HuellaMap-qa-190932707962'
+$candidate = 'C:\Backups\HuellaMap\qa\candidate-57b45c0-run-53055824085-1'
+$account   = '190932707962'; $qa = @('--environment', 'qa', '--account', $account)
+$env:AWS_PROFILE = 'huellamap-qa-v2'; $env:AWS_REGION = 'us-east-1'; $env:PYTHONUTF8 = '1'
+Set-Location $repo
+
+# Without AWS
+git status --short; git fetch origin; git diff --stat origin/dev           # both empty
+python scripts\qa-deployment-freeze.py status                              # FROZEN
+python scripts\candidate-evidence.py verify-archives $candidate
+(Get-FileHash "$candidate\candidate.json").Hash
+python scripts\clean_account.py verify --input "$output\backups\20270101T004823Z"
+
+# With AWS
+aws sts get-caller-identity --query Account --output text                 # 190932707962
+python scripts\clean_account.py session @qa --remaining 03:55              # the time of the lab page
+```
+
+Each cycle, with `$n = 1` and then `$n = 2`:
+
+```powershell
+$balance = Read-Host 'USD left, from the lab page'
+python scripts\clean_account.py up @qa --yes --release $candidate 2>&1 | Tee-Object "$output\logs\cycle-$n-up.log"
+python scripts\validate_reconstruction.py capture --account $account --label "cycle-$n-up" --output "$output\captures" --balance $balance
+
+# Comparison: cycle 1 with the capture before the last teardown, cycle 2 with cycle 1
+$before = @{1 = 'before-down-2b'; 2 = 'cycle-1-before-down'}[$n]
+python scripts\validate_reconstruction.py compare "$output\captures\capture-$before.json" "$output\captures\capture-cycle-$n-up.json"
+
+# Smoke subset
+curl.exe --fail --silent --show-error --max-time 15 https://qa.huellamap.dynv6.net/health
+python tests\e2e\test_reports_api_e2e.py
+docker run --rm -e BASE_URL=https://qa.huellamap.dynv6.net -v "${repo}:/workspace:ro" -v "${output}\logs:/evidence" -w /workspace grafana/k6:0.54.0 run --summary-export=/evidence/cycle-$n-k6.json tests/load/reports-api.js
+python tests\e2e\test_qa_browser_smoke.py https://qa.huellamap.dynv6.net
+python tests\api-smoke\run-gateway.py --qa                                # nine services, with 401 and 403
+
+python scripts\validate_reconstruction.py capture --account $account --label "cycle-$n-before-down" --output "$output\captures" --balance $balance
+python scripts\clean_account.py down @qa --yes --output "$output\backups" 2>&1 | Tee-Object "$output\logs\cycle-$n-down.log"
+python scripts\validate_reconstruction.py capture --account $account --label "cycle-$n-down" --output "$output\captures" --balance $balance
+python scripts\clean_account.py session @qa                                # 130 minutes or more, or stop after cycle 1
+```
+
+`--yes` applies the plans without a question, and the tool still refuses to delete a protected resource. In the time of each `up`:
+
+- The telemetry monitor and its stored state (#208), in a Session Manager session of the data host: `sudo docker exec huellamap-mqtt-monitor cat /tmp/run`. It must show the last run of 2B.
+- The owner opens Administration: the external posts, the assessments and the state of the collection are the same as before. **No collection is started.**
+
+At the end: `python scripts\validate_reconstruction.py summary "$output\captures"`, and `supabase-backup.py` if Supabase changed.
+
+### Acceptance criteria
+
+| Criterion | Accepted when |
+|---|---|
+| Time | The tool prints 45:00 or less for `up`, and 35:00 or less for `down`, in both cycles |
+| Data | `0 mismatches` in both, without an exception |
+| Stable capture | Every line says PASS, with every load balancer target healthy |
+| Images | The digests of the sealed release, and no other |
+| Access | Certificate valid and HTTPS answers 200 |
+| Smoke subset | The commands end with code 0, and the load gives p95 below 500 ms with less than 1 % of errors |
+| Consecutive | No change of image, event, secret or configuration between them. A failure, a retry, an exception or an unfinished check means that the cycle does not count |
+
+### Evidence
+
+The logs `cycle-*`, the captures, the summary, the `k6` file, the identifiers of both backups, and the balance before and after. They stay outside Git. A table with the results goes to this document and to #195, without names or tokens.
 
 ## Session 4: second release and real rollback
 
-Before the session and without AWS: merge `qa` into `dev` with a `maintenance/` pull request, open the promotion to `qa`, and complete its four gates. The candidate has the corrected instructions of Groq and the metrics
-endpoints, so it changes the five Java services, Identity and Enrichment.
+### Prerequisites
+
+- [ ] Session 3 finished, QA destroyed and its backup verified.
+- [ ] Before the session and without AWS: `dev` has the last commit of `qa`, the promotion to `qa` is merged with its four gates, and its candidate is downloaded and verified.
+- [ ] The new candidate has **no new Flyway migration**: `git diff --name-only 1fce6b8 origin/qa -- '*db/migration*'` prints nothing. On 2026-12-31 it printed nothing.
+- [ ] At the start of the session, the output of `python scripts\clean_account.py inputs @qa` is identical to the exported `github\qa-clean-tfvars.json`. If it differs, stop: the rollback would be refused.
+- [ ] Separate authorizations of the owner: AWS, the renewal of the temporary credentials in GitHub, the deployment, the freeze off and on, the Rollback workflow, and the rollback of the Reports image for these two runs.
+- [ ] The owner can approve the environment `qa-terraform-apply`, three times.
 
 | Step | Minutes |
 |---|---:|
-| Copy the new images, and `up` with the sealed release | 50 |
-| Turn the freeze off, stage, protected Terraform release, Deploy QA, load and E2E, seal of the new release | 50 |
+| `up` with the sealed release | 42 |
+| Credentials in GitHub, freeze off, stage (it copies the new images), protected Terraform release, Deploy QA, load and E2E, seal | 55 |
 | Rollback to `qa-1fce6b815c33-53060814051-1`, with the digests and a smoke test | 20 |
 | Return to the new release, and a stable capture | 20 |
 | Freeze, backup and `down` | 40 |
-| **Total** | **180** |
+| **Total** | **177** |
 
-**The rollback is compatible.** The workflow compares the SHA-256 of the Terraform inputs with the one stored in the seal. The inputs exported in 2B still give the sealed value, and they name only persistent
-resources, so a teardown does not change them. Conditions:
+### Commands
+
+The same window and variables of session 3, with `$repo` at `origin/qa`, and `up` with the **sealed** candidate. Then renew the credentials of GitHub with the two commands of
+[session 2B](qa-migration-session-2.md): `refresh-aws-credentials.ps1 -Scope both`, and the three `QA_TF_APPLY_*`.
+
+```powershell
+python scripts\clean_account.py ready @qa --minutes 30
+python scripts\qa-deployment-freeze.py off --apply                         # Rollback stays disabled
+gh workflow run deploy-qa.yml --ref qa -f stage_only=true; Start-Sleep 15
+$stage = gh run list --workflow deploy-qa.yml --limit 1 --json databaseId --jq '.[0].databaseId'
+gh run watch $stage --exit-status
+gh run download $stage --name release-manifest-1 --dir "$output\github\stage-$stage"
+$sha = (Get-FileHash "$output\github\stage-$stage\release.json").Hash.ToLower()
+gh workflow run qa-ecs-terraform-release.yml --ref qa -f operation=release -f manifest_sha256=$sha -f qa_run_id=$stage -f qa_attempt=1
+# The owner reads the plan and approves it: only images of the services that changed
+gh workflow run deploy-qa.yml --ref qa -f stage_only=false                 # load, E2E and seal
+```
+
+Write down `active` and `previous`. `previous` must be the release of 2B. Then the rollback:
+
+```powershell
+aws ssm get-parameters --names /huellamap/qa/app/releases/active /huellamap/qa/app/releases/previous --query 'Parameters[].[Name,Value]' --output text
+$approval = 'Owner approval in #195, real rollback test'
+gh workflow enable rollback.yml
+gh workflow run rollback.yml --ref qa -f environment=qa -f allow_reports_schema_rollback=true -f recovery_approval="$approval"
+# The owner approves the plan. After it: digests, the health page, and the smoke subset of session 3
+python scripts\validate_reconstruction.py capture --account $account --label rollback --output "$output\captures" --balance $balance
+
+# Return. The pointers were exchanged, so the same command goes back to the new release
+gh workflow run rollback.yml --ref qa -f environment=qa -f allow_reports_schema_rollback=true -f recovery_approval="$approval"
+python scripts\validate_reconstruction.py capture --account $account --label returned --output "$output\captures" --balance $balance
+
+gh workflow disable rollback.yml
+python scripts\qa-deployment-freeze.py on --apply
+```
+
+Finish with the backup and `down` of session 3. **They start with 85 minutes left, whatever is pending.** The release workflows refuse to begin unless 30 minutes are left besides the teardown.
+
+### Why the rollback is compatible
+
+The workflow compares the SHA-256 of the Terraform inputs with the one stored in the seal. The inputs exported in 2B still give the sealed value, and they name only persistent resources, so a teardown does not change them.
 
 1. **`observability` stays off until the rollback is finished.** It is part of those inputs, so turning it on makes every earlier seal incompatible. The same is true for the events, the integration services and their limits.
-2. The rollback accepts only the active release or the previous one.
-3. The image of Reports changes, so the workflow asks for `allow_reports_schema_rollback` and `recovery_approval`. On 2026-12-31 `dev` has no new Flyway migration after the sealed release. Verify it again with the real candidate. **This needs the approval of the
-   owner for that run.**
-4. #51 asks for 15 minutes or less and the previous digests. Measure the workflow from its start.
-5. Enable the Rollback workflow only for the test, and disable it again.
+2. The rollback accepts only the active release or the previous one. Do not seal a third release before it.
+3. The image of Reports changes, so the workflow asks for `allow_reports_schema_rollback` and `recovery_approval`, in both directions. The schema does not change.
+4. Identity, Search, Analytics, Map, Organization and Enrichment change too. Scraper, Deduplication and the web may keep their images.
 
-**After the rollback**, the same session or a later one can turn on the metrics, which still need the discovery of the tasks, a network rule and the password of their account.
+### Acceptance criteria
+
+| Criterion | Accepted when |
+|---|---|
+| Seal | Deploy QA ends with the load and the E2E passed, and `validated: true` in the new manifest |
+| Unchanged services | Same digest in both manifests |
+| Rollback | `active` is `qa-1fce6b815c33-53060814051-1`, every running task has its digests, and 15 minutes or less **from the start of the workflow**. The time of the approval is part of it, so the owner waits for it |
+| Return | `active` is the new release, and the capture has no failed line |
+| Data | No difference in the reports, the photos and the accounts before and after |
+| End | Rollback disabled, freeze on, verified backup, and QA destroyed |
+
+**Evidence:** the links of the runs, both manifests, the pointers in the four moments, the captures `rollback` and `returned`, and the start and end of each run.
+
+If a step fails after the freeze was turned off: freeze on, and `down`. The sealed release of 2B and the backups remain. A failed rollback is reported as failed, never repeated until it passes without writing it down.
+
+## After the rollback: Prometheus and Grafana
+
+Only when session 4 recorded the rollback and the return. **From this moment the earlier seals are not valid for a rollback**, and the next release must be sealed again.
+
+1. Measure the data host: `free -m`. With less than 1 GiB available, stop.
+2. Owner approval for the network rule, the generated secret and the installation in the data host. What is pending is in [its README](../infrastructure/observability/README.md#optional-ephemeral-qa).
+3. Turn on `observability` in the settings of QA, review the plan, and apply it with `up`. It must only add resources.
+4. Open Grafana through Session Manager, on `http://127.0.0.1:13000`. There is no public address.
+5. Accepted when the five Java services and Identity report their metrics, the three dashboards show data, an anonymous request is refused, and the memory of the host stays above 1 GiB available.
 
 ## Open issues of Sprints 3 and 4
 
-Reviewed on 2026-12-31 against the criteria of each issue. None was closed in this review.
+Reviewed on 2026-12-31 against the criteria of each issue.
 
-**Ready to close, once the owner agrees**
+**Local work finished**
 
 | Issue | Evidence |
 |---|---|
-| #204 HM-66 | Load gate in CI, and the baseline of 50 users for 2 minutes in [its table](hm-58-local-integration-scenarios.md#local-load-baseline-hm-66): p95 from 23 to 115 ms and no errors |
+| #204 HM-66 | Closed. Load gate in CI, and the baseline of 50 users for 2 minutes in [its table](hm-58-local-integration-scenarios.md#local-load-baseline-hm-66) |
+| #200 HM-62 | The example of each of the nine services, executed in Swagger UI: [recorded examples](hm-62-api-reference.md#recorded-examples) |
+| #207 HM-69 | Kafka stopped for 10 minutes with 50 changes and two publishers: [outage exercise](hm-42-event-recovery.md#outage-exercise-of-2026-12-31-hm-69) |
+| #202 HM-64, #215 HM-77 | The nine services pass through the local gateway, and the 37 routes have a request: [record](../tests/api-smoke/README.md#recorded-local-evidence). They need the same result in CI, which the promotion of session 4 gives |
 
-**Nearly ready: local work, without AWS**
+**Need a decision or a signature of the owner, without AWS**
 
 | Issue | What is missing |
 |---|---|
-| #200 HM-62 | The documents of the nine services are in `contracts/openapi`. Run one documented example of each service, and record it |
-| #202 HM-64, #215 HM-77 | CI runs Newman only for Enrichment. The other folders passed by hand. #215 also needs the collection through the gateway |
-| #207 HM-69 | The quarantine is merged. Missing: Kafka stopped for 10 minutes with 50 changes, two publishers, and the alert that fires and clears |
-| #205 HM-67 | Two runbooks written by Claude need another reviewer, and the owner has not signed the reviews |
-| #240 HM-80 | The evaluation with labelled data, and the decision about photos. Automatic publication stays off |
+| #205 HM-67 | A reviewer other than Claude for two runbooks, and the signature in [the reviews](runbook-reviews.md) |
+| #240 HM-80 | What makes a photo authorized, and the evaluation with independent labels. The owner can fill a sheet with 60 historical posts, which stays outside Git. **Without it no accuracy is claimed**, and automatic publication stays off |
 
 **Need final evidence in QA**
 
 | Issue | What is missing |
 |---|---|
 | #195 HM-57 | The two cycles, the real rollback and the independent review |
-| #196 HM-58, #51 HM-37 | Two workflow runs where one service changes, consecutive manifests, and the rollback |
+| #196 HM-58, #51 HM-37 | The rollback, and consecutive manifests, in session 4. Also **two workflow runs where only one service changes and is deployed**. The release of session 4 changes seven services, so it does not prove this |
 | #206 HM-68 | The smoke tests of the routes, including 429, after a reconstruction. The WebSocket decision is [ADR 0011](adr/0011-map-push-channel.md) |
 | #208 HM-70 | The telemetry works in QA and survived a teardown. Missing: the alert in QA and the check after a rebuild in the two cycles |
 | #239 HM-79 | The corrected Analytics check against QA, for the three roles |
@@ -97,7 +237,7 @@ Reviewed on 2026-12-31 against the criteria of each issue. None was closed in th
 | #72 HM-47 | 100 consecutive reports, the flag off and on, and the alerts |
 | #213 HM-75, #216 HM-78 | The last ones. They consolidate the others, and #216 needs a reviewer who did not write the documents |
 
-**Depend on somebody else**
+**External dependencies.** The project cannot resolve them alone
 
 | Issue | Dependency |
 |---|---|
@@ -107,9 +247,9 @@ Reviewed on 2026-12-31 against the criteria of each issue. None was closed in th
 
 ## Order
 
-1. Local: the three checks of #200, #202 and #207. They need one Docker stack at a time.
+1. Promotion to `qa` and its four gates, without a deployment.
 2. Session 3, with the two cycles.
-3. Promotion, four gates and session 4, with the rollback. The QA checks of the table run in both sessions, in the time that is left.
-4. Independent review, #216 and #213.
+3. Session 4, with the rollback. The QA checks of the table run in both sessions, in the time that is left.
+4. Metrics, independent review, #216 and #213.
 
 Preserve at every step the sealed release, the backups `20270101T004901Z` and `supabase-20270101T015211Z`, and the earlier ones.

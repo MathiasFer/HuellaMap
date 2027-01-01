@@ -16,4 +16,12 @@ Run `docker compose -f contracts/openapi/compose.yaml up -d` and open `http://12
 
 Run `python -m pip install -r contracts/openapi/requirements.txt` then `python contracts/openapi/validate.py`. The pull-request workflow validates schema structure, references and explicit access policies. Regenerate each FastAPI snapshot with `python contracts/openapi/export-python.py SERVICE` from its test environment. Specs and examples contain only synthetic values.
 
-The Reports specification includes ADMIN moderation at /api/reports/admin/external-posts and the internal idempotent ingestion endpoint at /api/reports/organization-reports. The ingestion endpoint requires the Organization service account; a human ADMIN token is insufficient. The Identity document covers public discovery and signing keys; it does not describe Keycloak administration. QA documentation access and representative example evidence remain unverified. This change does not expose private documentation or alter QA or PROD settings.
+The Reports specification includes ADMIN moderation at /api/reports/admin/external-posts and the internal idempotent ingestion endpoint at /api/reports/organization-reports. The ingestion endpoint requires the Organization service account; a human ADMIN token is insufficient. The Identity document covers public discovery and signing keys; it does not describe Keycloak administration. QA does not publish the documentation.
+
+## Recorded examples
+
+On 2026-12-31 the nine example requests of the table were executed with "Try it out" in Swagger UI, against the nine services of the sealed candidate in the local stack. Each one returned 200. Enrichment, Deduplication and
+Scraper used an ADMIN token, and Analytics and Organization the token of a user. A local proxy served the page and the gateway from one origin, so no CORS rule changed.
+
+- The specifications describe 65 operations. All of them have a response schema, their security and their error codes.
+- One defect was found and corrected: the document of Reports gave `radiusMeters` a default value. Swagger UI sent it without coordinates, and the API answered 400.

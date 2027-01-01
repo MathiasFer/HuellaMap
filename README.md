@@ -64,7 +64,7 @@ Terraform defines the target platform in `infrastructure/terraform/stacks/clean-
 | RabbitMQ dead-letter handling | [RabbitMQ operations](infrastructure/rabbitmq/README.md#operations) |
 | Kafka replay and projection recovery | [Event recovery](docs/hm-42-event-recovery.md) |
 
-Reviewer, date and result of each one: [runbook reviews](docs/runbook-reviews.md).
+Reviewer, date and result of each one: [runbook reviews](docs/runbook-reviews.md). Decisions: [docs/adr](docs/adr). What is left to accept the project, with its commands: [final acceptance](docs/final-acceptance.md).
 
 ## CI/CD and branch strategy
 
@@ -141,4 +141,4 @@ The QA demo seed is synthetic and must not be used for real metrics. See [QA dem
 
 Never commit credentials, tokens or environment-specific secrets. Local values live in `.env`, which Git ignores. Cloud secrets live in SSM Parameter Store and GitHub Environments. See the [secrets inventory](docs/secrets-inventory.md).
 
-OpenAPI contracts and the local Swagger UI are documented in [the API reference](docs/hm-62-api-reference.md).
+OpenAPI contracts and the local Swagger UI are documented in [the API reference](docs/hm-62-api-reference.md). The Postman collection and its checks are in [tests/api-smoke](tests/api-smoke/README.md).

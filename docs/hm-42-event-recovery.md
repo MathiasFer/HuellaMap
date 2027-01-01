@@ -119,3 +119,27 @@ parked or the pending age exceeds the configured threshold (120 seconds by
 default), and REPORTS_OUTBOX_BACKLOG_RECOVERED once both conditions clear. Set up a
 private alert route for those markers and verify delivery in the QA outage exercise.
 No monitoring endpoint is exposed by this change.
+
+### Disable or roll back the publisher
+
+Set `HUELLAMAP_EVENTS_OUTBOX_ENABLED=false` in Reports and restart it. In QA: `python scripts/clean_account.py events @qa --set outbox=off`. Reports
+keeps accepting changes and stores their events, and nothing is lost or published. Turn it on again and the stored events leave in their order. While it
+is off, Search, Analytics and Map do not see the new changes, and the age alert is expected.
+
+### Outage exercise of 2026-12-31 (HM-69)
+
+Local stack with the nine images of the sealed release and **two instances of Reports publishing at once**. QA was not used.
+
+| Check | Result |
+|---|---|
+| Kafka stopped from 22:12:15 to 22:22:27, with 25 reports created and closed | 50 events pending, none parked |
+| Recovery | All 50 published 11 seconds after Kafka returned. The creation before the closure in the 25 reports, in the database and in the topic |
+| Events sent more than once, or missing | 0 and 0 |
+| Effects | Search and Analytics: 50 events, 50 distinct, all applied. Map: the 25 reports closed, nothing in quarantine. None of them is public in Search |
+| Alert | `REPORTS_OUTBOX_BACKLOG_ALERT` in both instances during the outage, and `REPORTS_OUTBOX_BACKLOG_RECOVERED` in both after it |
+| An event with an invalid schema | Parked with `INVALID_EVENT_CONTRACT` and never published. A later event was published |
+| Publisher off, five reports, publisher on | 5 pending while off. 0 pending after it, in order |
+
+**Limit to know:** the attempts are counted per event, and two instances use them faster. After 10 minutes the most retried event had 337 of its 360 attempts. A
+longer outage, from about 10.7 minutes with two instances, can park events as transport failures. They are not lost, but they need the replay above. Before a planned
+outage, turn the publisher off.
