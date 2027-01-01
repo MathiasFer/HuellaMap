@@ -226,6 +226,8 @@ def variables(settings, environment, account, state, stage):
                                "instance_profile_name": "LabInstanceProfile", "rds_ca_sha256": ca}
         if services:
             values["data_host"]["messaging_role_arn"] = role
+        if environment == "qa" and network.get("observability") is True:
+            values["observability"] = True
     if reached >= STAGES.index("identity"):
         values |= {
             "lb_https_enabled": True, "lb_certificate_arn": state["certificate_arn"],

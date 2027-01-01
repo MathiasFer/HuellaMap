@@ -1,0 +1,102 @@
+{
+  "uid": "hm-health",
+  "title": "HuellaMap · Salud y recursos",
+  "schemaVersion": 39,
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Disponibilidad del endpoint de preparación",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "probe_success{job=\"health\"}",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ],
+      "description": "1 disponible; 0 no responde o devuelve un estado fuera de 2xx."
+    },
+    {
+      "id": 2,
+      "title": "Duración de la sonda HTTP",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "probe_duration_seconds{job=\"health\"}",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Memoria JVM usada (bytes)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (service) (jvm_memory_used_bytes)",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "CPU del proceso JVM",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "max by (service) (process_cpu_usage)",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    }
+  ]
+}

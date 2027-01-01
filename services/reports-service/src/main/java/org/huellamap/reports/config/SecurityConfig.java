@@ -38,14 +38,17 @@ import java.time.Instant;
 public class SecurityConfig {
     /** Realm role of the service account of the Organization Service. It is not for people. */
     static final String SERVICE = "ORGANIZATION_SERVICE";
+    /** Realm role of the service account of Prometheus. It reads the metrics and nothing else. */
+    static final String METRICS = "METRICS_READER";
     private static final AuthorizationManager<RequestAuthorizationContext> PEOPLE = AuthorizationManagers.allOf(
-            AuthenticatedAuthorizationManager.authenticated(), AuthorizationManagers.not(AuthorityAuthorizationManager.hasRole(SERVICE)));
+            AuthenticatedAuthorizationManager.authenticated(), AuthorizationManagers.not(AuthorityAuthorizationManager.hasAnyRole(SERVICE, METRICS)));
 
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(authorize -> authorize
+                        .requestMatchers("/actuator/prometheus").hasRole(METRICS)
                         .requestMatchers("/actuator/health/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/reports/mine").access(PEOPLE)
                         .requestMatchers(HttpMethod.GET, "/api/reports", "/api/reports/{reportId}",
@@ -103,7 +106,8 @@ public class SecurityConfig {
                 roles.stream()
                         .filter(String.class::isInstance)
                         .map(String.class::cast)
-                        .filter(role -> role.equals("USER") || role.equals("ADMIN") || role.equals("ORGANIZATION") || role.equals(SERVICE))
+                        .filter(role -> role.equals("USER") || role.equals("ADMIN") || role.equals("ORGANIZATION") || role.equals(SERVICE)
+                                || role.equals(METRICS))
                         .map(role -> new SimpleGrantedAuthority("ROLE_" + role))
                         .forEach(authorities::add);
             }

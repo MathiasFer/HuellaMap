@@ -376,6 +376,7 @@ class MapServiceIT extends IntegrationTestSupport {
         assertStatus("/api/map/density?" + QUITO + "&zoom=12&source=IMPORTED", 400);
         assertStatus("/api/map/other", 401);
         assertStatus("/actuator/metrics", 401);
+        assertStatus("/actuator/prometheus", 401);
         assertStatus("/actuator/health/readiness", 200);
         assertStatus("/actuator/health/consumer", 200);
         assertThat(http.postForEntity("/api/map/reports", "{}", String.class).getStatusCode().value()).isEqualTo(401);
