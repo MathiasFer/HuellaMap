@@ -85,3 +85,9 @@ variable "deregistration_delay" {
   type        = number
   default     = 300
 }
+
+variable "metrics" {
+  description = "Publish /actuator/prometheus for the METRICS_READER account. Off keeps the task definition unchanged."
+  type        = bool
+  default     = false
+}

@@ -31,7 +31,7 @@ locals {
       REPORTS_STORAGE_BROKER_IDENTITY = local.identity_path
       REPORTS_STORAGE_BROKER_TRUST    = "/tmp/reports-broker-trust.p12"
       REPORTS_RDS_CA_SHA256           = try(var.config.intermediary.rds_ca_sha256, "")
-    }, local.events_environment, local.external_environment) : { name = name, value = value }]
+    }, local.events_environment, local.external_environment, var.metrics ? { OBS_PROMETHEUS_ENABLED = "true", MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE = "health,info,prometheus" } : {}) : { name = name, value = value }]
     secrets = [for name, arn in merge(var.config.secrets, local.events_secrets, local.external_secrets) : { name = name, valueFrom = arn } if name != "BROKER_RENEWAL_CA"]
   }
   broker_sidecars = [
