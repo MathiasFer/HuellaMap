@@ -1,20 +1,34 @@
-# TEMPORARY, only on this branch and never merged: does each Java release see the memory limit of its container?
+# TEMPORARY, only on this branch and never merged: measures the memory of the corrected Reports image under the load of the gate.
 name: Reports stop trial
 on:
   push:
     branches: [fix/HM-57-reports-stop-trial]
 permissions:
   contents: read
+  actions: read
 jobs:
-  probe:
+  trial:
+    name: ${{ matrix.limit }} ${{ matrix.mode }} ${{ matrix.copy }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3, 4]
+        copy: [1, 2, 3, 4, 5]
+        limit: [1g]
+        mode: [close, keepalive]
     steps:
-      - run: |
-          uname -r; docker info --format '{{.ServerVersion}} {{.CgroupDriver}} v{{.CgroupVersion}}'; cat /proc/cgroups; cat /sys/fs/cgroup/cgroup.controllers
-          for tag in 21.0.8_9-jre-alpine 21-jre-alpine; do
-            echo "PROBE $tag $(docker run --rm -m 1g eclipse-temurin:$tag sh -c 'java -XX:MaxRAMPercentage=60 -XX:+PrintFlagsFinal -version 2>&1 | grep -E "MaxHeapSize|UseSerialGC|build" ; java -XshowSettings:system -version 2>&1 | grep -iE "provider|memory limit|No metrics"; java -Xlog:os+container=debug -version 2>&1 | grep -iE "cgroup|controller" | head -5' | tr -s ' \n' ' ')"
-          done
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/dockerhub-login
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: qa-candidate-1
+          run-id: "53055824085"
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - run: bash tests/load/reports-memory-trial.sh "$RUNNER_TEMP/candidate" ${{ matrix.limit }} ${{ matrix.mode }}
