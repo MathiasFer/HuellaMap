@@ -3,10 +3,16 @@
 API: https://dynv6.github.io/api-spec/. The token is created at https://dynv6.com/keys/ and can be limited to one zone.
 """
 import json
+import time
 import urllib.error
 import urllib.request
 
 API = "https://dynv6.com/api/v2"
+ATTEMPTS, PAUSE = 4, 15
+
+
+class Unreachable(SystemExit):
+    """The network failed, or dynv6 did not answer in time. An answer of dynv6 that refuses something is never this."""
 
 
 def call(token, method, path, body=None):
@@ -21,7 +27,7 @@ def call(token, method, path, body=None):
             return None
         raise SystemExit(f"dynv6 answered {error.code} to {method} {path}") from None
     except OSError as error:
-        raise SystemExit(f"dynv6 is not reachable: {type(error).__name__}") from None
+        raise Unreachable(f"dynv6 is not reachable: {type(error).__name__}") from None
 
 
 def zone_of(token, name):
@@ -37,7 +43,19 @@ def zone_of(token, name):
 
 
 def publish(token, records):
-    """records: {name: target}. Returns the names that changed."""
+    """records: {name: target}. Returns the names that changed. A short cut of the network stopped "up" (2027-01-01), so it tries again,
+    from the beginning: it reads every record before it writes, and a change that arrived before the cut is not sent twice."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return publish_once(token, records)
+        except Unreachable as error:
+            if attempt == ATTEMPTS:
+                raise
+            print(f"{error}. Attempt {attempt} of {ATTEMPTS}", flush=True)
+            time.sleep(PAUSE)
+
+
+def publish_once(token, records):
     changed = []
     for name, target in records.items():
         # Without the final dot dynv6 would add the zone to the target.

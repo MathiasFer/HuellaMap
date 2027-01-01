@@ -76,7 +76,7 @@ class World:
         self.counting, self.answers, self.asked, self.downloads = threading.Lock(), {}, [], {}
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
-        self.damage, self.dns_records, self.dns_calls = None, {}, []
+        self.damage, self.dns_records, self.dns_calls, self.dns_cuts = None, {}, [], []
         self.dns_zones = [{"id": 7, "name": "example.org"}]
         self.workflows = {**dict.fromkeys(disposable.GATES, "active"), **dict.fromkeys(disposable.INCOMPATIBLE, "disabled_manually")}
         self.qa_code = "old code"
@@ -525,6 +525,9 @@ class World:
         if path.startswith("/zones/by-name/"):
             # As the real service with a name that is not a zone.
             raise TimeoutError
+        cut = self.dns_cuts.pop(0) if self.dns_cuts else None
+        if cut == "before":
+            raise TimeoutError
         if path == "/zones":
             answer = self.dns_zones
         elif method == "GET":
@@ -538,6 +541,9 @@ class World:
             answer = self.dns_records[int(path.rsplit("/", 1)[1])]
             answer.update(body)
         self.dns = any(row["name"] == "map" and row["data"] == "balancer.example." for row in self.dns_records.values())
+        if cut == "after":
+            # The change arrived, and its answer did not.
+            raise TimeoutError
         response = io.BytesIO(json.dumps(answer).encode())
         response.status = 200
         return response
@@ -862,6 +868,29 @@ class CleanAccountTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "cannot edit the zone"):
                 dynv6.publish("dns-token", {"map.example.org": "balancer.example"})
         self.assertEqual(self.world.dns_calls, [], "nothing is written in a zone that is not its own")
+
+    def test_a_short_cut_of_the_dns_provider_does_not_stop_the_reconstruction(self):
+        dynv6, records = clean_account.script("dynv6"), {"map.example.org": "balancer.example"}
+        self.world.dns_zones = [{"id": 1, "name": "example.org"}]
+        # Each request can be lost: the zones, the records, and the change before or after it arrives.
+        for cuts in (["before"], [None, "before"], [None, None, "before"], [None, None, "after"], ["before"] * 3):
+            with self.subTest(cuts=cuts):
+                self.world.dns_records.clear()
+                self.world.dns_calls.clear()
+                self.world.dns_cuts = list(cuts)
+                dynv6.publish("dns-token", records)
+                self.assertEqual(len(self.world.dns_calls), 1, "the change is sent once")
+                self.assertEqual([row["data"] for row in self.world.dns_records.values()], ["balancer.example."])
+        # A long cut still stops, and an answer that refuses is never repeated.
+        self.world.dns_records.clear()
+        self.world.dns_cuts = ["before"] * 10
+        with self.assertRaisesRegex(SystemExit, "not reachable"):
+            dynv6.publish("dns-token", records)
+        self.assertEqual(len(self.world.dns_cuts), 10 - dynv6.ATTEMPTS)
+        self.world.dns_cuts, self.world.dns_records[1] = [], {"type": "A", "name": "map", "data": "192.0.2.9"}
+        with patch.object(dynv6, "publish_once", side_effect=dynv6.publish_once) as once, self.assertRaisesRegex(SystemExit, "other records"):
+            dynv6.publish("dns-token", records)
+        self.assertEqual(once.call_count, 1)
 
     def test_expired_credentials_and_another_account_are_different(self):
         self.world.valid = False

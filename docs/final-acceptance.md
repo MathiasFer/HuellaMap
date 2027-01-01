@@ -1,6 +1,6 @@
 # Final acceptance: two cycles, the rollback and the open issues
 
-Prepared offline on 2026-12-31, after [session 2B](qa-migration-session-2.md#result-of-session-2b). **Session 3 was tried twice, on 2027-01-01, and neither cycle counts**: see [the attempts](#attempts-of-2027-01-01). Each session in AWS, each promotion to `qa` and each deployment needs
+Prepared offline on 2026-12-31, after [session 2B](qa-migration-session-2.md#result-of-session-2b). **Session 3 has no two consecutive valid cycles yet**: see [the attempts](#attempts-of-2027-01-01). Each session in AWS, each promotion to `qa` and each deployment needs
 the authorization of the owner. PROD and the previous account are not part of it.
 
 ## What changed since 2B
@@ -26,7 +26,7 @@ With the sealed release `qa-1fce6b815c33-53060814051-1`, whose images are all in
 | `capture`, comparison, HTTPS, digests, and the smoke subset (Functional, Load baseline, one E2E) | 15 | 62 |
 | `down` of cycle 1 | 35 | 97 |
 
-**One cycle in each lab session, and the two sessions one after the other.** The tool asks for a quarter more than the slowest of the last three runs: 156 minutes for `up` and a safe teardown, and after a cycle about 140 are left. Nothing may change between both sessions.
+**Both cycles in one lab session, one right after the other.** The tool asks for a quarter more than the slowest of the last three runs, 112 minutes on 2027-01-01 for `up` and a safe teardown. A cycle takes about 65 minutes with its checks. If the guard refuses the second one, it goes to the next session. Nothing may change between both.
 
 ### Attempts of 2027-01-01
 
@@ -50,14 +50,18 @@ No data was lost: 208 tables and 6,290 rows, 0 mismatches. A start before it was
 
 The work of AWS took the same time in both teardowns (the database, 1.9 minutes). The steps with many requests from the computer were up to 1.8 times slower: each run of the AWS client takes 3.5 seconds, 2.1 of them only to start. The correction makes fewer runs: every verification of the teardown downloads the whole backup and calculates the SHA-256 of each file, in 30 seconds, and the logs are read six groups at a time.
 
-Both cycles start again from zero.
+Third, with both corrections (`3488c73`): **valid**. `up` 31.3 minutes, `down` 20.0, 208 tables and 6,555 rows, 0 mismatches.
+
+Fourth, the consecutive one, with the same commit: **failed after 14 minutes**. dynv6, the external DNS, did not answer in 30 seconds when `up` published the name. It answered again a minute later. No service had started, and the environment was destroyed with the verified backup of the third. Now `up` tries the publication four times, 15 seconds apart; an answer that refuses the change still stops it at once.
+
+Two consecutive cycles without failures are needed, so both start again from zero.
 
 ### Prerequisites
 
 - [ ] Written authorization of the owner for account 190932707962, and the balance and time that the lab page shows. At least 3 h 50 min.
 - [ ] The freeze is on, the worktree is clean at the approved commit, the same for both cycles and for session 4, and Docker works with 4 GB of memory and 15 GB of disk free.
 - [ ] The candidate is the sealed one: SHA-256 of `candidate.json` starts with `52127A76`.
-- [ ] The backups `20270101T182210Z` and `supabase-20270101T015211Z` are verified.
+- [ ] The backups `20270101T202627Z` and `supabase-20270101T015211Z` are verified.
 - [ ] The owner is available as `ADMIN` for 10 minutes after each `up`. Nobody else has that password.
 
 ### Commands
@@ -77,22 +81,22 @@ git status --short; git fetch origin; git diff --stat origin/dev           # bot
 python scripts\qa-deployment-freeze.py status                              # FROZEN
 python scripts\candidate-evidence.py verify-archives $candidate
 (Get-FileHash "$candidate\candidate.json").Hash
-python scripts\clean_account.py verify --input "$output\backups\20270101T182155Z"
+python scripts\clean_account.py verify --input "$output\backups\20270101T202612Z"
 
 # With AWS
 aws sts get-caller-identity --query Account --output text                 # 190932707962
 python scripts\clean_account.py session @qa --remaining 03:55              # the time of the lab page
 ```
 
-Each cycle, with `$n = 3` and then `$n = 4`:
+Each cycle, with `$n = 5` and then `$n = 6`:
 
 ```powershell
 $balance = Read-Host 'USD left, from the lab page'
 python scripts\clean_account.py up @qa --yes --release $candidate 2>&1 | Tee-Object "$output\logs\cycle-$n-up.log"
 python scripts\validate_reconstruction.py capture --account $account --label "cycle-$n-up" --output "$output\captures" --balance $balance
 
-# Comparison with the last capture before a teardown. The attempts of 2027-01-01 keep their labels, so the next cycles are 3 and 4
-$before = @{3 = 'cycle-2-before-down'; 4 = 'cycle-3-before-down'}[$n]
+# Comparison with the last capture before a teardown. The attempts of 2027-01-01 keep their labels, so the next cycles are 5 and 6
+$before = @{5 = 'cycle-3-before-down'; 6 = 'cycle-5-before-down'}[$n]
 python scripts\validate_reconstruction.py compare "$output\captures\capture-$before.json" "$output\captures\capture-cycle-$n-up.json"
 
 # Smoke subset, one after another: the sign-in tests share a local port. The reports test needs these variables, or it asks a local stack
@@ -107,7 +111,7 @@ python tests\api-smoke\run-gateway.py --qa                                # six 
 python scripts\validate_reconstruction.py capture --account $account --label "cycle-$n-before-down" --output "$output\captures" --balance $balance
 python scripts\clean_account.py down @qa --yes --output "$output\backups" 2>&1 | Tee-Object "$output\logs\cycle-$n-down.log"
 python scripts\validate_reconstruction.py capture --account $account --label "cycle-$n-down" --output "$output\captures" --balance $balance
-python scripts\clean_account.py session @qa                                # then End Lab. The next cycle needs a new session
+python scripts\clean_account.py session @qa                                # then the second cycle, if its guard allows it, or End Lab
 ```
 
 `--yes` applies the plans without a question, and the tool still refuses to delete a protected resource. In the time of each `up`:
@@ -278,4 +282,4 @@ Reviewed on 2026-12-31 against the criteria of each issue.
 3. Session 4, with the rollback. The QA checks of the table run in both sessions, in the time that is left.
 4. Metrics, independent review, #216 and #213.
 
-Preserve at every step the sealed release, the backups `20270101T004901Z`, `20270101T151239Z`, `20270101T182210Z` and `supabase-20270101T015211Z`, and the earlier ones.
+Preserve at every step the sealed release, the backups `20270101T004901Z`, `20270101T151239Z`, `20270101T182210Z`, `20270101T202627Z` and `supabase-20270101T015211Z`, and the earlier ones.
