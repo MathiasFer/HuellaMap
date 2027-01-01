@@ -263,4 +263,4 @@ Reviewed on 2026-12-31 against the criteria of each issue.
 3. Session 4, with the rollback. The QA checks of the table run in both sessions, in the time that is left.
 4. Metrics, independent review, #216 and #213.
 
-Preserve at every step the sealed release, the backups `20270101T004901Z` and `supabase-20270101T015211Z`, and the earlier ones.
+Preserve at every step the sealed release, the backups `20270101T004901Z`, `20270101T151239Z` and `supabase-20270101T015211Z`, and the earlier ones.
