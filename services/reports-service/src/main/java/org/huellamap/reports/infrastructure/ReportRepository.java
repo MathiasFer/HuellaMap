@@ -127,7 +127,7 @@ public class ReportRepository {
         if (reports.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(withImages(reports.getFirst()));
+        return Optional.of(withImages(reports).getFirst());
     }
 
     public List<ReportResponse> search(
@@ -161,7 +161,7 @@ public class ReportRepository {
                 ORDER BY r.created_at DESC
                 LIMIT :limit OFFSET :offset
                 """, parameters, reportRowMapper());
-        return reports.stream().map(this::withImages).toList();
+        return withImages(reports);
     }
 
     public List<ReportResponse> findByPublisher(UUID publisherId, int page, int size) {
@@ -170,7 +170,7 @@ public class ReportRepository {
                 ORDER BY r.created_at DESC
                 LIMIT ? OFFSET ?
                 """, reportRowMapper(), publisherId, size, page * size);
-        return reports.stream().map(this::withImages).toList();
+        return withImages(reports);
     }
 
     public Optional<UUID> findPublisherId(UUID reportId) {
@@ -448,22 +448,26 @@ public class ReportRepository {
         return jdbc.queryForObject("SELECT id FROM locality WHERE name = ?", UUID.class, locality.trim());
     }
 
-    private ReportResponse withImages(ReportResponse report) {
-        List<ReportImageResponse> images = jdbc.query("""
-                SELECT id, content_type, size_bytes, created_at, public_display
+    /** One query for the photos of the whole page, not one for each report. */
+    private List<ReportResponse> withImages(List<ReportResponse> reports) {
+        if (reports.isEmpty()) return reports;
+        java.util.Map<UUID, List<ReportImageResponse>> images = new java.util.HashMap<>();
+        namedJdbc.query("""
+                SELECT report_id, id, content_type, size_bytes, created_at, public_display
                   FROM report_images
-                 WHERE report_id = ?
+                 WHERE report_id IN (:reports)
                  ORDER BY created_at
-                """, (rs, row) -> new ReportImageResponse(
-                rs.getObject("id", UUID.class),
-                rs.getString("content_type"),
-                rs.getLong("size_bytes"),
-                rs.getTimestamp("created_at").toInstant(), rs.getBoolean("public_display")), report.id());
-        return new ReportResponse(
+                """, new MapSqlParameterSource("reports", reports.stream().map(ReportResponse::id).toList()), rs -> {
+            images.computeIfAbsent(rs.getObject("report_id", UUID.class), id -> new java.util.ArrayList<>()).add(new ReportImageResponse(
+                    rs.getObject("id", UUID.class), rs.getString("content_type"), rs.getLong("size_bytes"),
+                    rs.getTimestamp("created_at").toInstant(), rs.getBoolean("public_display")));
+        });
+        return reports.stream().map(report -> new ReportResponse(
                 report.id(), report.type(), report.species(), report.sex(), report.size(), report.ageRange(), report.breed(),
                 report.colors(), report.description(), report.latitude(), report.longitude(),
                 report.locationAccuracyMeters(), report.locality(), report.status(), report.closureReason(),
-                report.validUntil(), report.createdAt(), report.updatedAt(), report.publisherId(), images);
+                report.validUntil(), report.createdAt(), report.updatedAt(), report.publisherId(),
+                images.getOrDefault(report.id(), List.of()))).toList();
     }
 
     private RowMapper<ReportResponse> reportRowMapper() {

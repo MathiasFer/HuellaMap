@@ -1,0 +1,30 @@
+# TEMPORARY, only on this branch and never merged: latency of each endpoint with the CPU of QA (HM-76).
+name: Load trial
+on:
+  push:
+    branches: [fix/HM-76-load-trial]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/dockerhub-login
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/download-artifact@fc02353415da80201a0da48ab47022efd7725d11
+        with:
+          name: qa-candidate-1
+          run-id: "53139559065"
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - run: bash scripts/candidate-stack.sh up "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/stack"
+      - run: bash tests/load/trial.sh "$RUNNER_TEMP/stack/candidate.env"
+
