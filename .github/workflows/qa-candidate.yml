@@ -380,6 +380,14 @@ jobs:
           set -euo pipefail
           set -a; . "$RUNNER_TEMP/stack/candidate.env"; set +a
           python3 tests/e2e/test_integrated_services_e2e.py
+      - name: Postman collection of the nine services through the gateway
+        if: github.base_ref == 'qa'
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/stack/candidate.env"; set +a
+          npm ci --prefix tests/api-smoke --no-audit --no-fund
+          python3 tests/api-smoke/check-gateway-coverage.py
+          python3 tests/api-smoke/run-gateway.py
       - name: Reports lifecycle on the candidate
         run: |
           set -euo pipefail

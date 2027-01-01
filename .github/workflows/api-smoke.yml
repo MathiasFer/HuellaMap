@@ -5,6 +5,7 @@ on:
     paths:
       - 'tests/api-smoke/**'
       - 'services/enrichment-service/**'
+      - 'infrastructure/terraform/modules/reports-http-api/**'
       - '.github/workflows/api-smoke.yml'
 
 permissions:
@@ -24,6 +25,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "24"
+      - run: python tests/api-smoke/check-gateway-coverage.py
       - run: npm ci --prefix tests/api-smoke
       - run: python -m pip install ./services/enrichment-service
       - run: python tests/api-smoke/run-enrichment-local.py
