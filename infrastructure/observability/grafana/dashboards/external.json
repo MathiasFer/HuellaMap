@@ -1,0 +1,145 @@
+{
+  "uid": "hm-external",
+  "title": "HuellaMap · Procesamiento de publicaciones externas",
+  "schemaVersion": 39,
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Disponibilidad de etapas",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "probe_success{service=~\"scraper|enrichment|deduplication|reports\"}",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Eventos del outbox pendientes y en cuarentena",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "{__name__=~\"reports_outbox_(pending|parked)\"}",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Edad del evento pendiente más antiguo (s)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "reports_outbox_oldest_age_seconds",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Particiones detenidas y retraso",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "{__name__=~\"(search|analytics|map)_consumer_(lag|paused_partitions|suspended)\"}",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Scraper: ejecución y alerta MQTT",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "{__name__=~\"scraper_mqtt_(run_active|heartbeat_alert)\"}",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Scraper: edad del último mensaje MQTT (s)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "huellamap-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "scraper_mqtt_heartbeat_age_seconds",
+          "refId": "A",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    }
+  ]
+}

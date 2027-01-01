@@ -57,6 +57,8 @@ import static org.awaitility.Awaitility.await;
 /** The whole service through its API, with real PostgreSQL, RabbitMQ and S3 (Moto), and signed tokens. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "huellamap.organizations.batches.enabled=true",
+        "management.prometheus.metrics.export.enabled=true",
+        "management.endpoints.web.exposure.include=health,info,metrics,prometheus",
         "huellamap.organizations.batches.exchange=test.work",
         "huellamap.organizations.batches.queue=test.organization.work",
         "huellamap.organizations.webhooks.allow-private-targets=true",
@@ -232,6 +234,25 @@ class OrganizationServiceIT {
     }
 
     // ---- Access ------------------------------------------------------------------------------
+
+    private int actuator(String path, String token) {
+        HttpHeaders headers = new HttpHeaders();
+        if (token != null) {
+            headers.setBearerAuth(token);
+        }
+        return http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), String.class).getStatusCode().value();
+    }
+
+    @Test
+    void theAccountOfPrometheusReadsTheMetricsAndNeverActsAsAPerson() {
+        // Keycloak gives USER to every account.
+        String metrics = PLATFORM.token(UUID.randomUUID(), "USER", "METRICS_READER");
+        assertThat(actuator("/actuator/prometheus", null)).isEqualTo(401);
+        assertThat(actuator("/actuator/prometheus", PLATFORM.token(UUID.randomUUID(), "ADMIN"))).isEqualTo(403);
+        assertThat(actuator("/actuator/prometheus", metrics)).isEqualTo(200);
+        assertThat(actuator("/actuator/metrics", metrics)).isEqualTo(403);
+        assertThat(actuator("/api/organizations/mine", metrics)).isEqualTo(403);
+    }
 
     @Test
     void everyOperationNeedsRoleMembershipAndApproval() {

@@ -40,7 +40,9 @@ import java.util.UUID;
 @Configuration
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public class SecurityConfig {
-    static final Set<String> MAPPED_ROLES = Set.of("USER", "ADMIN", "ORGANIZATION");
+    /** Realm role of the service account of Prometheus. It reads the metrics and nothing else. */
+    static final String METRICS = "METRICS_READER";
+    static final Set<String> MAPPED_ROLES = Set.of("USER", "ADMIN", "ORGANIZATION", METRICS);
 
     @Bean
     UrlBasedCorsConfigurationSource corsConfigurationSource(@Value("${API_CORS_ORIGINS:}") String origins) {
@@ -74,6 +76,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/analytics/admin/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/analytics/reports/**")
                                 .hasAnyRole("USER", "ORGANIZATION", "ADMIN")
+                        .requestMatchers("/actuator/prometheus").hasRole(METRICS)
                         .requestMatchers("/actuator/**").hasRole("ADMIN")
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt ->
@@ -109,7 +112,7 @@ public class SecurityConfig {
         };
     }
 
-    /** Keycloak realm roles, limited to the three HuellaMap roles, as {@code ROLE_<name>}. */
+    /** Keycloak realm roles, limited to the roles of HuellaMap, as {@code ROLE_<name>}. */
     static AbstractAuthenticationToken authentication(Jwt jwt) {
         return new JwtAuthenticationToken(jwt, roles(jwt), jwt.getSubject());
     }

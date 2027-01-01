@@ -32,4 +32,15 @@ class SecurityConfigTest {
         assertThat(validator.validate(token(user, List.of("account"), Map.of())).hasErrors()).isTrue();
         assertThat(validator.validate(token("service-account", List.of("map-service"), Map.of())).hasErrors()).isTrue();
     }
+
+    @Test
+    void onlyTheRoleOfPrometheusGivesAnAuthority() {
+        String user = UUID.randomUUID().toString();
+        for (Object access : new Object[]{Map.of("roles", List.of("ADMIN", "USER")), Map.of(), "METRICS_READER"}) {
+            assertThat(SecurityConfig.authentication(token(user, List.of("map-service"), Map.of("realm_access", access))).getAuthorities()).isEmpty();
+        }
+        var access = Map.<String, Object>of("roles", List.of("ADMIN", "METRICS_READER"));
+        assertThat(SecurityConfig.authentication(token(user, List.of("map-service"), Map.of("realm_access", access))).getAuthorities()).extracting(Object::toString)
+                .containsExactly("ROLE_METRICS_READER");
+    }
 }

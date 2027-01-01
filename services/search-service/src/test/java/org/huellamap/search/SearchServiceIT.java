@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -40,6 +41,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -47,7 +49,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * operation (PostgreSQL) -> versioned write (Elasticsearch) -> REST search. Events are synthetic
  * fixtures on an isolated topic; the Reports outbox is not involved.
  */
-@SpringBootTest(properties = "huellamap.search.consumer.enabled=true")
+@SpringBootTest(properties = {"huellamap.search.consumer.enabled=true",
+        "management.prometheus.metrics.export.enabled=true",
+        "management.endpoints.web.exposure.include=health,info,metrics,prometheus"})
 @AutoConfigureMockMvc
 class SearchServiceIT extends IntegrationTestSupport {
     private static final String ISOLATION = "it-live";
@@ -401,6 +405,13 @@ class SearchServiceIT extends IntegrationTestSupport {
         assertThat(meters.find("search.consumer.suspended").gauge().value()).isZero();
         // Metrics are operational data: unlike health they are not anonymous.
         mvc.perform(get("/actuator/metrics")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/actuator/prometheus")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/actuator/prometheus").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .andExpect(status().isForbidden());
+        assertThat(mvc.perform(get("/actuator/prometheus").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_METRICS_READER"))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).contains("search_consumer_lag");
+        mvc.perform(get("/actuator/metrics").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_METRICS_READER"))))
+                .andExpect(status().isForbidden());
         assertThat(generations.active()).contains(ACTIVE);
 
         String spec = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())

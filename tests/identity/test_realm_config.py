@@ -17,6 +17,7 @@ class RealmConfigurationTests(unittest.TestCase):
         cls.realm = json.loads(REALM_PATH.read_text(encoding="utf-8"))
         cls.clients = {client["clientId"]: client for client in cls.realm["clients"]}
         cls.service = cls.clients.pop("organization-service")
+        cls.metrics = cls.clients.pop("observability")
         cls.scopes = {scope["name"]: scope for scope in cls.realm["clientScopes"]}
 
     def test_login_pages_use_spanish_by_default(self):
@@ -113,6 +114,17 @@ class RealmConfigurationTests(unittest.TestCase):
         self.assertNotIn("secret", self.service)
         self.assertEqual(self.service["redirectUris"], [])
         self.assertEqual(self.service["defaultClientScopes"], ["basic", "roles", "reports-service-audience"])
+
+    def test_the_metrics_account_is_disabled_and_its_token_is_limited(self):
+        for field in ("enabled", "publicClient", "standardFlowEnabled", "implicitFlowEnabled", "directAccessGrantsEnabled", "fullScopeAllowed"):
+            self.assertIs(self.metrics[field], False, field)
+        self.assertTrue(self.metrics["serviceAccountsEnabled"])
+        self.assertNotIn("secret", self.metrics)
+        self.assertEqual(self.metrics["redirectUris"], [])
+        self.assertEqual(self.metrics["optionalClientScopes"], [])
+        self.assertEqual(self.metrics["defaultClientScopes"], ["basic", "roles", *(
+            f"{name}-service-audience" for name in ("reports", "search", "analytics", "organization"))])
+        self.assertTrue(set(self.metrics["defaultClientScopes"]).issubset(self.scopes))
 
     def test_reports_audience_is_added_only_to_access_tokens(self):
         scope = self.scopes["reports-service-audience"]
