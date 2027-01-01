@@ -214,8 +214,8 @@ Reviewed on 2026-12-31 against the criteria of each issue.
 | Issue | Evidence |
 |---|---|
 | #204 HM-66 | Closed. Load gate in CI, and the baseline of 50 users for 2 minutes in [its table](hm-58-local-integration-scenarios.md#local-load-baseline-hm-66) |
-| #200 HM-62 | The example of each of the nine services, executed in Swagger UI: [recorded examples](hm-62-api-reference.md#recorded-examples) |
-| #207 HM-69 | Kafka stopped for 10 minutes with 50 changes and two publishers: [outage exercise](hm-42-event-recovery.md#outage-exercise-of-2026-12-31-hm-69) |
+| #200 HM-62 | Closed. The example of each of the nine services, executed in Swagger UI: [recorded examples](hm-62-api-reference.md#recorded-examples) |
+| #207 HM-69 | Closed. Kafka stopped for 10 minutes with 50 changes and two publishers: [outage exercise](hm-42-event-recovery.md#outage-exercise-of-2026-12-31-hm-69) |
 | #202 HM-64, #215 HM-77 | The nine services pass through the local gateway, and the 37 routes have a request: [record](../tests/api-smoke/README.md#recorded-local-evidence). They need the same result in CI, which the promotion of session 4 gives |
 
 **Need a decision or a signature of the owner, without AWS**
