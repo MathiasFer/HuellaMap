@@ -30,6 +30,8 @@ Exit code 3 means that it waits for a manual step, which it prints. See docs/acc
 """
 import argparse
 import base64
+import collections
+import concurrent.futures
 import contextlib
 import datetime
 import getpass
@@ -107,6 +109,8 @@ def integration_parameters(state):
 
 HOSTS = ("data", "storage-broker-primary", "storage-broker-secondary")
 HOST_READY = "data/host-ready"
+# Every request starts the AWS CLI again, about 2 seconds. This is how many of the backup run at the same time.
+REQUESTS = 6
 RELEASES = "app/releases"
 DATABASE_ADDRESS = "module.postgres_rds[0].aws_db_instance.this"
 JOBS = ROOT / "infrastructure/database-bootstrap"
@@ -155,6 +159,21 @@ def execute(command, data=None, show=False, env=None, check=True):
     if check and result.returncode:
         raise failure(command, result)
     return result
+
+
+def each(work, items, limit=REQUESTS):
+    """work(item) of every item, in order, with at most limit at the same time. The first failure is raised as it is: nothing else
+    starts, and the requests that already started finish first. Only for reads: an interruption can leave some of them done."""
+    pool, pending = concurrent.futures.ThreadPoolExecutor(limit), collections.deque()
+    try:
+        for item in items:
+            if len(pending) == limit:
+                yield pending.popleft().result()
+            pending.append(pool.submit(work, item))
+        while pending:
+            yield pending.popleft().result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def private_file(path, data):
@@ -1305,7 +1324,8 @@ class Account:
         self.aws("s3", "cp", str(folder / manifest), f"{target}/{manifest}", *options, raw=True)
         print(f"Copy in {target}")
         if manifest == "backup.json":
-            return {name: self.backup_head(stamp, name).get("VersionId") for name in sorted({*local, manifest})}
+            names = sorted({*local, manifest})
+            return dict(zip(names, each(lambda name: self.backup_head(stamp, name).get("VersionId"), names), strict=True))
         return None
 
     def expired_backups(self, keep):
@@ -1346,14 +1366,19 @@ class Account:
         photo_names = {self.photo_archive_name(photo["Key"]) for photo in photos}
         if len(photo_names) != len(photos):
             raise SystemExit("The photo inventory contains duplicate archive names")
-        for photo in photos:
-            name = self.photo_archive_name(photo["Key"])
+
+        def download(photo):
             kind = self.aws("s3api", "head-object", "--bucket", self.photos, "--key", photo["Key"])["ContentType"]
             data = self.aws("s3", "cp", f"s3://{self.photos}/{photo['Key']}", "-", "--only-show-errors", raw=True)
             tag = photo.get("ETag", "").strip('"')
             # The ETag of an object sent in one part is its MD5.
             if len(data) != photo["Size"] or (re.fullmatch(r"[a-f0-9]{32}", tag) and hashlib.md5(data).hexdigest() != tag):
                 raise SystemExit("A photo was not downloaded completely")
+            return kind, data
+
+        # Only the downloads are simultaneous. Each photo is encrypted and read again here, one by one.
+        for photo, (kind, data) in zip(photos, each(download, photos), strict=True):
+            name = self.photo_archive_name(photo["Key"])
             vault.write(name, data)
             vault.write(f"{name}.metadata.json", json.dumps({"Key": photo["Key"], "ContentType": kind}).encode())
 
@@ -1521,8 +1546,13 @@ class Account:
         files = json.loads(manifest)["files"]
         if versions is not None and set(versions) != {*files, "backup.json"}:
             raise SystemExit("The recorded backup versions do not match the manifest")
-        for name, digest in files.items():
-            self.verify_backup_object(stamp, name, digest, versions)
+
+        def verify(name):
+            self.verify_backup_object(stamp, name, files[name], versions)
+            return name
+
+        if list(each(verify, files)) != list(files):
+            raise SystemExit("Not every file of the backup was verified")
         print(f"Backup {stamp} verified: two encrypted snapshots and {len(files) + 1} files", flush=True)
 
     def compare_recovery(self):
