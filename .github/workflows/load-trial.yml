@@ -26,6 +26,6 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
       - run: bash scripts/candidate-stack.sh up "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/stack"
-      - run: bash tests/load/service-capacity.sh "$RUNNER_TEMP/stack/candidate.env" | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: bash tests/load/analytics-trial.sh "$RUNNER_TEMP/stack/candidate.env" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
 
