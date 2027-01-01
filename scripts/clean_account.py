@@ -1543,10 +1543,12 @@ class Account:
         """The same versions and the SHA-256 of every file, from one download. One request for each file took almost five minutes of "up"."""
         def current():
             rows = self.aws("s3api", "list-object-versions", "--bucket", self.backups, "--prefix", f"{stamp}/").get("Versions") or []
-            return {row["Key"].removeprefix(f"{stamp}/"): row["VersionId"] for row in rows if row["IsLatest"]}
+            # Without versioning this list says "null", and HEAD, which recorded the versions, says nothing.
+            return {row["Key"].removeprefix(f"{stamp}/"): (None if row["VersionId"] == "null" else row["VersionId"], row["ETag"])
+                    for row in rows if row["IsLatest"]}
 
         before = current()
-        if changed := sorted(name for name, version in (versions or {}).items() if before.get(name) != version):
+        if changed := sorted(name for name, version in (versions or {}).items() if name not in before or before[name][0] != version):
             raise SystemExit(f"Backup object version changed: {changed[0]}")
         with tempfile.TemporaryDirectory() as folder:
             self.aws("s3", "cp", f"s3://{self.backups}/{stamp}", folder, "--recursive", "--only-show-errors", raw=True)

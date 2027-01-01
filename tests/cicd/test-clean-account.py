@@ -314,8 +314,9 @@ class World:
             answer = {"Contents": [{"Key": key, "Size": len(value[0])} for key, value in buckets[bucket].items()
                                    if key.startswith(option.get("--prefix", ""))]}
         elif operation == "list-object-versions":
-            answer = {"Versions": [{"Key": key, "VersionId": self.backup_versions.get(key, "v1"), "IsLatest": True}
-                                   for key in buckets[bucket] if key.startswith(option.get("--prefix", ""))]}
+            answer = {"Versions": [{"Key": key, "VersionId": self.backup_versions.get(key, "v1") or "null", "IsLatest": True,
+                                    "ETag": hashlib.md5(contents).hexdigest()}
+                                   for key, (contents, *_) in buckets[bucket].items() if key.startswith(option.get("--prefix", ""))]}
         elif operation == "describe-db-instances":
             answer = {"DBInstances": [{"DBInstanceIdentifier": "huellamap-qa-postgres", "DBInstanceStatus": here["database"]}]
                       if here["database"] else []}
@@ -394,7 +395,8 @@ class World:
             contents, content_type = entry
             answer = {"ContentType": content_type}
             if "--checksum-mode" in rest:
-                answer["VersionId"] = self.backup_versions.get(option["--key"], "v1")
+                if (version := self.backup_versions.get(option["--key"], "v1")) is not None:
+                    answer["VersionId"] = version
                 if option["--key"] not in self.composite_backups:
                     answer.update(ChecksumType="FULL_OBJECT",
                                   ChecksumSHA256=base64.b64encode(hashlib.sha256(contents).digest()).decode())
@@ -1612,6 +1614,31 @@ class DisposableTest(CleanAccountTest):
                     bucket.update(original)
                     self.world.backup_versions.clear()
         self.assertEqual(len(self.world.applied), applied)
+        self.assertEqual(self.run_main("up", FIRST), 0)
+
+    def test_a_backup_bucket_without_versioning_is_verified_and_a_failed_start_can_be_closed(self):
+        """The bucket of QA: HEAD gives no version, and the list of versions says "null"."""
+        self.install()
+
+        class Unversioned(dict):
+            def get(self, _key, _default=None):
+                return None
+        self.world.backup_versions = Unversioned()
+        self.down()
+        recovery = self.progress()["recovery"]
+        self.assertEqual(set(recovery["versions"].values()), {None})
+        bucket, key = self.here["buckets"][f"huellamap-backups-qa-{FIRST}"], f"{recovery['stamp']}/db/reports.dump.gpg"
+        original, applied = bucket[key], len(self.world.applied)
+        for change, error in ((lambda: bucket.update({key: (original[0] + b"x", None)}), "checksum mismatch"),
+                              (lambda: bucket.pop(key), "version changed: db/reports.dump.gpg")):
+            change()
+            with self.assertRaisesRegex(SystemExit, error):
+                self.run_main("up", FIRST)
+            bucket[key] = original
+        self.assertEqual(len(self.world.applied), applied)
+        # "down" closes the failed start with the same backup, and the next "up" is measured from its own beginning.
+        self.assertEqual(self.down(), 0)
+        self.assertEqual((self.progress()["recovery"]["stamp"], self.progress()["attempt"]), (recovery["stamp"], None))
         self.assertEqual(self.run_main("up", FIRST), 0)
 
     def test_the_services_wait_for_the_data_host_and_the_address_for_the_comparison(self):
