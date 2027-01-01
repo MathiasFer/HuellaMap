@@ -51,7 +51,7 @@ def main():
         origin = qa.live.https_base("E2E_API_BASE_URL", "https://qa.huellamap.dynv6.net")
         with qa.sign_in(origin) as token:
             tokens = {key: token(*TOKENS[key]) for key in sorted(needed)}
-            code = newman(runs, origin, tokens, ["--qa"])
+            code = newman(runs, origin, tokens, ["--qa"], INTERNAL_ROUTES_HIDDEN="true")
     else:
         import test_integrated_services_e2e as local
         origin = os.environ["CANDIDATE_ORIGIN"]
