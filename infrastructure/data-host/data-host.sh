@@ -10,8 +10,9 @@ umask 077
 export AWS_PAGER=""
 
 ROOT="${ROOT:-/opt/huellamap}"
-# PROJECT, ENVIRONMENT, AWS_REGION, PRIVATE_IP, DATA_DIR, N8N_DB_HOST, N8N_DB_CA_SHA256
+# PROJECT, ENVIRONMENT, AWS_REGION, PRIVATE_IP, DATA_DIR, N8N_DB_CA_SHA256
 set -a; . "$ROOT/host.env"; set +a
+N8N_DB_HOST=""
 RUNTIME="${RUNTIME:-/run/huellamap}"
 TLS="$DATA_DIR/tls"
 PREFIX="/$PROJECT/$ENVIRONMENT"
@@ -89,6 +90,7 @@ environment_file() {
   cat "$ROOT/host.env" - > "$RUNTIME/data.env" <<ENV
 ELASTIC_PASSWORD=$elastic
 N8N_CONTAINER_NAME=huellamap-n8n
+N8N_DB_HOST=$N8N_DB_HOST
 N8N_DATA_DIR=$DATA_DIR/n8n
 N8N_ENCRYPTION_KEY=$n8n_key
 N8N_DB_TYPE=postgresdb
@@ -99,6 +101,16 @@ N8N_DB_PASSWORD=$n8n_password
 N8N_FUNCTION_ALLOW_BUILTIN=crypto
 N8N_RUNNERS_ENABLED=true
 ENV
+}
+
+# This host starts together with RDS. "up" publishes the address only after it compared the restored databases with the backup, so
+# nothing here can write in them before.
+wait_for_database() {
+  local deadline=$((SECONDS + ${DATABASE_WAIT:-1800}))
+  until N8N_DB_HOST="$(secret data/database-host 2>/dev/null)" && [[ "$N8N_DB_HOST" == *.* ]]; do
+    ((SECONDS < deadline)) || fail "the databases were not published"
+    sleep "${DATABASE_POLL:-5}"
+  done
 }
 
 # publish <parameter> <type> <file>: writes only when the stored value differs.
@@ -185,6 +197,9 @@ apply() {
   install -d -o 1000 -g 0 -m 770 "$DATA_DIR/elasticsearch"
   compose up --detach --remove-orphans --wait --wait-timeout 600 kafka elasticsearch
   configure
+  compose pull --quiet || echo "The remaining images are downloaded when they start"
+  wait_for_database
+  environment_file
   compose up --detach
   workflow
   if [[ "$MESSAGING" == 1 ]]; then messaging; fi

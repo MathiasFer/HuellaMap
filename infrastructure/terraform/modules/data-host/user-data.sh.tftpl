@@ -60,7 +60,7 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/bash /opt/huellamap/data-host.sh apply
 ExecStop=/bin/bash -c '/usr/bin/docker ps -aq | xargs -r /usr/bin/docker rm -f'
-TimeoutStartSec=1200
+TimeoutStartSec=2700
 Restart=on-failure
 RestartSec=60
 

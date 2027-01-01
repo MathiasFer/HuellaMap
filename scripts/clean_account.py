@@ -109,6 +109,8 @@ def integration_parameters(state):
 
 HOSTS = ("data", "storage-broker-primary", "storage-broker-secondary")
 HOST_READY = "data/host-ready"
+# The data host waits for it before n8n starts.
+DATABASE_HOST = "data/database-host"
 # Every request starts the AWS CLI again, about 2 seconds. This is how many of the backup run at the same time.
 REQUESTS = 6
 RELEASES = "app/releases"
@@ -221,7 +223,8 @@ def variables(settings, environment, account, state, stage):
         values["database_bastion"] = {
             "ami_id": state["ami_id"], "instance_profile_name": network["database_bastion_instance_profile"],
         }
-    if reached >= STAGES.index("data"):
+    # In QA the data host starts together with RDS and waits for the verified databases.
+    if reached >= STAGES.index("data") or persistent:
         values["data_host"] = {"private_ip": network["data_host_ip"], "ami_id": state["ami_id"],
                                "instance_profile_name": "LabInstanceProfile", "rds_ca_sha256": ca}
         if services:
@@ -1966,6 +1969,11 @@ class Account:
                 raise SystemExit(f"The data host {host} did not finish. Read its log through Session Manager and repeat the command.")
             time.sleep(15)
 
+    def database_host(self, value):
+        """The data host starts n8n only with an address. "pending" withdraws the one of the last installation."""
+        if not self.parameters([DATABASE_HOST]) or self.value(DATABASE_HOST).strip() != value:
+            self.aws("ssm", "put-parameter", "--name", self.prefix + DATABASE_HOST, "--type", "SecureString", "--overwrite", "--value", value)
+
     def up(self, args):
         self.preflight("terraform", "docker")
         self.bucket(self.state_bucket, versions=True)
@@ -2044,6 +2052,7 @@ class Account:
             self.verify_recovery()
             self.use_sealed(candidate)
         if not installed:
+            self.database_host("pending")
             with self.step("foundation"):
                 self.apply("foundation")
         if not self.use_sealed(candidate) and args.release:
@@ -2060,7 +2069,9 @@ class Account:
                 self.save(**({"restore": "done"} if vault else {}),
                           **({"recovery": {**state["recovery"], "verified": True}} if rebuild else {}))
             with self.step("data host"):
+                # The stage changes first: from here n8n can write, so an interrupted reconstruction needs a new backup.
                 self.apply("data")
+                self.database_host(self.outputs()["postgres_rds_address"])
                 self.wait_for_parameters((*DATA_PARAMETERS, *integration_parameters(state)), "The data host")
                 self.wait_for_host()
             with self.step("DNS"):
@@ -2076,6 +2087,8 @@ class Account:
                 # A new lab session changes LaunchTime. The root disk keeps the moment when the host was created.
                 created = min(disk["Ebs"]["AttachTime"] for disk in self.instance("storage-broker-primary")["BlockDeviceMappings"])
                 self.wait_for_parameters(BROKER_PARAMETERS, "The storage broker", since=moment(created))
+        else:
+            self.database_host(self.outputs()["postgres_rds_address"])
         with self.step("start"):
             self.migrate_reports()
             self.apply("running")

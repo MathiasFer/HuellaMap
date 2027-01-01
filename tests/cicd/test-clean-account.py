@@ -72,7 +72,7 @@ class World:
 
     def __init__(self):
         self.backup_versions, self.composite_backups = {}, set()
-        self.ignored = {}
+        self.ignored, self.gate = {}, []
         self.counting, self.answers, self.asked = threading.Lock(), {}, []
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
@@ -274,6 +274,7 @@ class World:
                                    "transfer_bucket": None},
             "realm_task": {**task, "task_definition": arn + "realm:1"},
             "data_host": {"instance_id": here["hosts"].get("data", {}).get("InstanceId")},
+            "postgres_rds_address": "database.example.us-east-1.rds.amazonaws.com",
             "gateway_public_alb_dns_name": "balancer.example",
             **(certificate if current.get("persistent") is None else {"certificate_arn": None, "certificate_dns_records": []})}
         return json.dumps({name: {"value": value} for name, value in values.items()}).encode(), 0
@@ -429,6 +430,11 @@ class World:
             wanted = json.loads(option["--parameter-filters"])[0]["Values"]
             answer = {"Parameters": [{"Name": name, "Type": "SecureString", "LastModifiedDate": "2026-01-01T00:01:00+00:00"} for name in wanted if name in here["parameters"]]}
         elif operation == "put-parameter":
+            if "--overwrite" in arguments:
+                assert option["--name"].endswith(clean_account.DATABASE_HOST)
+                here["parameters"][option["--name"]] = option["--value"]
+                self.gate.append((option["--value"], "data" in here["hosts"]))
+                return b"{}", 0
             payload = json.loads(Path(option["--cli-input-json"].removeprefix("file://")).read_text(encoding="utf-8"))
             assert payload["Name"] not in here["parameters"]
             here["parameters"][payload["Name"]] = payload["Value"]
@@ -800,7 +806,7 @@ class CleanAccountTest(unittest.TestCase):
         vault.seal({key: value for key, value in details.items() if key != "files"})
         with self.assertRaisesRegex(SystemExit, "reports: public.reports_table"):
             self.up(FIRST, "--restore", backup)
-        self.assertNotIn("data_host", self.final(FIRST))
+        self.assertEqual(self.world.gate[-1], ("pending", False), "the data host never received the address")
 
     def test_the_backup_requires_its_sealed_release(self):
         self.world.dns, self.world.active = True, SECOND
@@ -1992,12 +1998,13 @@ class DisposableTest(CleanAccountTest):
             self.clock += datetime.timedelta(minutes=40)
         with patch.object(clean_account.Account, "databases", slow), self.assertRaisesRegex(SystemExit, "no time to destroy it"):
             self.run_main("up", FIRST)
-        self.assertNotIn("data", self.here["hosts"])
+        self.assertEqual(self.world.gate[-1], ("pending", False), "the data host is running, and it still waits for the databases")
         self.assertEqual(self.down(), 0)
         self.assertEqual((len(self.rehearsed), self.world.destroyed), (1, 2), "nothing wrote, so the same backup is used")
         self.session("3:55")
         self.assertEqual(self.run_main("up", FIRST), 0)
         self.assertIn("Restored data verified", self.output)
+        self.assertEqual([value != "pending" and there for value, there in self.world.gate[-2:]], [False, True])
 
     def test_the_remains_of_an_interrupted_terraform_are_repaired(self):
         self.install()
