@@ -23,6 +23,8 @@ locals {
   qa_identity = var.identity_ecs == null ? {} : { live = merge(var.identity_ecs, {
     digest = lookup(var.release_images, "identity-service", null)
   }) }
+  # A teardown of QA waits until the load balancers drain every task: 5 minutes by default. PROD keeps that value.
+  deregistration_delay   = var.environment == "qa" ? 30 : 300
   qa_identity_origin     = try(var.identity_ecs.hostname, null)
   identity_name          = "${var.project_name}-${var.environment}-identity"
   identity_secret_prefix = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/${var.environment}/"
@@ -178,12 +180,13 @@ resource "aws_ecs_task_definition" "qa_identity" {
 }
 
 resource "aws_lb_target_group" "qa_identity" {
-  for_each    = local.qa_identity
-  name        = "${local.identity_name}-ecs"
-  vpc_id      = local.network.vpc_id
-  target_type = "ip"
-  port        = 8080
-  protocol    = "HTTP"
+  for_each             = local.qa_identity
+  name                 = "${local.identity_name}-ecs"
+  vpc_id               = local.network.vpc_id
+  target_type          = "ip"
+  port                 = 8080
+  protocol             = "HTTP"
+  deregistration_delay = local.deregistration_delay
   health_check {
     path    = "/auth/realms/huellamap/.well-known/openid-configuration"
     matcher = "200"

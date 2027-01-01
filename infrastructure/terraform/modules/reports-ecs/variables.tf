@@ -149,3 +149,9 @@ variable "project_name" {
   type    = string
   default = "huellamap"
 }
+
+variable "deregistration_delay" {
+  description = "Seconds that the load balancer waits for the open requests of a task that stops. The default is the one of AWS."
+  type        = number
+  default     = 300
+}

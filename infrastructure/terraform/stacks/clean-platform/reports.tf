@@ -39,6 +39,8 @@ module "reports_ecs_intermediary" {
   project_name    = var.project_name
   clean_bootstrap = true
 
+  deregistration_delay = local.deregistration_delay
+
   academy_lab_role = var.academy_lab_role
   environment      = var.environment
   account_id       = var.expected_account_id
