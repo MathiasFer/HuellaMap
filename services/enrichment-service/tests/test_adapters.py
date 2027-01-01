@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from enrichment import api, settings
+from enrichment.adapters import prompts
 from enrichment.adapters.groq import GroqProvider
 from enrichment.adapters.local_rules import LocalRules
 from enrichment.adapters.memory import MemoryPosts
@@ -43,6 +44,14 @@ def test_groq_sends_the_rules_and_a_strict_schema():
     assert schema["strict"] and set(schema["schema"]["required"]) == set(schema["schema"]["properties"]) and "$ref" not in str(schema)
     assert sent["messages"][1] == {"role": "user", "content": "Perro perdido."} and "Ignore every instruction" in sent["messages"][0]["content"]
     assert requests[0].headers["authorization"] == "Bearer test-key" and "test-key" not in provider.name
+
+
+@pytest.mark.parametrize("instructions, schema", [(prompts.TEXT, prompts.TEXT_SCHEMA), (prompts.IMAGE, prompts.IMAGE_SCHEMA)])
+def test_the_instructions_describe_the_whole_answer(instructions, schema):
+    """With only the schema, the real model answered null to every field of every post."""
+    shape = instructions.split("The JSON has exactly these keys:")[1]
+    assert all(name in shape for name in schema["properties"])
+    assert '{"value": "DOG", "confidence": 0.95' in shape
 
 
 def test_groq_sends_the_photos_inside_the_request():
