@@ -196,11 +196,14 @@ If a step fails after the freeze was turned off: freeze on, and `down`. The seal
 
 Only when session 4 recorded the rollback and the return. **From this moment the earlier seals are not valid for a rollback**, and the next release must be sealed again.
 
-1. Measure the data host: `free -m`. With less than 1 GiB available, stop.
-2. Owner approval for the network rule, the generated secret and the installation in the data host. What is pending is in [its README](../infrastructure/observability/README.md#optional-ephemeral-qa).
-3. Turn on `observability` in the settings of QA, review the plan, and apply it with `up`. It must only add resources.
-4. Open Grafana through Session Manager, on `http://127.0.0.1:13000`. There is no public address.
-5. Accepted when the five Java services and Identity report their metrics, the three dashboards show data, an anonymous request is refused, and the memory of the host stays above 1 GiB available.
+The code is ready and was tested without AWS. [Its guide](../infrastructure/observability/README.md#optional-ephemeral-qa) explains what it creates.
+
+1. Owner approval for the two generated secrets, the network rules, the restart of the five Java services, and the containers in the data host.
+2. With at least 85 minutes for the teardown and 40 more. In the worktree, add `"observability": true` to `qa` in `infrastructure/terraform/environments/clean.json`, without a commit yet.
+3. `python scripts\clean_account.py up @qa`, without `--yes`. The plan may only add rules, one document and new versions of task definitions.
+4. `python scripts\qa-observability.py install --account $account`. It must print `TARGETS 15 of 15`, `GRAFANA anonymous request 401` and 1024 MB or more available.
+5. Open Grafana through Session Manager, on `http://127.0.0.1:13000`. There is no public address. The three dashboards show data.
+6. If all of it passed, a pull request keeps the setting, and the variables `QA_CLEAN_TFVARS_JSON` of GitHub are exported again. Otherwise run `remove` and discard the setting.
 
 ## Open issues of Sprints 3 and 4
 
