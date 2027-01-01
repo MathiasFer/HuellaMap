@@ -1,6 +1,6 @@
 # Final acceptance: two cycles, the rollback and the open issues
 
-Prepared offline on 2026-12-31, after [session 2B](qa-migration-session-2.md#result-of-session-2b). **Nothing here has run.** Each session in AWS, each promotion to `qa` and each deployment needs
+Prepared offline on 2026-12-31, after [session 2B](qa-migration-session-2.md#result-of-session-2b). **Session 3 was tried once, on 2027-01-01, and its cycle does not count**: see [the first attempt](#first-attempt-2027-01-01). Each session in AWS, each promotion to `qa` and each deployment needs
 the authorization of the owner. PROD and the previous account are not part of it.
 
 ## What changed since 2B
@@ -25,18 +25,24 @@ With the sealed release `qa-1fce6b815c33-53060814051-1`, whose images are all in
 | `up` of cycle 1 | 42 | 47 |
 | `capture`, comparison, HTTPS, digests, and the smoke subset (Functional, Load baseline, one E2E) | 15 | 62 |
 | `down` of cycle 1 | 35 | 97 |
-| `up` of cycle 2. It needs 42 minutes and the 85 of a safe teardown | 42 | 139 |
-| The same checks | 15 | 154 |
-| `down` of cycle 2 | 35 | 189 |
 
-The lab gives about 230 usable minutes. **Do not start `up` of cycle 2 with less than 130 minutes left.** If the first `down` is slower than expected, cycle 2 moves to the next session.
+**One cycle in each lab session, and the two sessions one after the other.** The tool asks for a quarter more than the slowest of the last three runs: 156 minutes for `up` and a safe teardown, and after a cycle about 140 are left. Nothing may change between both sessions.
+
+### First attempt, 2027-01-01
+
+| Operation | Minutes | Limit | Steps |
+|---|---:|---:|---|
+| `up` | **54.4** | 45 | persistent 1.5, backup verified 4.6, foundation 12.9, databases 2.7, data host 12.8, DNS 1.3, identity 4.0, services 4.6, start 7.7 |
+| `down` | 30.1 | 35 | stop 4.0, backup 13.6, destroy 10.4 |
+
+No data was lost: 208 tables and 6,248 rows, 0 mismatches, and the captures are identical in what must stay. AWS was slower than in 2B, and the steps waited for each other without a need. The correction overlaps them ([how `up` works](ephemeral-qa.md#up)). Both cycles start again from zero.
 
 ### Prerequisites
 
 - [ ] Written authorization of the owner for account 190932707962, and the balance and time that the lab page shows. At least 3 h 50 min.
-- [ ] The freeze is on, the worktree is clean at `origin/dev`, and Docker works with 4 GB of memory and 15 GB of disk free.
+- [ ] The freeze is on, the worktree is clean at the approved commit, the same for both cycles and for session 4, and Docker works with 4 GB of memory and 15 GB of disk free.
 - [ ] The candidate is the sealed one: SHA-256 of `candidate.json` starts with `52127A76`.
-- [ ] The backups `20270101T004901Z` and `supabase-20270101T015211Z` are verified.
+- [ ] The backups `20270101T151239Z` and `supabase-20270101T015211Z` are verified.
 - [ ] The owner is available as `ADMIN` for 10 minutes after each `up`. Nobody else has that password.
 
 ### Commands
@@ -56,35 +62,37 @@ git status --short; git fetch origin; git diff --stat origin/dev           # bot
 python scripts\qa-deployment-freeze.py status                              # FROZEN
 python scripts\candidate-evidence.py verify-archives $candidate
 (Get-FileHash "$candidate\candidate.json").Hash
-python scripts\clean_account.py verify --input "$output\backups\20270101T004823Z"
+python scripts\clean_account.py verify --input "$output\backups\20270101T151206Z"
 
 # With AWS
 aws sts get-caller-identity --query Account --output text                 # 190932707962
 python scripts\clean_account.py session @qa --remaining 03:55              # the time of the lab page
 ```
 
-Each cycle, with `$n = 1` and then `$n = 2`:
+Each cycle, with `$n = 2` and then `$n = 3`:
 
 ```powershell
 $balance = Read-Host 'USD left, from the lab page'
 python scripts\clean_account.py up @qa --yes --release $candidate 2>&1 | Tee-Object "$output\logs\cycle-$n-up.log"
 python scripts\validate_reconstruction.py capture --account $account --label "cycle-$n-up" --output "$output\captures" --balance $balance
 
-# Comparison: cycle 1 with the capture before the last teardown, cycle 2 with cycle 1
-$before = @{1 = 'before-down-2b'; 2 = 'cycle-1-before-down'}[$n]
+# Comparison with the last capture before a teardown. The attempt of 2027-01-01 keeps its labels, so the valid cycles are 2 and 3
+$before = @{2 = 'cycle-1-before-down'; 3 = 'cycle-2-before-down'}[$n]
 python scripts\validate_reconstruction.py compare "$output\captures\capture-$before.json" "$output\captures\capture-cycle-$n-up.json"
 
-# Smoke subset
+# Smoke subset. The reports test needs these variables, or it asks a local stack
+$url = 'https://qa.huellamap.dynv6.net'; $env:E2E_API_BASE_URL = $url; $env:IDENTITY_ISSUER = "$url/auth/realms/huellamap"
+$env:IDENTITY_CLIENT_ID = 'huellamap-web'; $env:IDENTITY_REDIRECT_URI = 'http://localhost:5173/oidc/callback'; $env:IDENTITY_FORWARD_HEADERS = 'false'
 curl.exe --fail --silent --show-error --max-time 15 https://qa.huellamap.dynv6.net/health
 python tests\e2e\test_reports_api_e2e.py
 docker run --rm -e BASE_URL=https://qa.huellamap.dynv6.net -v "${repo}:/workspace:ro" -v "${output}\logs:/evidence" -w /workspace grafana/k6:0.54.0 run --summary-export=/evidence/cycle-$n-k6.json tests/load/reports-api.js
 python tests\e2e\test_qa_browser_smoke.py https://qa.huellamap.dynv6.net
-python tests\api-smoke\run-gateway.py --qa                                # nine services, with 401 and 403
+python tests\api-smoke\run-gateway.py --qa                                # six requests of Enrichment and Deduplication fail until the web of session 4
 
 python scripts\validate_reconstruction.py capture --account $account --label "cycle-$n-before-down" --output "$output\captures" --balance $balance
 python scripts\clean_account.py down @qa --yes --output "$output\backups" 2>&1 | Tee-Object "$output\logs\cycle-$n-down.log"
 python scripts\validate_reconstruction.py capture --account $account --label "cycle-$n-down" --output "$output\captures" --balance $balance
-python scripts\clean_account.py session @qa                                # 130 minutes or more, or stop after cycle 1
+python scripts\clean_account.py session @qa                                # then End Lab. The next cycle needs a new session
 ```
 
 `--yes` applies the plans without a question, and the tool still refuses to delete a protected resource. In the time of each `up`:
