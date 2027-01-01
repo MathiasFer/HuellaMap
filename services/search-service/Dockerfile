@@ -12,7 +12,7 @@ RUN mkdir -p /workspace/rds && if [ -n "$RDS_CA_SHA256" ]; then \
       echo "$RDS_CA_SHA256  /workspace/rds/bundle.pem" | sha256sum -c -; \
     fi
 
-FROM eclipse-temurin:21.0.8_9-jre-alpine
+FROM eclipse-temurin:21.0.13.1_2-jre-alpine
 RUN addgroup -S app && adduser -S -G app -u 10001 app
 WORKDIR /app
 COPY --from=build --chown=app:app /workspace/target/search-service.jar /app/search-service.jar
