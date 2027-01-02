@@ -1,5 +1,7 @@
 # HM-57: two reconstruction cycles in AWS
 
+This report preserves the December 24 executions and their historical thresholds. For the nine-service run and its measured outcome, see [session 2B](qa-migration-session-2.md#result-of-session-2b). Use the [current acceptance procedure](final-acceptance.md) for a new session. Neither report changes the [approved criteria](hm-57-acceptance-criteria.md).
+
 Execution checklist. **Session A ran on 2026-12-24** ([results](#results-of-session-a)), and so did session B ([results](#results-of-session-b)). Every phase needs its own authorization of the owner. PROD, the workflows, the
 gates and the approvals do not change. [ephemeral-qa.md](ephemeral-qa.md) explains the commands.
 

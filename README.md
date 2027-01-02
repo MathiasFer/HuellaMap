@@ -7,7 +7,7 @@ HuellaMap is an academic platform for reporting lost, sighted, found and adoptab
 - **Reports**: create, edit and close reports with photos, location and pet attributes. Ownership rules apply, and administrators can moderate.
 - **AI-assisted reports**: optional photo analysis with Groq suggests species, colors and other fields. It is off unless an API key is configured.
 - **Search**: full-text search with filters, distance and radius, and sorting, backed by Elasticsearch.
-- **Map**: public exploration of active reports by visible area, with clusters, a heatmap and the areas with most reports. Not deployed to QA yet.
+- **Map**: public exploration of active reports by visible area, with clusters, a heatmap and the areas with most reports. Deployed in QA during session 2B. Post-reconstruction route acceptance is tracked separately.
 - **Analytics**: daily, weekly and monthly indicators for every signed-in account. Groups with fewer than five reports are suppressed.
 - **Automation**: n8n workflows react to report events, for example notifications.
 - **Clients**: a React web application plus Android and desktop packages in `apps/`.
@@ -17,9 +17,9 @@ HuellaMap is an academic platform for reporting lost, sighted, found and adoptab
 | Component | Technology | Responsibility |
 | --- | --- | --- |
 | `frontend/` | React, TypeScript, Vite; served by Nginx in containers | Web client, OIDC Authorization Code with PKCE |
-| `services/identity-service/` | Keycloak 26 | `huellamap` realm, users and roles (`USER`, `ORGANIZATION`, `ADMIN`) |
+| `services/identity-service/` | Keycloak 26, PostgreSQL | `huellamap` realm, users and roles (`USER`, `ORGANIZATION`, `ADMIN`) |
 | `services/reports-service/` | Java 21, Spring Boot, PostgreSQL + PostGIS, Flyway | Source of truth for reports and S3 image references, transactional outbox |
-| `services/search-service/` | Java 21, Spring Boot, Elasticsearch 8 | Search projection |
+| `services/search-service/` | Java 21, Spring Boot, PostgreSQL, Elasticsearch 8 | Owns the indexing ledger and operations in PostgreSQL and the rebuildable search index in Elasticsearch |
 | `services/analytics-service/` | Java 21, Spring Boot, PostgreSQL | Analytics projection with k-anonymity (k = 5) |
 | `services/map-service/` | Java 21, Spring Boot, PostgreSQL + PostGIS | Geographic projection for the map: clusters, heatmap and areas |
 | `services/scraper-service/` | Python, PostgreSQL, S3 | External posts, private image references and transactional collection outbox |
@@ -46,12 +46,14 @@ RabbitMQ carries the external collection, enrichment and assessment stages. Mess
 Terraform defines the target platform in `infrastructure/terraform/stacks/clean-platform`, with the persistent resources of QA in `clean-persistent` and reusable modules in `infrastructure/terraform/modules`:
 
 - VPC with public and private subnets, a public Application Load Balancer with ACM certificates, and an HTTP API with a JWT authorizer in front of an internal load balancer.
-- ECS Fargate services for web, Identity, Reports, Search and Analytics, with images in Amazon ECR.
-- Amazon RDS for PostgreSQL. A data host runs Kafka (mutual TLS), Elasticsearch and n8n.
+- ECS Fargate runs the web frontend and nine microservices. Scraper collection runs on demand. Amazon ECR holds the immutable images.
+- Amazon RDS hosts separate application databases. The private data host runs Kafka (mutual TLS), Elasticsearch, RabbitMQ, MongoDB, MQTT and n8n. Supabase hosts the Deduplication database and pgvector index.
 - A highly available storage broker (two EC2 instances behind a Network Load Balancer) for private S3 photo access.
 - Secrets in SSM Parameter Store as SecureString. They are referenced by ARN and never stored in Git or Terraform inputs.
 
 `scripts/clean_account.py` bootstraps an empty account in reviewed stages, restores preserved data and switches event features on or off. See [ephemeral QA](docs/ephemeral-qa.md), [account replacement](docs/account-replacement.md), [clean QA rebuild](docs/qa-clean-rebuild.md), the [Terraform guide](infrastructure/terraform/README.md) and the [architecture decision records](docs/adr/).
+
+See the [nine-service deployment and data ownership diagrams](docs/qa-nine-service-architecture.md) for the runtime topology, event paths and backup boundaries.
 
 ### Operational runbooks
 
@@ -124,7 +126,7 @@ More commands: [Identity](services/identity-service/README.md) and [Reports](ser
 
 | Capability | QA | PROD |
 | --- | --- | --- |
-| Clean platform bootstrap with Terraform, all five ECS services | Implemented and validated | Pending clean account bootstrap |
+| Clean platform bootstrap with Terraform, web plus nine microservices | Rebuilt in session 2B; timed lifecycle acceptance pending | Pending clean account bootstrap |
 | Login and navigation | Validated | Pending |
 | Report creation with photos | Working after the storage broker fix; full manual validation pending | Pending |
 | Search: text, filters, sorting, distance and radius | Validated with synthetic demo data | Pending |
@@ -132,7 +134,7 @@ More commands: [Identity](services/identity-service/README.md) and [Reports](ser
 | Kafka events, consumers, outbox and administrative backfill | Validated: lag 0, no duplicates | Pending |
 | Groq photo analysis | Enabled; validation with a real photo pending | Pending |
 | n8n automation | Enabled; actions with a fresh event pending | Pending |
-| Automated QA deployment and promotion to PROD | Adapted for the clean platform; first automated release pending | Pending |
+| Automated QA deployment and promotion to PROD | Session 2B sealed after protected delivery and live gates; repeated selective deploy and rollback evidence pending | Pending |
 | Autoscaling | Not enabled by design. Services scale independently by desired count | Pending |
 
 The QA demo seed is synthetic and must not be used for real metrics. See [QA demo seed](docs/qa-demo-seed.md) and [incremental PROD delivery](docs/incremental-prod-delivery.md).

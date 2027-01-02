@@ -3,12 +3,12 @@
 QA is destroyed at the end of a work session and rebuilt at the start of the next one. The data, the approved images, the network
 and the certificate stay. PROD is permanent: it has one state and no teardown.
 
-**Status:** three reconstructions and four teardowns ran in AWS on 2026-12-24 without data loss. The lifecycle is **not declared operational
-yet** ([results](hm-57-reconstruction-validation.md#results-of-session-b)). The targets are 45 minutes for `up` and 35 for `down` since the
-[revision of 2026-12-24](hm-57-acceptance-criteria.md); 30 stays as an optimization goal. Two consecutive cycles inside them are pending.
-The end of a real session has not been tried.
+**Status:** two consecutive cycles met the time and data criteria on 2027-01-01 ([results](final-acceptance.md#attempts-of-2027-01-01)). The lifecycle is **not
+declared operational yet**: the real rollback and the independent review are pending. The first runs were on 2026-12-24 ([results](hm-57-reconstruction-validation.md#results-of-session-b)). The targets are 45 minutes for `up` and 35 for `down` since the
+[revision of 2026-12-24](hm-57-acceptance-criteria.md); 30 stays as an optimization goal.
+Session 2B recorded a real teardown and verified backups, but its 45.3-minute rebuild and 73.3-minute teardown did not qualify. See [session 2B evidence](qa-migration-session-2.md#result-of-session-2b).
 
-The services of Sprint 3 and 4 are optional and off by default: [new services](hm-68-qa-integration.md).
+The services of Sprint 3 and 4 are optional and off by default for a clean bootstrap. They were enabled for session 2B. Select the approved topology and sealed release for the current session. See [new services](hm-68-qa-integration.md) and [final acceptance](final-acceptance.md).
 
 ## What stays and what is rebuilt
 
@@ -20,7 +20,7 @@ The services of Sprint 3 and 4 are optional and off by default: [new services](h
 | RDS and data volume snapshots | Created by `backup`, never deleted automatically |
 
 Everything else is in `clean-disposable/qa.tfstate` and is destroyed: load balancers, ECS, RDS, hosts, API Gateway, security groups and
-log groups. `down` first saves the CloudWatch logs and the deployment evidence. The container logs of the hosts (Kafka, Elasticsearch,
+log groups. `down` first saves the CloudWatch logs and the deployment evidence. The container logs of the hosts (for example, Kafka, Elasticsearch,
 n8n and the storage broker) stay on their disks and are lost.
 
 While QA is down, the volume, snapshots, S3 and registry still cost money. The amount is measured in HM-57.
@@ -66,7 +66,7 @@ There is no option to skip these checks.
 2. Checks the SHA-256 and the version of every file of the last backup, its snapshots, and that the images of the sealed release exist. It never builds an image.
 3. Applies the persistent stack, which may not delete anything, and creates RDS from the snapshot. The data host starts at the same
    time, with Kafka and Elasticsearch only, and the DNS records are published while the databases are prepared.
-4. Compares every table of the five databases with the backup, before any service can write.
+4. Compares every table of the restored PostgreSQL databases present in the backup before enabling application writers. The historical profile has five databases. The nine-service profile can also include Map, Organization and Scraper. Check MongoDB and Supabase using the separate evidence described in the [HM-68 recovery notes](hm-68-qa-integration.md#backup-reconstruction-and-rollback). The PostgreSQL comparison does not cover either store.
 5. Publishes the address of the verified database (`data/database-host` in SSM). Until then the data host does not start n8n, RabbitMQ
    or MongoDB. Identity starts at the same time, because it only needs RDS. The storage broker and the other services wait for the
    data host.
@@ -119,7 +119,7 @@ of them no command can stop or delete anything, so nothing here depends on a las
 | "still exist and cost money" | Look at the listed resources in AWS. Repeat `down` |
 | "The old state path is open" | `up` closes it. Nobody may run an older workflow until then |
 | "The old state path holds a real Terraform state" | An older workflow or script wrote it. Stop and compare it with AWS: it can own a second network |
-| "The restored data does not match the backup" | No service has started. Repeat `down`, then `up --restore <backup folder>`, which uses the dumps. Then run the Search and Analytics backfill |
+| "The restored data does not match the backup" | Keep QA frozen and application writers off. Preserve the mismatch report and the verified recovery point. Review whether `down` is safe in the current state before using the documented `up --restore <backup folder>` path. Verify restored data before resuming consumers or using the controlled projection recovery runbook |
 | The registry does not hold an image | `up --release <folder>` with the candidate of the sealed release |
 | A workflow says that QA is not running | Run `up` before deploying. Staging with `stage_only` works while QA is down |
 

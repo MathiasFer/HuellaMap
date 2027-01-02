@@ -3,8 +3,7 @@
 Map, Organization, Scraper, Enrichment and Deduplication join the existing QA stacks. Everything is **off by default**: without the new
 inputs, QA is the same as before. PROD refuses these services.
 
-**Status:** Terraform, scripts and images were tested locally, with a simulated AWS. **Nothing was deployed.** The checks that need AWS are
-[at the end](#pending-in-aws).
+**Evidence:** This document describes the original implementation and local rehearsal. The nine-service QA runtime was subsequently deployed and sealed in [session 2B](qa-migration-session-2.md#result-of-session-2b). See the [current deployment diagram](qa-nine-service-architecture.md) and [acceptance matrix](final-acceptance.md#outstanding-evidence-matrix) for what still needs evidence.
 
 ## Where everything runs
 

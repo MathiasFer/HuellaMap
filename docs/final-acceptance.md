@@ -232,48 +232,33 @@ The code is ready and was tested without AWS. [Its guide](../infrastructure/obse
 5. Open Grafana through Session Manager, on `http://127.0.0.1:13000`. There is no public address. The three dashboards show data.
 6. If all of it passed, a pull request keeps the setting, and the variables `QA_CLEAN_TFVARS_JSON` of GitHub are exported again. Otherwise run `remove` and discard the setting.
 
-## Open issues of Sprints 3 and 4
+## Outstanding evidence matrix
 
-Reviewed on 2026-12-31 against the criteria of each issue.
+This matrix tracks the gaps recorded at the pinned review baseline. Evidence from subsequent sessions can satisfy an item when its candidate, run and result are linked. Local tests, recorded AWS executions, technical review and human approval are separate evidence types.
 
-**Local work finished**
+| Issue | Evidence already available | Missing evidence for closure |
+|---|---|---|
+| [#51 HM-37](https://github.com/MathiasFer/HuellaMap/issues/51), [#196 HM-58](https://github.com/MathiasFer/HuellaMap/issues/196) | Selective reuse in CI and protected QA delivery with a seal | Two consecutive Reports-only deliveries with unchanged digests and verified manifests, plus qualifying rollback evidence. See the [minimal execution plan](reports-selective-deployment-evidence.md). |
+| [#195 HM-57](https://github.com/MathiasFer/HuellaMap/issues/195) | Session 2B verified restored data and backups, with teardown outside the time limit | Two qualifying cycles under the approved criteria, real rollback between compatible seals and independent review of the evidence. |
+| [#194 HM-56](https://github.com/MathiasFer/HuellaMap/issues/194), [#201 HM-63](https://github.com/MathiasFer/HuellaMap/issues/201) | Repository safeguards for private access | Authorized dedicated instance profile, bastion access after successive reconstructions and audit evidence. The negative isolation tests can run separately. |
+| [#202 HM-64](https://github.com/MathiasFer/HuellaMap/issues/202), [#215 HM-77](https://github.com/MathiasFer/HuellaMap/issues/215) | Nine services and 37 routes exercised locally via [Newman](../tests/api-smoke/README.md#recorded-local-evidence) | Link the successful CI execution with the corresponding coverage. |
+| [#203 HM-65](https://github.com/MathiasFer/HuellaMap/issues/203), [#212 HM-74](https://github.com/MathiasFer/HuellaMap/issues/212) | Local business flows and partial QA validation | Complete post-reconstruction QA business flows with cleanup evidence. |
+| [#205 HM-67](https://github.com/MathiasFer/HuellaMap/issues/205) | Runbooks and static technical observations in the [review register](runbook-reviews.md) | Independent reviewer for the two runbooks and owner sign-off. Link supporting ATAM/QuaDAI evidence. |
+| [#206 HM-68](https://github.com/MathiasFer/HuellaMap/issues/206) | Nine-service deployment in session 2B | Post-reconstruction route checks including 429. Full external-source acceptance depends on an authorized source. |
+| [#208 HM-70](https://github.com/MathiasFer/HuellaMap/issues/208) | MQTT telemetry observed in QA | Alert delivery and post-rebuild telemetry verification in both cycles. |
+| [#211 HM-73](https://github.com/MathiasFer/HuellaMap/issues/211) | Ten Organization checks in session 2B, final sign-in failed | Successful Organization web flow with cleanup in QA and Map validation on Android and Windows. |
+| [#214 HM-76](https://github.com/MathiasFer/HuellaMap/issues/214) | Local load and recovery baseline | Compare QA load with baseline, publish while a consumer is stopped and record smoke results after restore. |
+| [#213 HM-75](https://github.com/MathiasFer/HuellaMap/issues/213), [#216 HM-78](https://github.com/MathiasFer/HuellaMap/issues/216) | Architecture, decision records and staged acceptance | Link final evidence and record scope decisions for tenth service, monitoring, AD, HA and bastion. Complete independent documentation review. |
+| [#72 HM-47](https://github.com/MathiasFer/HuellaMap/issues/72) | Automation implementation | Controlled 100-report run, flag off/on checks and alerts. |
+| [#224](https://github.com/MathiasFer/HuellaMap/issues/224) | Operational QA domain used in the recorded runs | Written authorization and university DNS change. |
+| [#239 HM-79](https://github.com/MathiasFer/HuellaMap/issues/239) | Corrected Analytics checks | Live QA validation for all three roles. |
+| [#240 HM-80](https://github.com/MathiasFer/HuellaMap/issues/240) | Local historical posts exercised with sealed artifacts | Approved photo rules and independently labelled evaluation. Live external moderation and source evidence remain pending. Keep automatic publication off. |
 
-| Issue | Evidence |
-|---|---|
-| #204 HM-66 | Closed. Load gate in CI, and the baseline of 50 users for 2 minutes in [its table](hm-58-local-integration-scenarios.md#local-load-baseline-hm-66) |
-| #200 HM-62 | Closed. The example of each of the nine services, executed in Swagger UI: [recorded examples](hm-62-api-reference.md#recorded-examples) |
-| #207 HM-69 | Closed. Kafka stopped for 10 minutes with 50 changes and two publishers: [outage exercise](hm-42-event-recovery.md#outage-exercise-of-2026-12-31-hm-69) |
-| #202 HM-64, #215 HM-77 | The nine services pass through the local gateway, and the 37 routes have a request: [record](../tests/api-smoke/README.md#recorded-local-evidence). They need the same result in CI, which the promotion of session 4 gives |
+### Completed evidence retained
 
-**Need a decision or a signature of the owner, without AWS**
-
-| Issue | What is missing |
-|---|---|
-| #205 HM-67 | A reviewer other than Claude for two runbooks, and the signature in [the reviews](runbook-reviews.md) |
-| #240 HM-80 | What makes a photo authorized, and the evaluation with independent labels. The owner can fill a sheet with 60 historical posts, which stays outside Git. **Without it no accuracy is claimed**, and automatic publication stays off |
-
-**Need final evidence in QA**
-
-| Issue | What is missing |
-|---|---|
-| #195 HM-57 | The two cycles, the real rollback and the independent review |
-| #196 HM-58, #51 HM-37 | The rollback, and consecutive manifests, in session 4. Also **two workflow runs where only one service changes and is deployed**. The release of session 4 changes seven services, so it does not prove this |
-| #206 HM-68 | The smoke tests of the routes, including 429, after a reconstruction. The WebSocket decision is [ADR 0011](adr/0011-map-push-channel.md) |
-| #208 HM-70 | The telemetry works in QA and survived a teardown. Missing: the alert in QA and the check after a rebuild in the two cycles |
-| #239 HM-79 | The corrected Analytics check against QA, for the three roles |
-| #203 HM-65, #212 HM-74 | The business processes in QA after a reconstruction, without leftover data |
-| #211 HM-73 | The flows of an organization from the web in QA, and the map on Android and Windows |
-| #214 HM-76 | Load against the baseline, publication with a consumer stopped, and the smoke test after a restoration |
-| #72 HM-47 | 100 consecutive reports, the flag off and on, and the alerts |
-| #213 HM-75, #216 HM-78 | The last ones. They consolidate the others, and #216 needs a reviewer who did not write the documents |
-
-**External dependencies.** The project cannot resolve them alone
-
-| Issue | Dependency |
-|---|---|
-| #224 | Written authorization and DNS change of the university |
-| #194 HM-56, #201 HM-63 | The bastion needs an instance profile other than `LabInstanceProfile`, and AWS Academy does not allow creating one. The isolation tests of #201 can run without it, but its audit record cannot |
-| #206 and #240, in part | A permitted source of external posts |
+- #204 HM-66: [local load baseline](hm-58-local-integration-scenarios.md#local-load-baseline-hm-66) with 50 users for two minutes, plus the CI load gate.
+- #200 HM-62: [recorded Swagger examples](hm-62-api-reference.md#recorded-examples) for the nine services.
+- #207 HM-69: [10-minute Kafka outage exercise](hm-42-event-recovery.md#outage-exercise-of-2026-12-31-hm-69) with 50 changes and two publishers.
 
 ## Order
 
