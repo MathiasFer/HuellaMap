@@ -140,8 +140,10 @@ At the end: `python scripts\validate_reconstruction.py summary "$output\captures
 | Stable capture | Every line says PASS, with every load balancer target healthy |
 | Images | The digests of the sealed release, and no other |
 | Access | Certificate valid and HTTPS answers 200 |
-| Smoke subset | The commands end with code 0, and the load gives p95 below 500 ms with less than 1 % of errors |
+| Smoke subset | The commands end with code 0, and the load gives p95 below 1,000 ms with less than 1 % of errors |
 | Consecutive | No change of image, event, secret or configuration between them. A failure, a retry, an exception or an unfinished check means that the cycle does not count |
+
+This guide said 500 ms until 2027-01-01, by mistake. #195 asks for the load baseline, and `tests/load/reports-api.js` has used 1,000 ms since 2026-12-01. The owner confirmed 1,000 ms before the valid cycles ran. The p95 of 500 ms with 50 users is a separate requirement of #214 and does not change.
 
 ### Evidence
 
