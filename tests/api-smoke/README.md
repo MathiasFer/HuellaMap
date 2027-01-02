@@ -17,7 +17,7 @@ Map has public viewport and density tests, including invalid input and invalid J
 
 ## Through the gateway
 
-`run-gateway.py` runs the collection of the nine services with one address, the one of the gateway. The `… health` folders stay out, because those paths have no public route.
+`run-gateway.py` runs the collection of the nine services with one address, the one of the gateway. The `… health` folders stay out, because those paths have no public route. The ingestion of the organizations is internal: with `--qa` the collection expects the 404 of the load balancer, and in the other runs the refusal of the service.
 
 ```sh
 python tests/api-smoke/check-gateway-coverage.py     # every route of the gateway has a request

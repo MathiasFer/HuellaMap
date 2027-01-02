@@ -3058,7 +3058,10 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                  "// Internal operation. In QA the public load balancer hides it, before the service can answer.",
+                  "const hidden = pm.environment.get(\"INTERNAL_ROUTES_HIDDEN\") === \"true\";",
+                  "pm.test(`Expected HTTP ${hidden ? 404 : 401}`, () => pm.response.to.have.status(hidden ? 404 : 401));",
+                  "if (hidden) pm.test(\"The load balancer answers, not the service\", () => pm.expect(pm.response.headers.get(\"Content-Type\")).to.match(/^text\\/plain/));"
                 ]
               }
             }
@@ -3282,7 +3285,10 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                  "// Internal operation. In QA the public load balancer hides it, before the service can answer.",
+                  "const hidden = pm.environment.get(\"INTERNAL_ROUTES_HIDDEN\") === \"true\";",
+                  "pm.test(`Expected HTTP ${hidden ? 404 : 403}`, () => pm.response.to.have.status(hidden ? 404 : 403));",
+                  "if (hidden) pm.test(\"The load balancer answers, not the service\", () => pm.expect(pm.response.headers.get(\"Content-Type\")).to.match(/^text\\/plain/));"
                 ]
               }
             }
