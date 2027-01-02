@@ -30,6 +30,17 @@ The limit is a protection and stays. Access to the private load balancer from an
 
 Analytics passes its own threshold of 1,000 ms ([HM-38](hm-38-qa-integration-validation.md)), not the 500 ms of #214.
 
+**Why Analytics was slow: it had just started.** Another [run](https://github.com/MathiasFer/HuellaMap/actions/runs/53207292742) repeated the same profile on the same service, without a restart between both:
+
+| 0.5 vCPU, p95 ms | All | Dashboard | Summary | Distribution | Trend |
+|---|---:|---:|---:|---:|---:|
+| Just started | 600 | 704 | 513 | 699 | 540 |
+| The same service, two minutes later | **138** | 189 | 96 | 121 | 115 |
+
+The p95 of the first 20 seconds was 2,058 ms; from the minute on it was between 111 and 214.
+
+From its start to the end of the first two minutes the service used 60 seconds of CPU and the limit of its task stopped it again and again, while Java compiled the code; in the next two it used 23. With 1 vCPU the first run already gives 182 ms. No query needs a change, and nothing was changed: not the service, its CPU or the threshold. The first measurement stays in the table above.
+
 **Gateway** in QA, route of Search:
 
 | Phase | Requests | Result |

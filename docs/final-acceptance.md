@@ -1,6 +1,6 @@
 # Final acceptance: two cycles, the rollback and the open issues
 
-Prepared offline on 2026-12-31, after [session 2B](qa-migration-session-2.md#result-of-session-2b). **Session 3 has no two consecutive valid cycles yet**: see [the attempts](#attempts-of-2027-01-01). Each session in AWS, each promotion to `qa` and each deployment needs
+Prepared offline on 2026-12-31, after [session 2B](qa-migration-session-2.md#result-of-session-2b). **Session 3 is done: two consecutive valid cycles on 2027-01-01**: see [the attempts](#attempts-of-2027-01-01). Each session in AWS, each promotion to `qa` and each deployment needs
 the authorization of the owner. PROD and the previous account are not part of it.
 
 ## What changed since 2B
@@ -54,7 +54,17 @@ Third, with both corrections (`3488c73`): **valid**. `up` 31.3 minutes, `down` 2
 
 Fourth, the consecutive one, with the same commit: **failed after 14 minutes**. dynv6, the external DNS, did not answer in 30 seconds when `up` published the name. It answered again a minute later. No service had started, and the environment was destroyed with the verified backup of the third. Now `up` tries the publication four times, 15 seconds apart; an answer that refuses the change still stops it at once.
 
-Two consecutive cycles without failures are needed, so both start again from zero.
+Fifth and sixth, with `91fe915` in both and nothing changed between them: **two consecutive valid cycles**.
+
+| | Limit | Fifth | Sixth |
+|---|---:|---:|---:|
+| `up`, minutes | 45 | 43.0 | 35.4 |
+| Verified backup and `down`, minutes | 35 | 26.0 | 19.3 |
+| Tables compared, with 0 mismatches | | 208 | 208 |
+| Smoke load, p95 in ms | 1,000 | 599 | 671 |
+| Backup | | `20270101T230803Z` | `20270102T001759Z` |
+
+Each command ran once, and the DNS publication worked at its first attempt. RDS alone took 15.8 minutes in the fifth. The [record in #195](https://github.com/MathiasFer/HuellaMap/issues/195) has every step and the known failures of the gateway collection.
 
 ### Prerequisites
 
@@ -239,19 +249,19 @@ This matrix tracks the gaps recorded at the pinned review baseline. Evidence fro
 | Issue | Evidence already available | Missing evidence for closure |
 |---|---|---|
 | [#51 HM-37](https://github.com/MathiasFer/HuellaMap/issues/51), [#196 HM-58](https://github.com/MathiasFer/HuellaMap/issues/196) | Selective reuse in CI and protected QA delivery with a seal | Two consecutive Reports-only deliveries with unchanged digests and verified manifests, plus qualifying rollback evidence. See the [minimal execution plan](reports-selective-deployment-evidence.md). |
-| [#195 HM-57](https://github.com/MathiasFer/HuellaMap/issues/195) | Session 2B verified restored data and backups, with teardown outside the time limit | Two qualifying cycles under the approved criteria, real rollback between compatible seals and independent review of the evidence. |
+| [#195 HM-57](https://github.com/MathiasFer/HuellaMap/issues/195) | [Two consecutive valid cycles](#attempts-of-2027-01-01) on 2027-01-01 | Real rollback between compatible seals and independent review of the evidence. |
 | [#194 HM-56](https://github.com/MathiasFer/HuellaMap/issues/194), [#201 HM-63](https://github.com/MathiasFer/HuellaMap/issues/201) | Repository safeguards for private access | Authorized dedicated instance profile, bastion access after successive reconstructions and audit evidence. The negative isolation tests can run separately. |
 | [#202 HM-64](https://github.com/MathiasFer/HuellaMap/issues/202), [#215 HM-77](https://github.com/MathiasFer/HuellaMap/issues/215) | Nine services and 37 routes exercised locally via [Newman](../tests/api-smoke/README.md#recorded-local-evidence) | Link the successful CI execution with the corresponding coverage. |
-| [#203 HM-65](https://github.com/MathiasFer/HuellaMap/issues/203), [#212 HM-74](https://github.com/MathiasFer/HuellaMap/issues/212) | Local business flows and partial QA validation | Complete post-reconstruction QA business flows with cleanup evidence. |
+| [#203 HM-65](https://github.com/MathiasFer/HuellaMap/issues/203), [#212 HM-74](https://github.com/MathiasFer/HuellaMap/issues/212) | Local business flows. In QA after each reconstruction, the direct flow from Reports to Search, Analytics and web: 13 of 13 | The external and the organization flows in QA. |
 | [#205 HM-67](https://github.com/MathiasFer/HuellaMap/issues/205) | Runbooks and static technical observations in the [review register](runbook-reviews.md) | Independent reviewer for the two runbooks and owner sign-off. Link supporting ATAM/QuaDAI evidence. |
-| [#206 HM-68](https://github.com/MathiasFer/HuellaMap/issues/206) | Nine-service deployment in session 2B | Post-reconstruction route checks including 429. Full external-source acceptance depends on an authorized source. |
-| [#208 HM-70](https://github.com/MathiasFer/HuellaMap/issues/208) | MQTT telemetry observed in QA | Alert delivery and post-rebuild telemetry verification in both cycles. |
+| [#206 HM-68](https://github.com/MathiasFer/HuellaMap/issues/206) | Nine-service deployment in session 2B | 429, 401 and 403 shown in QA after a reconstruction. Pending: the six corrected routes in QA, after session 4. Full external-source acceptance depends on an authorized source. |
+| [#208 HM-70](https://github.com/MathiasFer/HuellaMap/issues/208) | MQTT telemetry observed in QA. After a rebuild the broker starts, refuses clients without an account or TLS, and the monitor keeps its last state | Alert delivery in QA, and telemetry of a complete real collection. |
 | [#211 HM-73](https://github.com/MathiasFer/HuellaMap/issues/211) | Ten Organization checks in session 2B, final sign-in failed | Successful Organization web flow with cleanup in QA and Map validation on Android and Windows. |
-| [#214 HM-76](https://github.com/MathiasFer/HuellaMap/issues/214) | Local load and recovery baseline | Compare QA load with baseline, publish while a consumer is stopped and record smoke results after restore. |
+| [#214 HM-76](https://github.com/MathiasFer/HuellaMap/issues/214) | Local load and recovery baseline, smoke results after each restore, and [two load profiles](hm-76-load-profiles.md) | Owner decision about the capacity profile, and publication in QA while a consumer is stopped. |
 | [#213 HM-75](https://github.com/MathiasFer/HuellaMap/issues/213), [#216 HM-78](https://github.com/MathiasFer/HuellaMap/issues/216) | Architecture, decision records and staged acceptance | Link final evidence and record scope decisions for tenth service, monitoring, AD, HA and bastion. Complete independent documentation review. |
 | [#72 HM-47](https://github.com/MathiasFer/HuellaMap/issues/72) | Automation implementation | Controlled 100-report run, flag off/on checks and alerts. |
 | [#224](https://github.com/MathiasFer/HuellaMap/issues/224) | Operational QA domain used in the recorded runs | Written authorization and university DNS change. |
-| [#239 HM-79](https://github.com/MathiasFer/HuellaMap/issues/239) | Corrected Analytics checks | Live QA validation for all three roles. |
+| [#239 HM-79](https://github.com/MathiasFer/HuellaMap/issues/239) | Live QA validation for USER and ORGANIZATION on 2027-01-01 | Live QA validation for ADMIN. |
 | [#240 HM-80](https://github.com/MathiasFer/HuellaMap/issues/240) | Local historical posts exercised with sealed artifacts | Approved photo rules and independently labelled evaluation. Live external moderation and source evidence remain pending. Keep automatic publication off. |
 
 ### Completed evidence retained
@@ -263,8 +273,8 @@ This matrix tracks the gaps recorded at the pinned review baseline. Evidence fro
 ## Order
 
 1. Promotion to `qa` and its four gates, without a deployment.
-2. Session 3, with the two cycles.
+2. Session 3, with the two cycles. **Done on 2027-01-01.**
 3. Session 4, with the rollback. The QA checks of the table run in both sessions, in the time that is left.
 4. Metrics, independent review, #216 and #213.
 
-Preserve at every step the sealed release, the backups `20270101T004901Z`, `20270101T151239Z`, `20270101T182210Z`, `20270101T202627Z` and `supabase-20270101T015211Z`, and the earlier ones.
+Preserve at every step the sealed release, the backups `20270101T004901Z`, `20270101T151239Z`, `20270101T182210Z`, `20270101T202627Z`, `20270101T230803Z`, `20270102T001759Z` and `supabase-20270101T015211Z`, and the earlier ones.

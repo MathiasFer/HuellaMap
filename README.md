@@ -126,7 +126,7 @@ More commands: [Identity](services/identity-service/README.md) and [Reports](ser
 
 | Capability | QA | PROD |
 | --- | --- | --- |
-| Clean platform bootstrap with Terraform, web plus nine microservices | Rebuilt in session 2B; timed lifecycle acceptance pending | Pending clean account bootstrap |
+| Clean platform bootstrap with Terraform, web plus nine microservices | Rebuilt in session 2B; [two consecutive timed cycles](docs/final-acceptance.md#attempts-of-2027-01-01) on 2027-01-01, rollback pending | Pending clean account bootstrap |
 | Login and navigation | Validated | Pending |
 | Report creation with photos | Working after the storage broker fix; full manual validation pending | Pending |
 | Search: text, filters, sorting, distance and radius | Validated with synthetic demo data | Pending |
