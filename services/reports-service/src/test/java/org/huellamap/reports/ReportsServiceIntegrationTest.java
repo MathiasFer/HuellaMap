@@ -1080,6 +1080,91 @@ class ReportsServiceIntegrationTest {
                 UUID.fromString(withBreed)));
     }
 
+    /** Each page brings its photos in one query. The answers must be the ones that one query for each report gave. */
+    @Test
+    void aPageOfReportsHasItsOwnPhotosInTwoQueries() throws Exception {
+        String place = "Fotos " + UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        UUID locality = UUID.randomUUID();
+        jdbc.update("INSERT INTO locality (id, name) VALUES (?, ?)", locality, place);
+        // 30 reports: none, one, two or three photos, every second photo private, two publishers. One is closed and one expired.
+        for (int index = 0; index < 30; index++) {
+            UUID report = UUID.randomUUID();
+            jdbc.update("""
+                    INSERT INTO reports (id, publisher_id, type, species, sex, size, age_range, colors, description, location,
+                        location_accuracy_meters, locality_id, valid_until, created_at, status, closure_reason)
+                    VALUES (?, ?, 'LOST', 'DOG', 'UNKNOWN', 'Small', 'Adult', '{brown}', ?, ST_SetSRID(ST_MakePoint(-78.46, -0.18), 4326)::geography,
+                        20, ?, now() + ? * interval '1 day', now() - interval '10 days' - ? * interval '1 minute', ?, ?)
+                    """, report, index % 2 == 0 ? owner : other, "Reporte " + index, locality, index == 7 ? -1 : 5, index,
+                    index == 4 ? "CLOSED" : "PUBLISHED", index == 4 ? "REUNITED" : null);
+            for (int photo = 0; photo < index % 4; photo++) {
+                // The newest row is the first one written, so the order comes from the query.
+                jdbc.update("""
+                        INSERT INTO report_images (report_id, object_key, content_type, size_bytes, public_display, created_at)
+                        VALUES (?, ?, 'image/png', ?, ?, now() - ? * interval '1 minute')
+                        """, report, "page/" + report + "/" + photo, 100 + photo, photo % 2 == 0, photo);
+            }
+        }
+        var visible = jdbc.queryForList("SELECT id FROM reports WHERE locality_id = ? AND status = 'PUBLISHED' AND valid_until > now() "
+                + "ORDER BY created_at DESC", UUID.class, locality);
+        assertEquals(28, visible.size());
+
+        // Public pages: no report repeated or lost, in order, equal to the detail of each one, only with its own public photos.
+        var listed = new java.util.ArrayList<com.fasterxml.jackson.databind.JsonNode>();
+        for (int page = 0; page < 4; page++) {
+            var items = json.readTree(mockMvc.perform(get("/api/reports").param("locality", place).param("size", "10")
+                    .param("page", String.valueOf(page))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+            assertEquals(new int[]{10, 10, 8, 0}[page], items.size());
+            items.forEach(listed::add);
+        }
+        assertEquals(visible, listed.stream().map(item -> UUID.fromString(item.get("id").asText())).toList());
+        int photos = 0;
+        for (var item : listed) {
+            String id = item.get("id").asText();
+            assertEquals(json.readTree(mockMvc.perform(get("/api/reports/{id}", id)).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)), item);
+            assertEquals(jdbc.queryForList("SELECT id::text FROM report_images WHERE report_id = ?::uuid AND public_display ORDER BY created_at",
+                    String.class, id), item.get("images").findValuesAsText("id"));
+            assertTrue(item.findParents("publisherId").isEmpty() && item.findParents("sizeBytes").isEmpty());
+            photos += item.get("images").size();
+        }
+        assertEquals(jdbc.queryForObject("SELECT count(*) FROM report_images i JOIN reports r ON r.id = i.report_id WHERE r.locality_id = ? "
+                + "AND r.status = 'PUBLISHED' AND r.valid_until > now() AND i.public_display", Integer.class, locality), photos);
+
+        // The private list needs a session, and has only the reports of its account, with their private photos.
+        mockMvc.perform(get("/api/reports/mine")).andExpect(status().isUnauthorized());
+        for (UUID account : new UUID[]{owner, other}) {
+            var mine = json.readTree(mockMvc.perform(get("/api/reports/mine").param("size", "50")
+                    .with(jwt().jwt(token -> token.subject(account.toString())))).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+            assertEquals(15, mine.size());
+            for (var item : mine) {
+                assertEquals(account.toString(), item.get("publisherId").asText());
+                assertEquals(jdbc.queryForList("SELECT id::text FROM report_images WHERE report_id = ?::uuid ORDER BY created_at",
+                        String.class, item.get("id").asText()), item.get("images").findValuesAsText("id"));
+            }
+        }
+
+        // Outside a transaction each query takes one connection.
+        var queries = new java.util.concurrent.atomic.AtomicInteger();
+        var counted = new org.springframework.jdbc.datasource.DelegatingDataSource(java.util.Objects.requireNonNull(jdbc.getDataSource())) {
+            @Override
+            public java.sql.Connection getConnection() throws java.sql.SQLException {
+                queries.incrementAndGet();
+                return super.getConnection();
+            }
+        };
+        var measured = new org.huellamap.reports.infrastructure.ReportRepository(new JdbcTemplate(counted),
+                new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(counted), json);
+        assertEquals(20, measured.search(null, null, place, null, null, null, 0, 20).size());
+        assertEquals(2, queries.getAndSet(0));
+        assertEquals(15, measured.findByPublisher(owner, 0, 50).size());
+        assertEquals(2, queries.getAndSet(0));
+        assertEquals(0, measured.search(null, null, place, null, null, null, 9, 20).size());
+        assertEquals(1, queries.get());
+    }
+
     private String createReport(UUID owner, boolean addSpoofedOwner) throws Exception {
         return createReport(owner, addSpoofedOwner, "");
     }
