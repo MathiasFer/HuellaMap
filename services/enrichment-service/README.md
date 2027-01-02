@@ -48,5 +48,17 @@ docker compose up -d --wait database broker storage
 ENRICHMENT_INTEGRATION=1 .venv/Scripts/python -m pytest tests/test_integration.py
 ```
 
-The model is always a mock: the tests prove the rules above, **not how well a real model reads posts, and no call to Groq has been made yet**. CI does not run
+The model is always a mock: the tests prove the rules above, **not how well a real model reads posts**. CI does not run
 them until HM-58.
+
+Groq was first called with real posts on 2026-12-31, on the local stack, with 60 authorized historical texts after the two privacy layers and
+without photos. With the instructions of version 1 and the strict schema, the model answered null to every field of every post. Version 2 also
+describes the shape of the answer: of the same 60 posts, 44 were relevant, all 44 with a type and 38 with a species. Nobody labelled those posts, so this
+shows that the integration works and **does not measure accuracy**.
+
+Claude then read the 16 texts that version 2 discarded, against the rules above and without independent labels: 10 were right, 3 looked like real cases and 3 did not say enough. Version 3 gives a low
+confidence to a text without enough data, so it goes to a person: the same 10 are discarded and the other 6 are reviewed. In 60 other posts, it discarded 10.
+Nine were right, and one was a lost cat described with many spelling mistakes. Three posts of that group also failed in every attempt, because the model
+quoted only an emoji. Now only that field is lost. A discarded post stays in Enrichment, where an `ADMIN` can read it.
+
+Change the instructions only together with a run against the real provider.

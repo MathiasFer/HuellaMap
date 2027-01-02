@@ -9,7 +9,8 @@ for a restored one, never touches users or their passwords, and can be repeated.
   ENVIRONMENT   qa or prod. Only QA accepts the local development addresses.
   REALM         huellamap-realm.json, gzip and base64
   ADMIN_SECRET  password of the administrators
-  ORGANIZATION_CLIENT_SECRET  optional. Without it the service account of Organization stays disabled.
+  ORGANIZATION_CLIENT_SECRET, METRICS_CLIENT_SECRET  optional. Without its secret, the service account of Organization
+                or of Prometheus stays disabled.
 """
 import base64
 import gzip
@@ -23,7 +24,8 @@ import urllib.request
 TEMPORARY = "huellamap-realm-bootstrap"
 ADMINISTRATOR = "huellamap-admin"
 # Service accounts: the variable with their secret, and the only role that they receive.
-SERVICES = {"organization-service": ("ORGANIZATION_CLIENT_SECRET", "ORGANIZATION_SERVICE")}
+SERVICES = {"organization-service": ("ORGANIZATION_CLIENT_SECRET", "ORGANIZATION_SERVICE"),
+            "observability": ("METRICS_CLIENT_SECRET", "METRICS_READER")}
 LOCAL = ("http://localhost:", "http://127.0.0.1:")
 
 
@@ -142,14 +144,22 @@ def reconcile(api, realm):
             for scope in sorted(set(names) - assigned[kind]):
                 api.change(f"client {name}: {kind} scope {scope}", "PUT", f"{one}/{kind}-client-scopes/{scopes[scope]}")
         if name in SERVICES:
-            service_role(api, path, one, name)
+            service_role(api, path, one, name, client)
 
 
-def service_role(api, path, client, name):
+def service_role(api, path, client, name, definition):
     user, wanted = api.call("GET", f"{client}/service-account-user")["id"], SERVICES[name][1]
     assigned = f"{path}/users/{user}/role-mappings/realm"
     if wanted not in {role["name"] for role in api.call("GET", assigned)}:
         api.change(f"client {name}: role {wanted}", "POST", assigned, [api.call("GET", f"{path}/roles/{wanted}")])
+    if definition.get("fullScopeAllowed") is False:
+        # Every account receives USER by default. This leaves in the token only the roles listed here.
+        allowed = f"{client}/scope-mappings/realm"
+        found = {role["name"]: role for role in api.call("GET", allowed)}
+        if extra := [role for role_name, role in sorted(found.items()) if role_name != wanted]:
+            api.change(f"client {name}: remove roles from its token", "DELETE", allowed, extra)
+        if wanted not in found:
+            api.change(f"client {name}: role {wanted} in its token", "POST", allowed, [api.call("GET", f"{path}/roles/{wanted}")])
 
 
 def scope_id(api, path, name):

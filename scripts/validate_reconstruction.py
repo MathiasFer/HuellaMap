@@ -281,6 +281,7 @@ class Rehearsal:
 # Every start of these hosts writes them again.
 REGENERATED = {
     clean_account.HOST_READY: "the id of the current data host",
+    clean_account.DATABASE_HOST: "the address of the verified database",
     "reports-service/ecs/BROKER_CLIENT_P12": "a new client identity, issued by the same CA",
     "reports-service/ecs/BROKER_STORE_PASSWORD": "the password of that identity",
 }
@@ -580,8 +581,8 @@ def compare(before, after):
     for name in sorted(set(old) | set(new)):
         if name not in new:
             problems.append(f"secret {name} disappeared")
-        # Only this one: an environment that never had a disposable host does not have it. The others always existed.
-        elif name not in old and name == clean_account.HOST_READY:
+        # Only these: an environment installed before they existed does not have them. The others always existed.
+        elif name not in old and name in (clean_account.HOST_READY, clean_account.DATABASE_HOST):
             notes.append(f"secret {name} was created: {REGENERATED[name]}")
         elif name not in old:
             problems.append(f"secret {name} is new and nobody classified it")

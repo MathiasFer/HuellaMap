@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 import urllib.parse
@@ -70,10 +72,11 @@ class World:
 
     def __init__(self):
         self.backup_versions, self.composite_backups = {}, set()
-        self.ignored = {}
+        self.ignored, self.gate = {}, []
+        self.counting, self.answers, self.asked, self.downloads = threading.Lock(), {}, [], {}
         self.active, self.accounts, self.valid, self.dns = FIRST, {}, True, False
         self.calls, self.stop_at, self.tagged, self.applied = 0, None, {}, []
-        self.damage, self.dns_records, self.dns_calls = None, {}, []
+        self.damage, self.dns_records, self.dns_calls, self.dns_cuts = None, {}, [], []
         self.dns_zones = [{"id": 7, "name": "example.org"}]
         self.workflows = {**dict.fromkeys(disposable.GATES, "active"), **dict.fromkeys(disposable.INCOMPATIBLE, "disabled_manually")}
         self.qa_code = "old code"
@@ -90,9 +93,10 @@ class World:
             "database": "available", "snapshots": [], "power": [], "running": [], "stopping": 0, "drain": 0, "hosts": {}, "hosts_made": 0})
 
     def run(self, command, input=None, **options):
-        self.calls += 1
-        if self.calls == self.stop_at:
-            raise Interrupted
+        with self.counting:
+            self.calls += 1
+            if self.calls == self.stop_at:
+                raise Interrupted
         command = [str(part) for part in command]
         output, code = getattr(self, command[0])(command[1:], input, options)
         if options.get("text") and isinstance(output, bytes):
@@ -270,6 +274,7 @@ class World:
                                    "transfer_bucket": None},
             "realm_task": {**task, "task_definition": arn + "realm:1"},
             "data_host": {"instance_id": here["hosts"].get("data", {}).get("InstanceId")},
+            "postgres_rds_address": "database.example.us-east-1.rds.amazonaws.com",
             "gateway_public_alb_dns_name": "balancer.example",
             **(certificate if current.get("persistent") is None else {"certificate_arn": None, "certificate_dns_records": []})}
         return json.dumps({name: {"value": value} for name, value in values.items()}).encode(), 0
@@ -309,7 +314,9 @@ class World:
             answer = {"Contents": [{"Key": key, "Size": len(value[0])} for key, value in buckets[bucket].items()
                                    if key.startswith(option.get("--prefix", ""))]}
         elif operation == "list-object-versions":
-            answer = {"Versions": list(buckets[bucket])}
+            answer = {"Versions": [{"Key": key, "VersionId": self.backup_versions.get(key, "v1") or "null", "IsLatest": True,
+                                    "ETag": hashlib.md5(contents).hexdigest()}
+                                   for key, (contents, *_) in buckets[bucket].items() if key.startswith(option.get("--prefix", ""))]}
         elif operation == "describe-db-instances":
             answer = {"DBInstances": [{"DBInstanceIdentifier": "huellamap-qa-postgres", "DBInstanceStatus": here["database"]}]
                       if here["database"] else []}
@@ -376,14 +383,20 @@ class World:
         elif operation == "get-parameters-by-path":
             answer = {"Parameters": [{"Name": name, "Type": "SecureString", "Value": value, "Version": 1}
                                      for name, value in here["parameters"].items() if name.startswith(option["--path"])]}
+        elif operation == "head-object" and self.answers.get(option["--key"]):
+            # What AWS answers to the next requests of this object, in place of the truth.
+            self.asked.append(option["--key"])
+            return self.answers[option["--key"]].pop(0)
         elif operation in ("head-object", "get-object"):
+            self.asked.append(option["--key"])
             entry = buckets[bucket].get(option["--key"])
             if entry is None:
                 return b"Backup object missing", 1
             contents, content_type = entry
             answer = {"ContentType": content_type}
             if "--checksum-mode" in rest:
-                answer["VersionId"] = self.backup_versions.get(option["--key"], "v1")
+                if (version := self.backup_versions.get(option["--key"], "v1")) is not None:
+                    answer["VersionId"] = version
                 if option["--key"] not in self.composite_backups:
                     answer.update(ChecksumType="FULL_OBJECT",
                                   ChecksumSHA256=base64.b64encode(hashlib.sha256(contents).digest()).decode())
@@ -395,6 +408,21 @@ class World:
             answer = {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}}
         elif arguments[0] == "s3" and operation == "cp":
             source, target = rest[0], rest[1]
+            if "--recursive" in rest and source.startswith("s3://"):
+                name, key = source[5:].split("/", 1)
+                for found, (contents, _kind) in list(buckets[name].items()):
+                    if found.startswith(f"{key}/"):
+                        self.asked.append(found)
+                        # What arrives in place of the truth: other contents, nothing (None), or a failure after a part of the files.
+                        contents = self.downloads.get(found, contents)
+                        if callable(contents):
+                            return contents()
+                        if contents is None:
+                            continue
+                        path = Path(target) / found.removeprefix(f"{key}/")
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(contents)
+                return b"", 0
             if "--recursive" in rest:
                 name, key = target[5:].split("/", 1)
                 for path in Path(source).rglob("*"):
@@ -420,6 +448,11 @@ class World:
             wanted = json.loads(option["--parameter-filters"])[0]["Values"]
             answer = {"Parameters": [{"Name": name, "Type": "SecureString", "LastModifiedDate": "2026-01-01T00:01:00+00:00"} for name in wanted if name in here["parameters"]]}
         elif operation == "put-parameter":
+            if "--overwrite" in arguments:
+                assert option["--name"].endswith(clean_account.DATABASE_HOST)
+                here["parameters"][option["--name"]] = option["--value"]
+                self.gate.append((option["--value"], "data" in here["hosts"]))
+                return b"{}", 0
             payload = json.loads(Path(option["--cli-input-json"].removeprefix("file://")).read_text(encoding="utf-8"))
             assert payload["Name"] not in here["parameters"]
             here["parameters"][payload["Name"]] = payload["Value"]
@@ -492,6 +525,9 @@ class World:
         if path.startswith("/zones/by-name/"):
             # As the real service with a name that is not a zone.
             raise TimeoutError
+        cut = self.dns_cuts.pop(0) if self.dns_cuts else None
+        if cut == "before":
+            raise TimeoutError
         if path == "/zones":
             answer = self.dns_zones
         elif method == "GET":
@@ -505,6 +541,9 @@ class World:
             answer = self.dns_records[int(path.rsplit("/", 1)[1])]
             answer.update(body)
         self.dns = any(row["name"] == "map" and row["data"] == "balancer.example." for row in self.dns_records.values())
+        if cut == "after":
+            # The change arrived, and its answer did not.
+            raise TimeoutError
         response = io.BytesIO(json.dumps(answer).encode())
         response.status = 200
         return response
@@ -791,7 +830,7 @@ class CleanAccountTest(unittest.TestCase):
         vault.seal({key: value for key, value in details.items() if key != "files"})
         with self.assertRaisesRegex(SystemExit, "reports: public.reports_table"):
             self.up(FIRST, "--restore", backup)
-        self.assertNotIn("data_host", self.final(FIRST))
+        self.assertEqual(self.world.gate[-1], ("pending", False), "the data host never received the address")
 
     def test_the_backup_requires_its_sealed_release(self):
         self.world.dns, self.world.active = True, SECOND
@@ -829,6 +868,29 @@ class CleanAccountTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "cannot edit the zone"):
                 dynv6.publish("dns-token", {"map.example.org": "balancer.example"})
         self.assertEqual(self.world.dns_calls, [], "nothing is written in a zone that is not its own")
+
+    def test_a_short_cut_of_the_dns_provider_does_not_stop_the_reconstruction(self):
+        dynv6, records = clean_account.script("dynv6"), {"map.example.org": "balancer.example"}
+        self.world.dns_zones = [{"id": 1, "name": "example.org"}]
+        # Each request can be lost: the zones, the records, and the change before or after it arrives.
+        for cuts in (["before"], [None, "before"], [None, None, "before"], [None, None, "after"], ["before"] * 3):
+            with self.subTest(cuts=cuts):
+                self.world.dns_records.clear()
+                self.world.dns_calls.clear()
+                self.world.dns_cuts = list(cuts)
+                dynv6.publish("dns-token", records)
+                self.assertEqual(len(self.world.dns_calls), 1, "the change is sent once")
+                self.assertEqual([row["data"] for row in self.world.dns_records.values()], ["balancer.example."])
+        # A long cut still stops, and an answer that refuses is never repeated.
+        self.world.dns_records.clear()
+        self.world.dns_cuts = ["before"] * 10
+        with self.assertRaisesRegex(SystemExit, "not reachable"):
+            dynv6.publish("dns-token", records)
+        self.assertEqual(len(self.world.dns_cuts), 10 - dynv6.ATTEMPTS)
+        self.world.dns_cuts, self.world.dns_records[1] = [], {"type": "A", "name": "map", "data": "192.0.2.9"}
+        with patch.object(dynv6, "publish_once", side_effect=dynv6.publish_once) as once, self.assertRaisesRegex(SystemExit, "other records"):
+            dynv6.publish("dns-token", records)
+        self.assertEqual(once.call_count, 1)
 
     def test_expired_credentials_and_another_account_are_different(self):
         self.world.valid = False
@@ -1169,7 +1231,7 @@ class DisposableTest(CleanAccountTest):
 
     def test_teardown_rechecks_checksum_and_version_after_confirmation(self):
         for change, error in (("checksum", "checksum mismatch"), ("version", "version changed"),
-                              ("multipart", "checksum or version mismatch")):
+                              ("multipart", "checksum mismatch")):
             with self.subTest(change=change):
                 self.install()
                 original = clean_account.Account.confirm
@@ -1217,20 +1279,20 @@ class DisposableTest(CleanAccountTest):
         self.install()
         approved = False
         confirm = clean_account.Account.confirm
-        verify = clean_account.Account.verify_backup_object
+        verify = clean_account.Account.verify_downloaded
 
         def approve(account, message):
             nonlocal approved
             confirm(account, message)
             approved = approved or message == "Destroy them?"
 
-        def interrupt(account, stamp, name, *args, **kwargs):
-            if approved and name == "db/reports.dump.gpg":
+        def interrupt(account, *args):
+            if approved:
                 raise Interrupted
-            return verify(account, stamp, name, *args, **kwargs)
+            return verify(account, *args)
 
         with (patch.object(clean_account.Account, "confirm", approve),
-              patch.object(clean_account.Account, "verify_backup_object", interrupt),
+              patch.object(clean_account.Account, "verify_downloaded", interrupt),
               self.assertRaises(Interrupted)):
             self.down()
         self.assertTrue(approved)
@@ -1241,6 +1303,143 @@ class DisposableTest(CleanAccountTest):
         self.assertEqual(self.down(), 0)
         self.assertEqual(self.progress()["recovery"]["stamp"], stamp)
         self.assertEqual(self.world.destroyed, 1)
+
+    def final_check(self, prepare):
+        """Run prepare(key of a file) right after the last confirmation, so only the verification before the destruction sees it."""
+        confirm = clean_account.Account.confirm
+
+        def approve(account, message):
+            confirm(account, message)
+            if message == "Destroy them?":
+                self.world.asked.clear()
+                prepare(lambda name: f"{account.state['recovery']['stamp']}/{name}")
+        return patch.object(clean_account.Account, "confirm", approve)
+
+    def recovery_files(self):
+        """Keys of the backup in S3: every one has to be verified."""
+        stamp, bucket = self.progress()["recovery"]["stamp"], self.here["buckets"][f"huellamap-backups-qa-{FIRST}"]
+        return {key for key in bucket if key.startswith(f"{stamp}/")}
+
+    def test_every_file_is_verified_before_the_destruction(self):
+        self.install()
+        with self.final_check(lambda _key: None):
+            self.assertEqual(self.down(), 0)
+        self.assertGreater(len(self.recovery_files()), clean_account.REQUESTS)
+        self.assertLessEqual(self.recovery_files(), set(self.world.asked))
+
+    def test_the_damage_of_any_file_is_detected(self):
+        self.install()
+        self.down()
+        account, bucket = clean_account.Account("qa", FIRST), self.here["buckets"][f"huellamap-backups-qa-{FIRST}"]
+        account.load()
+        account.verify_recovery()
+        for key in sorted(self.recovery_files()):
+            contents, kind = bucket[key]
+            bucket[key] = (contents[:-1] + bytes([contents[-1] ^ 1]), kind)
+            with self.subTest(file=key), self.assertRaisesRegex(SystemExit, "mismatch"):
+                account.verify_recovery()
+            bucket[key] = (contents, kind)
+        account.verify_recovery()
+
+    def test_a_partial_answer_never_counts_as_verified(self):
+        # The manifest: without its version, or without anything, it is refused.
+        for answer in (b'{"ChecksumType": "FULL_OBJECT", "ChecksumSHA256": "AAAA"}', b"{}", b""):
+            with self.subTest(answer=answer):
+                self.install()
+                with self.final_check(lambda key, answer=answer: self.world.answers.update({key("backup.json"): [(answer, 0)]})):
+                    self.refused("version changed: backup.json")
+                self.assertFalse(self.progress().get("destroying"))
+                self.run_main("up", FIRST)
+        # The other files: the download says that it finished, but a file is missing, cut or empty.
+        for contents in (None, b"cut", b""):
+            with self.subTest(contents=contents):
+                self.install()
+                with self.final_check(lambda key, contents=contents: self.world.downloads.update({key("db/reports.dump.gpg"): contents})):
+                    self.refused("checksum mismatch: db/reports.dump.gpg")
+                self.assertFalse(self.progress().get("destroying"))
+                self.world.downloads.clear()
+                self.run_main("up", FIRST)
+
+    def test_a_file_that_changes_during_the_download_is_not_verified(self):
+        self.install()
+
+        def replace(key):
+            name = key("db/reports.dump.gpg")
+            bucket = self.here["buckets"][f"huellamap-backups-qa-{FIRST}"]
+            original = bucket[name][0]
+
+            class Later(dict):
+                def get(self, found, default=None):
+                    if found == name:
+                        bucket[name] = (b"written later", None)
+                        return original
+                    return default
+            self.world.downloads = Later()
+        with self.final_check(replace):
+            self.refused("changed during its verification")
+        self.assertFalse(self.progress().get("destroying"))
+
+    def test_one_failed_request_stops_the_teardown_and_the_retry_verifies_everything_again(self):
+        self.install()
+        with self.final_check(lambda key: self.world.downloads.update({key("inventory.json.gpg"): lambda: (b"", 1)})):
+            self.refused("us-east-1 failed")
+        self.assertFalse(self.progress().get("destroying"))
+        self.world.downloads.clear()
+        stamp = self.progress()["recovery"]["stamp"]
+        with self.final_check(lambda _key: None):
+            self.assertEqual(self.down(), 0)
+        self.assertEqual((self.progress()["recovery"]["stamp"], self.world.destroyed), (stamp, 1))
+        self.assertLessEqual(self.recovery_files(), set(self.world.asked))
+
+    def test_one_incomplete_photo_among_many_leaves_no_backup(self):
+        self.install()
+        photos = self.here["buckets"][f"huellamap-photos-qa-{FIRST}"]
+        photos.update({f"reports/{number}/photo.jpg": (b"photo %d" % number, "image/jpeg") for number in range(20)})
+        original = clean_account.Account.aws
+
+        def cut(account, *args, **options):
+            answer = original(account, *args, **options)
+            return answer[:-1] if args[:2] == ("s3", "cp") and args[2].endswith("/reports/13/photo.jpg") else answer
+        with patch.object(clean_account.Account, "aws", cut):
+            self.refused("not downloaded completely")
+        self.assertIsNone(self.progress().get("recovery"))
+        self.assertEqual(self.down(), 0)
+        self.assertEqual(self.world.destroyed, 1)
+
+    def test_an_incomplete_verification_is_not_a_verification(self):
+        self.install()
+
+        def lose(key):
+            self.world.downloads.update(dict.fromkeys(sorted(self.recovery_files() - {key("backup.json")})[1:]))
+        with self.final_check(lose):
+            self.refused("checksum mismatch")
+
+    def test_simultaneous_requests_are_bounded_ordered_and_stop_at_the_first_failure(self):
+        lock, state = threading.Lock(), {"now": 0, "most": 0}
+
+        def work(item):
+            with lock:
+                state["now"] += 1
+                state["most"] = max(state["most"], state["now"])
+            threading.Event().wait(0.05 if item % 2 else 0.01)  # The tests replace time.sleep.
+            with lock:
+                state["now"] -= 1
+            return item
+        self.assertEqual(list(clean_account.each(work, range(30))), list(range(30)))
+        self.assertEqual((clean_account.REQUESTS, state["now"]), (6, 0))
+        self.assertTrue(1 < state["most"] <= 6, state["most"])
+        self.assertEqual(list(clean_account.each(work, [])), [])
+
+        started = []
+
+        def fails(item):
+            started.append(item)
+            if item == 3:
+                raise SystemExit("request 3 failed")
+            return item
+        with self.assertRaisesRegex(SystemExit, "request 3 failed"):
+            list(clean_account.each(fails, range(100)))
+        self.assertLess(len(started), 3 + 2 * clean_account.REQUESTS)
 
     def test_photo_keys_round_trip_without_collisions_and_legacy_restore_still_works(self):
         folder = self.backup()
@@ -1364,7 +1563,7 @@ class DisposableTest(CleanAccountTest):
             self.here["buckets"][account.backups].pop(f"{stamp}/db/reports.dump.gpg")
             return versions
         with patch.object(clean_account.Account, "upload_backup", lost):
-            self.refused("aws --region .* failed")
+            self.refused("version changed: db/reports.dump.gpg")
         # A writer that starts during the backup.
         with patch.object(clean_account.Account, "quiesce", lambda account: self.here["running"].append("task")):
             self.refused("Shutdown is unconfirmed")
@@ -1465,6 +1664,68 @@ class DisposableTest(CleanAccountTest):
             self.run_main("ready", FIRST)
         self.world.wrong_image = None
         self.assertEqual(self.run_main("up", FIRST), 0)
+
+    def test_a_reconstruction_verifies_every_file_of_its_backup_before_anything_is_billed(self):
+        self.install()
+        self.down()
+        applied, bucket = len(self.world.applied), self.here["buckets"][f"huellamap-backups-qa-{FIRST}"]
+        stamp = self.progress()["recovery"]["stamp"]
+        original = dict(bucket)
+        for name in sorted(key for key in original if key.startswith(f"{stamp}/")):
+            for error, change in (("does not|checksum", lambda key: bucket.update({key: (original[key][0] + b"x", None)})),
+                                  ("version", lambda key: self.world.backup_versions.update({key: "v2"})),
+                                  ("missing|version", lambda key: bucket.pop(key))):
+                with self.subTest(name=name, error=error):
+                    change(name)
+                    with self.assertRaisesRegex(SystemExit, f"{error}|failed"):
+                        self.run_main("up", FIRST)
+                    bucket.update(original)
+                    self.world.backup_versions.clear()
+        self.assertEqual(len(self.world.applied), applied)
+        self.assertEqual(self.run_main("up", FIRST), 0)
+
+    def test_a_backup_bucket_without_versioning_is_verified_and_a_failed_start_can_be_closed(self):
+        """The bucket of QA: HEAD gives no version, and the list of versions says "null"."""
+        self.install()
+
+        class Unversioned(dict):
+            def get(self, _key, _default=None):
+                return None
+        self.world.backup_versions = Unversioned()
+        self.down()
+        recovery = self.progress()["recovery"]
+        self.assertEqual(set(recovery["versions"].values()), {None})
+        bucket, key = self.here["buckets"][f"huellamap-backups-qa-{FIRST}"], f"{recovery['stamp']}/db/reports.dump.gpg"
+        original, applied = bucket[key], len(self.world.applied)
+        for change, error in ((lambda: bucket.update({key: (original[0] + b"x", None)}), "checksum mismatch"),
+                              (lambda: bucket.pop(key), "version changed: db/reports.dump.gpg")):
+            change()
+            with self.assertRaisesRegex(SystemExit, error):
+                self.run_main("up", FIRST)
+            bucket[key] = original
+        self.assertEqual(len(self.world.applied), applied)
+        # "down" closes the failed start with the same backup, and the next "up" is measured from its own beginning.
+        self.assertEqual(self.down(), 0)
+        self.assertEqual((self.progress()["recovery"]["stamp"], self.progress()["attempt"]), (recovery["stamp"], None))
+        self.assertEqual(self.run_main("up", FIRST), 0)
+
+    def test_the_services_wait_for_the_data_host_and_the_address_for_the_comparison(self):
+        self.install()
+        self.down()
+        order, names = [], ("apply", "compare_recovery", "database_host", "check_dns", "realm", "wait_for_host")
+        with contextlib.ExitStack() as stack:
+            for name in names:
+                original = getattr(clean_account.Account, name)
+
+                def record(account, *args, _name=name, _original=original, **kwargs):
+                    result = _original(account, *args, **kwargs)
+                    order.append(" ".join([_name, *(value for value in args if isinstance(value, str))]))
+                    return result
+                stack.enter_context(patch.object(clean_account.Account, name, record))
+            self.run_main("up", FIRST)
+        address = "database_host database.example.us-east-1.rds.amazonaws.com"
+        self.assertEqual(order[:11], ["database_host pending", "apply foundation", "check_dns", "compare_recovery", "apply data", address,
+                                      "check_dns", "apply identity", "realm", "wait_for_host", "apply services"])
 
     def test_restored_rows_that_differ_stop_the_reconstruction(self):
         self.install()
@@ -1878,12 +2139,13 @@ class DisposableTest(CleanAccountTest):
             self.clock += datetime.timedelta(minutes=40)
         with patch.object(clean_account.Account, "databases", slow), self.assertRaisesRegex(SystemExit, "no time to destroy it"):
             self.run_main("up", FIRST)
-        self.assertNotIn("data", self.here["hosts"])
+        self.assertEqual(self.world.gate[-1], ("pending", False), "the data host is running, and it still waits for the databases")
         self.assertEqual(self.down(), 0)
         self.assertEqual((len(self.rehearsed), self.world.destroyed), (1, 2), "nothing wrote, so the same backup is used")
         self.session("3:55")
         self.assertEqual(self.run_main("up", FIRST), 0)
         self.assertIn("Restored data verified", self.output)
+        self.assertEqual([value != "pending" and there for value, there in self.world.gate[-2:]], [False, True])
 
     def test_the_remains_of_an_interrupted_terraform_are_repaired(self):
         self.install()

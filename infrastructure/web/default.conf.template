@@ -18,7 +18,9 @@ server {
         return 200 "ok";
     }
 
-    location ~ ^/api/((search|analytics|map|scraper)/|organizations(/|$)) {
+    # The HTTP API only has the listed routes of each service, and it checks the token. Enrichment and Deduplication have one
+    # public resource each, for administrators.
+    location ~ ^/api/((search|analytics|map|scraper)/|(organizations|enrichment/posts|deduplication/assessments)(/|$)) {
         # Organization accepts batches of up to 2 MiB.
         client_max_body_size 3m;
         # A variable makes nginx resolve the name again when the addresses of the HTTP API change.

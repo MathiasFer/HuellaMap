@@ -1,6 +1,6 @@
 # Session 2 in account 190932707962: nine services, projections and first sealed release
 
-**Prepared offline on 2026-12-30. Session 2A ran on 2026-12-31 ([result](#result-of-session-2a)); 2B has not run, and needs the authorization of the owner.** The context is in
+**Prepared offline on 2026-12-30. Session 2A ran on 2026-12-31 ([result](#result-of-session-2a)); 2B ran the same day ([result](#result-of-session-2b)).** The context is in
 [qa-account-migration.md](qa-account-migration.md). All commands are for one PowerShell window, which stays open.
 
 The plan has two lab sessions, because one does not have the time (see [Time, cost and memory](#time-cost-and-memory)):
@@ -313,9 +313,18 @@ Times of the files, the log and the guards of that run. The criterion of HM-57 i
 **The main cause is not AWS or the destruction.** Every verification asks S3 for the version and the SHA-256 of 151 files, and each request starts the AWS CLI again: 1.9 s one by one, and 0.6 s each with six
 at the same time, measured on this computer. The three verifications, the versions and the photos are about 740 requests, 15 to 20 minutes.
 
-**Proposal, not implemented:** the same requests, six at a time. No check disappears: the three verifications, the exact versions, the SHA-256, the rehearsal, the stopped tasks and the protection of RDS
-stay as they are, and one failure still stops the teardown. It should save 10 to 13 minutes, which leaves `down` between 33 and 36. The next candidate is to stop the data host while the last services drain,
-but it is **not recommended**: a service could still write.
+**Correction, approved by the owner on 2026-12-31:** the same requests, at most six at a time (`REQUESTS` in `clean_account.py`). It covers the three verifications, the record of the versions and the download of the
+photos. No check disappears: the exact versions, the SHA-256, the rehearsal, the stopped tasks and the protection of RDS stay as they are.
+
+- The first failure stops the teardown with its real cause, and no other request starts.
+- An answer without its version is refused. Without its checksum, the file is downloaded and hashed.
+- The verification has to return every file of the manifest. If not, nothing is destroyed.
+- The AWS CLI already repeats a request after a 503 or a dropped connection. A checksum or version that differs is never repeated.
+- After a failure, `down` starts the verification again from the first file.
+
+It should save 10 to 13 minutes, which leaves `down` between 33 and 36. **This is an estimate:** the criterion of 35 minutes needs a real run, and the checks are not reduced to reach it.
+
+It is **not recommended** to stop the data host while the last services drain: a service could still write.
 
 ## 7. Session 2B: external posts
 
@@ -442,3 +451,52 @@ and #195 stays open.
 | `park-seed-events.py` refuses | Do not turn on the outbox. The projections stay pending |
 | A plan of the GitHub release with changes | Stop, freeze, `down` |
 | 1 h 25 min left | `down`, whatever is pending |
+
+## Result of session 2B
+
+2026-12-31, accepted by the owner. **It is not an HM-57 cycle**: `up` took 45.3 minutes and `down` 73.3, over the limits of 45 and 35.
+
+| Part | Result |
+|---|---|
+| Rebuild | 201 tables and 6016 rows, without differences |
+| Release | `qa-1fce6b815c33-53060814051-1`, sealed with the four gates. The Live Load and Live E2E jobs passed |
+| Collection on demand | The button, the history, the 36 hours and the telemetry worked. Facebook ended the session in the second source: 1 post, 1 of 6 sources |
+| Organization batch and export | 10 checks passed. The script failed at its final sign-in, and the cleanup was done apart |
+| Backup | `20270101T004901Z` with 162 files, and `supabase-20270101T015211Z`. Both verified |
+| Teardown | 304 resources. Nothing disposable remains, and the workflows are frozen |
+
+Not validated: a complete or second collection, the moderation of an external post in QA, the webhook, and the real rollback.
+
+### Why `down` took 73.3 minutes
+
+It ran before the correction of #275.
+
+| Part | Minutes |
+|---|---:|
+| Requests of the AWS CLI, one after another, about 3.2 s each: photos 7.9, versions 9, and three verifications of 9.3 | 45 |
+| Stop. The services ended in three minutes, and the load balancers kept draining for 300 s | 8.4 |
+| Dumps and snapshots | 7.1 |
+| Terraform destroy | 6 |
+| Deletion protection of RDS and the rest | 7 |
+
+The first row goes six at a time since #275. In QA the target groups now drain for 30 s, which is longer than any request of these services. PROD keeps 300 s.
+
+### The 0.74 % of the load gate
+
+21 of 2806 requests failed. 20 failed at the same moment with `lookup ... server misbehaving`, in the DNS of the GitHub runner, and one reached the limit of 10 s. QA answered 2785 of the 2785 requests that it received.
+The gate now resolves the address before it starts and gives it to k6. **The limits are the same**, and a host without an address still stops the job.
+
+### External posts with the historical dataset
+
+Facebook was not used again. Instead, 60 historical posts of the verified groups went through a local disposable stack with the images of the sealed release. Each text passed the two privacy layers of the Scraper again, 4 more
+were discarded because they could still have contact data, and no photo was sent to Groq.
+
+- Scraper: 60 stored and 60 sent. MQTT: start, heartbeat, progress and end.
+- **Groq answered null to every field of every post.** The cause was in the instructions, and the correction is in #283. With it, 44 of the 60 were relevant, all 44 with a type and 38 with a species.
+- Deduplication found 3 exact and 2 probable duplicates, and 1 related post. The sample had repeated texts on purpose.
+- Reports kept the 44 for a person. An `ADMIN` published one, added a copy as its source, rejected another and withdrew the first. The others got 401 or 403, and turning on the automatic publication got 409.
+- No message reached a dead-letter queue.
+
+Nobody labelled these posts, so this **does not measure accuracy**. Among the 16 discarded texts, 3 mention an adoption and one a search, and they were not reviewed by a person. Photos were not tested.
+
+The next steps are in [final acceptance](final-acceptance.md).

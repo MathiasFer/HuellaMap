@@ -9,7 +9,11 @@ const load = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, name), "u
 const collection = load("huellamap.postman_collection.json");
 const environment = load("local.postman_environment.json");
 const groups = new Map(collection.item.map((group) => [group.name, group]));
-const selected = [...new Set(process.argv.slice(2))];
+const options = process.argv.slice(2);
+// Only run-gateway.py --qa uses it. Without it, a token can only go to this computer.
+const live = options[0] === "--qa";
+const selected = [...new Set(live ? options.slice(1) : options)];
+const LIVE_ORIGIN = "https://qa.huellamap.dynv6.net";
 
 function main() {
   if (selected.length === 1 && selected[0] === "--list") {
@@ -33,10 +37,10 @@ function main() {
       const [, baseKey] = request.url.match(/^\{\{([A-Z_]+_BASE)\}\}/) || [];
       const value = values.get(baseKey)?.value;
       const base = value && URL.parse(value);
-      if (!base || !["127.0.0.1", "localhost", "[::1]"].includes(base.hostname) ||
+      if (!base || (live ? base.origin !== LIVE_ORIGIN : !["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) ||
           !["http:", "https:"].includes(base.protocol) || base.username || base.password ||
           base.pathname !== "/" || base.search || base.hash) {
-        throw new Error("Each selected base must point to a loopback service root.");
+        throw new Error(live ? "With --qa each base must be the QA origin." : "Each selected base must point to a loopback service root.");
       }
       if (request.auth.type === "bearer") {
         const key = request.auth.bearer[0].value.slice(2, -2);

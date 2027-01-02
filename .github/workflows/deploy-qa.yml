@@ -524,7 +524,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/qa-load"
-          docker run --rm --user "$(id -u):$(id -g)" \
+          # The DNS of the runner sometimes fails for a few seconds. k6 counts it as a failed request of every virtual user, although QA
+          # never received them. The name is resolved before measuring; without an address, the test fails.
+          host="${QA_BASE_URL#https://}"; host="${host%%/*}"
+          for attempt in {1..10}; do
+            mapfile -t addresses < <(getent ahostsv4 "$host" | awk '{print $1}' | sort -u)
+            if ((${#addresses[@]})); then break; fi
+            echo "::warning::DNS did not answer for the QA host (attempt $attempt of 10)"
+            sleep 3
+          done
+          if ((${#addresses[@]} == 0)); then
+            echo "::error::The QA host has no address; nothing was measured."
+            exit 1
+          fi
+          docker run --rm --user "$(id -u):$(id -g)" "${addresses[@]/#/--add-host=$host:}" \
             -v "$RUNNER_TEMP/qa-load:/evidence" \
             -e BASE_URL="$QA_BASE_URL" \
             -v "$GITHUB_WORKSPACE:/workspace:ro" \

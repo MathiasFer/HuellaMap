@@ -3,8 +3,7 @@
 Map, Organization, Scraper, Enrichment and Deduplication join the existing QA stacks. Everything is **off by default**: without the new
 inputs, QA is the same as before. PROD refuses these services.
 
-**Status:** Terraform, scripts and images were tested locally, with a simulated AWS. **Nothing was deployed.** The checks that need AWS are
-[at the end](#pending-in-aws).
+**Evidence:** This document describes the original implementation and local rehearsal. The nine-service QA runtime was subsequently deployed and sealed in [session 2B](qa-migration-session-2.md#result-of-session-2b). See the [current deployment diagram](qa-nine-service-architecture.md) and [acceptance matrix](final-acceptance.md#outstanding-evidence-matrix) for what still needs evidence.
 
 ## Where everything runs
 
@@ -162,6 +161,19 @@ An administrator opens **Administración, Recolección** and presses the button.
 - Nothing is published by itself. The posts still wait for a person.
 - **Not known yet:** whether the date of a post that a moderator approves is the one of the approval or the one of its creation. If it is the creation, a post approved more than
   15 minutes later is not found. Session 2B checks it.
+
+### Future alternative: collect on a local computer
+
+**Not implemented, and not a way around the platform.** On 2026-12-31 Facebook showed a security warning and ended the session. Changing the computer to avoid that control is not
+acceptable. This alternative is valid only with an authorized source: a permission of the platform, or an export that the administrators of a group provide.
+
+1. The worker runs on the computer of an administrator, with the same code, the 36 hours, the checkpoints and the two privacy layers. The session and the raw data never leave it.
+2. It sends only sanitized posts, over HTTPS, to a new endpoint of the Scraper in QA. The `ADMIN` signs in with Keycloak, with Authorization Code and PKCE, and a token of a few minutes. No password or key is stored.
+3. The endpoint validates `scraper/v1`, sanitizes again, limits the size, and stores and publishes as today, with the same outbox. The same `postId` is not stored twice.
+4. RabbitMQ, PostgreSQL and MQTT stay private. The endpoint reports the telemetry of the run.
+5. Enrichment, Deduplication and the moderation do not change, and automatic publication stays off.
+
+It needs its own issue, a threat review and the approval of the owner. Until then, sanitized historical posts are enough to validate the rest of the flow.
 
 ## Scraper telemetry
 

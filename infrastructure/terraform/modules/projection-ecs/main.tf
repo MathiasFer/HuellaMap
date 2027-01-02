@@ -22,7 +22,7 @@ locals {
     SPRING_KAFKA_SECURITY_PROTOCOL    = "SSL"
     SPRING_KAFKA_SSL_TRUST_STORE_TYPE = "PEM"
     SPRING_KAFKA_SSL_KEY_STORE_TYPE   = "PEM"
-  } : {})
+  } : {}, var.metrics ? { OBS_PROMETHEUS_ENABLED = "true", MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE = "health,info,prometheus" } : {})
   secrets = merge({
     format("%s_DB_PASSWORD", local.prefix) = var.config.database_secret_arn
     }, local.search ? { SEARCH_ELASTICSEARCH_PASSWORD = var.config.elasticsearch_secret } : {},
@@ -110,12 +110,13 @@ resource "aws_vpc_security_group_egress_rule" "task_https" {
 }
 
 resource "aws_lb_target_group" "this" {
-  name        = var.name
-  vpc_id      = var.vpc_id
-  port        = 8080
-  protocol    = "HTTP"
-  target_type = "ip"
-  tags        = var.tags
+  name                 = var.name
+  vpc_id               = var.vpc_id
+  port                 = 8080
+  protocol             = "HTTP"
+  target_type          = "ip"
+  deregistration_delay = var.deregistration_delay
+  tags                 = var.tags
 
   health_check {
     path    = "/actuator/health/readiness"
@@ -214,6 +215,10 @@ resource "aws_ecs_service" "this" {
     aws_vpc_security_group_ingress_rule.data_from_task,
     aws_vpc_security_group_egress_rule.task_https,
   ]
+}
+
+output "security_group_id" {
+  value = aws_security_group.task.id
 }
 
 output "deployment" {

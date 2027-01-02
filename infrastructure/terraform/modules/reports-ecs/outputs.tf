@@ -20,3 +20,7 @@ output "event_ports" {
   description = "Ports of the data host that the task can reach."
   value       = { for name, rule in aws_vpc_security_group_egress_rule.events : name => rule.from_port }
 }
+
+output "security_group_id" {
+  value = aws_security_group.task.id
+}

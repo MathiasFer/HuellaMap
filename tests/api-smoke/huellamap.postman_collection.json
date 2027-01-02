@@ -696,7 +696,7 @@
       ]
     },
     {
-      "name": "Scraper public",
+      "name": "Scraper health",
       "item": [
         {
           "name": "Liveness",
@@ -753,7 +753,12 @@
               }
             }
           ]
-        },
+        }
+      ]
+    },
+    {
+      "name": "Scraper public",
+      "item": [
         {
           "name": "Reject anonymous status",
           "request": {
@@ -923,7 +928,7 @@
       ]
     },
     {
-      "name": "Enrichment public",
+      "name": "Enrichment health",
       "item": [
         {
           "name": "Liveness",
@@ -980,12 +985,44 @@
               }
             }
           ]
-        },
+        }
+      ]
+    },
+    {
+      "name": "Enrichment public",
+      "item": [
         {
           "name": "Reject anonymous admin list",
           "request": {
             "method": "GET",
             "url": "{{ENRICHMENT_BASE}}/api/enrichment/posts",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject anonymous record",
+          "request": {
+            "method": "GET",
+            "url": "{{ENRICHMENT_BASE}}/api/enrichment/posts/00000000-0000-4000-8000-000000000001",
             "auth": {
               "type": "noauth"
             },
@@ -1157,7 +1194,7 @@
       ]
     },
     {
-      "name": "Deduplication public",
+      "name": "Deduplication health",
       "item": [
         {
           "name": "Liveness",
@@ -1214,12 +1251,44 @@
               }
             }
           ]
-        },
+        }
+      ]
+    },
+    {
+      "name": "Deduplication public",
+      "item": [
         {
           "name": "Reject anonymous admin list",
           "request": {
             "method": "GET",
             "url": "{{DEDUPLICATION_BASE}}/api/deduplication/assessments",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject anonymous record",
+          "request": {
+            "method": "GET",
+            "url": "{{DEDUPLICATION_BASE}}/api/deduplication/assessments/00000000-0000-4000-8000-000000000001",
             "auth": {
               "type": "noauth"
             },
@@ -1757,6 +1826,440 @@
               }
             }
           ]
+        },
+        {
+          "name": "Anonymous application",
+          "request": {
+            "method": "POST",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous invitation acceptance",
+          "request": {
+            "method": "POST",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/invitations/accept",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous decision",
+          "request": {
+            "method": "PUT",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/admin/00000000-0000-4000-8000-000000000001/status",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous profile change",
+          "request": {
+            "method": "PUT",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous member change",
+          "request": {
+            "method": "PUT",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/members/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous member removal",
+          "request": {
+            "method": "DELETE",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/members/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous batch",
+          "request": {
+            "method": "PUT",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/batches/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous batch state",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/batches/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous batch rows",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/batches/00000000-0000-4000-8000-000000000001/rows",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous export request",
+          "request": {
+            "method": "POST",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/exports",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous export state",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/exports/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous export items",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/exports/00000000-0000-4000-8000-000000000001/items",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous export file",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/exports/00000000-0000-4000-8000-000000000001/file",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous webhook removal",
+          "request": {
+            "method": "DELETE",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/webhook",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -1809,6 +2312,602 @@
                 {
                   "key": "token",
                   "value": "{{ORGANIZATION_USER_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject an empty application",
+          "request": {
+            "method": "POST",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Organization owner",
+      "item": [
+        {
+          "name": "Own profile",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/{{ORGANIZATION_ID}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_OWNER_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Own members",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/{{ORGANIZATION_ID}}/members",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_OWNER_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Own batches",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/{{ORGANIZATION_ID}}/batches",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_OWNER_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Own exports",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/{{ORGANIZATION_ID}}/exports",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_OWNER_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Own quota",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/{{ORGANIZATION_ID}}/quota",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_OWNER_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Organization outsider",
+      "item": [
+        {
+          "name": "Profile of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Members of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/members",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Batches of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/batches",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Batch state of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/batches/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Batch rows of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/batches/00000000-0000-4000-8000-000000000001/rows",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Exports of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/exports",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Export state of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/exports/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Export items of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/exports/00000000-0000-4000-8000-000000000001/items",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Export file of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/exports/00000000-0000-4000-8000-000000000001/file",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "text/csv"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Quota of an unknown organization",
+          "request": {
+            "method": "GET",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/quota",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook removal of an unknown organization",
+          "request": {
+            "method": "DELETE",
+            "url": "{{ORGANIZATION_BASE}}/api/organizations/00000000-0000-4000-8000-000000000001/webhook",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ORGANIZATION_TOKEN}}",
                   "type": "string"
                 }
               ]
@@ -1959,6 +3058,160 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "// Internal operation. In QA the public load balancer hides it, before the service can answer.",
+                  "const hidden = pm.environment.get(\"INTERNAL_ROUTES_HIDDEN\") === \"true\";",
+                  "pm.test(`Expected HTTP ${hidden ? 404 : 401}`, () => pm.response.to.have.status(hidden ? 404 : 401));",
+                  "if (hidden) pm.test(\"The load balancer answers, not the service\", () => pm.expect(pm.response.headers.get(\"Content-Type\")).to.match(/^text\\/plain/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous settings",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/settings",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous settings change",
+          "request": {
+            "method": "PUT",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/settings",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"autoPublish\": false}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous evaluation",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/evaluation",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous post",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Anonymous decision",
+          "request": {
+            "method": "POST",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/00000000-0000-4000-8000-000000000001/decisions",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"action\": \"REJECT\", \"revision\": 1, \"note\": \"smoke\"}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
                   "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));"
                 ]
               }
@@ -2025,6 +3278,195 @@
                 "value": "application/json"
               }
             ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Internal operation. In QA the public load balancer hides it, before the service can answer.",
+                  "const hidden = pm.environment.get(\"INTERNAL_ROUTES_HIDDEN\") === \"true\";",
+                  "pm.test(`Expected HTTP ${hidden ? 404 : 403}`, () => pm.response.to.have.status(hidden ? 404 : 403));",
+                  "if (hidden) pm.test(\"The load balancer answers, not the service\", () => pm.expect(pm.response.headers.get(\"Content-Type\")).to.match(/^text\\/plain/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "USER denied settings",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/settings",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "USER denied settings change",
+          "request": {
+            "method": "PUT",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/settings",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"autoPublish\": false}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "USER denied evaluation",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/evaluation",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "USER denied post",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "USER denied decision",
+          "request": {
+            "method": "POST",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/00000000-0000-4000-8000-000000000001/decisions",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"action\": \"REJECT\", \"revision\": 1, \"note\": \"smoke\"}"
+            }
           },
           "event": [
             {
@@ -2142,6 +3584,74 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Evaluation of the policy",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/evaluation",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_ADMIN_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unknown post",
+          "request": {
+            "method": "GET",
+            "url": "{{REPORTS_BASE}}/api/reports/admin/external-posts/00000000-0000-4000-8000-000000000001",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{REPORTS_ADMIN_TOKEN}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP 404\", () => pm.response.to.have.status(404));"
                 ]
               }
             }

@@ -1,0 +1,4 @@
+# Only for the data host of QA. The tasks are in the VPC, so this network needs a way out. Nothing is published.
+networks:
+  targets:
+    internal: false

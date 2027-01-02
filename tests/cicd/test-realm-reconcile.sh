@@ -24,7 +24,7 @@ command="$(sed -nE 's/^ *command *= *\[("bootstrap-admin".*)\]$/\1/p' "$ROOT/inf
 reconcile() {
   # shellcheck disable=SC2086
   docker run --rm --network "$NAME" "${database[@]}" -e ADMIN_SECRET=only-for-this-test "$NAME" $command >/dev/null || return 1
-  docker run --rm --network "$NAME" -e "BASE_URL=$BASE" -e "ENVIRONMENT=$1" -e ADMIN_SECRET=only-for-this-test ${SERVICE_SECRET:+-e "ORGANIZATION_CLIENT_SECRET=$SERVICE_SECRET"} \
+  docker run --rm --network "$NAME" -e "BASE_URL=$BASE" -e "ENVIRONMENT=$1" -e ADMIN_SECRET=only-for-this-test ${SERVICE_SECRET:+-e "ORGANIZATION_CLIENT_SECRET=$SERVICE_SECRET"} ${METRICS_SECRET:+-e "METRICS_CLIENT_SECRET=$METRICS_SECRET"} \
     -e "REALM=$(gzip -c "$ROOT/services/identity-service/realm/huellamap-realm.json" | base64 -w0)" \
     -v "$ROOT/infrastructure/realm/reconcile.py:/reconcile.py:ro" "$PYTHON" python /reconcile.py
 }
@@ -78,6 +78,26 @@ claims = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
 print(claims['aud'], sorted(set(claims['realm_access']['roles']) & {'ADMIN', 'ORGANIZATION', 'ORGANIZATION_SERVICE'}))")" || fail "service token"
 [[ "$claims" == *reports-service* && "$claims" == *"['ORGANIZATION_SERVICE']" ]] || fail "service token: $claims"
 pass "the service account of Organization needs its secret and only has its role"
+
+# Service account of Prometheus: its token never has USER, which Keycloak gives to every account.
+metrics="$(kcadm get clients -r huellamap -q clientId=observability --fields id,enabled)"
+grep -q '"enabled" : false' <<<"$metrics" || fail "the metrics account must be disabled without its secret: $metrics"
+METRICS_SECRET=only-for-this-test-metrics
+output="$(reconcile qa)" || fail "metrics account: $output"
+if grep -q "$METRICS_SECRET" <<<"$output"; then fail "the secret was printed"; fi
+output="$(reconcile qa)" && grep -q 'Realm ready; 0 changes' <<<"$output" || fail "repeated metrics account: $output"
+id="$(sed -nE 's/.*"id" : "([^"]+)".*/\1/p' <<<"$metrics")"
+kcadm create "clients/$id/scope-mappings/realm" -r huellamap -b "[$(kcadm get roles/ADMIN -r huellamap)]" >/dev/null || fail "test setup"
+output="$(reconcile qa)" && grep -q 'remove roles from its token' <<<"$output" || fail "an extra role was not removed: $output"
+claims="$(docker run --rm --network "$NAME" -e "BASE=$BASE" -e "SECRET=$METRICS_SECRET" "$PYTHON" python -c "
+import base64, json, os, urllib.parse, urllib.request
+form = urllib.parse.urlencode({'grant_type': 'client_credentials', 'client_id': 'observability', 'client_secret': os.environ['SECRET']}).encode()
+token = json.load(urllib.request.urlopen(os.environ['BASE'] + '/realms/huellamap/protocol/openid-connect/token', form))['access_token']
+body = token.split('.')[1]
+claims = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
+print(sorted(claims['aud']), claims['realm_access']['roles'])")" || fail "metrics token"
+[[ "$claims" == "['analytics-service', 'organization-service', 'reports-service', 'search-service'] ['METRICS_READER']" ]] || fail "metrics token: $claims"
+pass "the account of Prometheus needs its secret and its token only has its role"
 unset SERVICE_SECRET
 
 # The role of the dedicated E2E account: the same task with another text in its second container.

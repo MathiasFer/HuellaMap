@@ -1,5 +1,6 @@
 """Builds the web image from a small release and checks its routes against a simulated HTTPS API."""
 import hashlib
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -104,6 +105,18 @@ class WebImageTest(unittest.TestCase):
         for service in sorted(used - LOAD_BALANCER):
             self.assertEqual(self.get(f"/api/{service}/x")[0], "200", service)
 
+    def test_every_route_of_the_http_api_passes(self):
+        """QA answered 404 for Enrichment and Deduplication: the HTTP API had the routes, and this container did not forward them."""
+        spec = importlib.util.spec_from_file_location("coverage", ROOT / "tests/api-smoke/check-gateway-coverage.py")
+        coverage = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(coverage)
+        paths = {re.sub(r"\{\w+\}", "1", route.split(" ", 1)[1]) for route in coverage.routes()}
+        paths = {path for path in paths if path.split("/")[2] not in LOAD_BALANCER}
+        self.assertLessEqual({"/api/enrichment/posts/1", "/api/deduplication/assessments", "/api/scraper/status"}, paths)
+        for path in sorted(paths):
+            self.assertEqual(self.get(path, "-H", "Authorization: Bearer t", "-H", "Cookie: session=1"),
+                             ("200", f"api.test|/stage{path}|Bearer t|"), path)
+
     def test_a_batch_is_accepted_and_a_larger_body_is_not(self):
         for size, expected in ((2_500_000, "200"), (3_500_000, "413")):
             status = docker("exec", NAME, "sh", "-c", f"head -c {size} /dev/zero | curl -s -o /dev/null -w '%{{http_code}}' "
@@ -111,8 +124,11 @@ class WebImageTest(unittest.TestCase):
             self.assertEqual(status, expected)
 
     def test_other_services_never_return_the_web_page(self):
-        for path in ("/api/reports", "/api/unknown", "/api/organizationsx", "/api/enrichment/posts", "/auth/realms"):
-            self.assertEqual(self.get(path)[0], "404", path)
+        for path in ("/api/reports", "/api/unknown", "/api/organizationsx", "/auth/realms", "/api/enrichment", "/api/enrichment/",
+                     "/api/enrichment/postsx", "/api/enrichment/internal", "/api/enrichment/posts/../internal", "/api/enrichment/health",
+                     "/api/deduplication/", "/api/deduplication/assessmentsx", "/api/deduplication/actuator/health",
+                     "/api/reports/organization-reports"):
+            self.assertEqual(self.get(path, "--path-as-is")[0], "404", path)
 
     def test_a_changed_bundle_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:

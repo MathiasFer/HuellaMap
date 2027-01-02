@@ -79,3 +79,15 @@ variable "tags" {
 variable "cluster_arn" {
   type = string
 }
+
+variable "deregistration_delay" {
+  description = "Seconds that the load balancer waits for the open requests of a task that stops. The default is the one of AWS."
+  type        = number
+  default     = 300
+}
+
+variable "metrics" {
+  description = "Publish /actuator/prometheus for the METRICS_READER account. Off keeps the task definition unchanged."
+  type        = bool
+  default     = false
+}

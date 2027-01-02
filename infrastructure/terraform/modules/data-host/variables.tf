@@ -14,10 +14,6 @@ variable "subnet_id" {
 variable "security_group_id" {
   type = string
 }
-variable "rds_host" {
-  description = "Private RDS endpoint used by n8n."
-  type        = string
-}
 variable "config" {
   type = object({
     private_ip            = string

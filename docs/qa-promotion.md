@@ -83,6 +83,8 @@ If something fails after step 4, run `qa-deployment-freeze.py on --apply` and th
 
 ## 5. Real rollback, pending
 
+The first compatible release was sealed on 2026-12-31. The plan of the test and its conditions are in [final acceptance](final-acceptance.md#session-4-second-release-and-real-rollback).
+
 Rollback accepts only releases sealed with the current Terraform inputs. The active one is older and is refused, so **two** new sealed releases are
 needed. This promotion gives the first. The second should contain a real change of a service: with identical images a rollback changes
 nothing and proves little. Rollback is enabled only for that test.

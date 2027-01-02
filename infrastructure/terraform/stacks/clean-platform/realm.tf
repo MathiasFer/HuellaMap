@@ -50,6 +50,7 @@ resource "aws_ecs_task_definition" "realm" {
       secrets = concat(
         [{ name = "ADMIN_SECRET", valueFrom = "${local.identity_secret_prefix}identity-service/BOOTSTRAP_ADMIN_PASSWORD" }],
         contains(keys(var.integration_ecs), "organization") ? [{ name = "ORGANIZATION_CLIENT_SECRET", valueFrom = "${local.identity_secret_prefix}organization/service-client-secret" }] : [],
+        local.observed ? [{ name = "METRICS_CLIENT_SECRET", valueFrom = "${local.identity_secret_prefix}observability/client-secret" }] : [],
       )
       logConfiguration = local.identity_container["identity"].logConfiguration
     },
