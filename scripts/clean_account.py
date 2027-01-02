@@ -109,6 +109,8 @@ def integration_parameters(state):
 
 HOSTS = ("data", "storage-broker-primary", "storage-broker-secondary")
 HOST_READY = "data/host-ready"
+# The data host waits for it before n8n starts.
+DATABASE_HOST = "data/database-host"
 # Every request starts the AWS CLI again, about 2 seconds. This is how many of the backup run at the same time.
 REQUESTS = 6
 RELEASES = "app/releases"
@@ -221,7 +223,8 @@ def variables(settings, environment, account, state, stage):
         values["database_bastion"] = {
             "ami_id": state["ami_id"], "instance_profile_name": network["database_bastion_instance_profile"],
         }
-    if reached >= STAGES.index("data"):
+    # In QA the data host starts together with RDS and waits for the verified databases.
+    if reached >= STAGES.index("data") or persistent:
         values["data_host"] = {"private_ip": network["data_host_ip"], "ami_id": state["ami_id"],
                                "instance_profile_name": "LabInstanceProfile", "rds_ca_sha256": ca}
         if services:
@@ -1326,8 +1329,8 @@ class Account:
         self.aws("s3", "cp", str(folder / manifest), f"{target}/{manifest}", *options, raw=True)
         print(f"Copy in {target}")
         if manifest == "backup.json":
-            names = sorted({*local, manifest})
-            return dict(zip(names, each(lambda name: self.backup_head(stamp, name).get("VersionId"), names), strict=True))
+            listed = self.backup_versions(stamp)
+            return {name: listed[name][0] for name in sorted({*local, manifest})}
         return None
 
     def expired_backups(self, keep):
@@ -1536,6 +1539,27 @@ class Account:
               "next lab session starts the hosts. Use \"down\" at the beginning of that session.")
         return not active
 
+    def backup_versions(self, stamp):
+        """Version and ETag of every file. Without versioning this list says "null", and HEAD says nothing."""
+        rows = self.aws("s3api", "list-object-versions", "--bucket", self.backups, "--prefix", f"{stamp}/").get("Versions") or []
+        return {row["Key"].removeprefix(f"{stamp}/"): (None if row["VersionId"] == "null" else row["VersionId"], row["ETag"])
+                for row in rows if row["IsLatest"]}
+
+    def verify_downloaded(self, stamp, files, versions):
+        """The same versions and the SHA-256 of every file, from one download. Each run of the AWS client takes seconds, so one request
+        for each file took minutes of "up" and of "down"."""
+        before = self.backup_versions(stamp)
+        if changed := sorted(name for name, version in (versions or {}).items() if name not in before or before[name][0] != version):
+            raise SystemExit(f"Backup object version changed: {changed[0]}")
+        with tempfile.TemporaryDirectory() as folder:
+            self.aws("s3", "cp", f"s3://{self.backups}/{stamp}", folder, "--recursive", "--only-show-errors", raw=True)
+            for name, digest in files.items():
+                path = Path(folder) / name
+                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                    raise SystemExit(f"Backup object checksum mismatch: {name}")
+        if self.backup_versions(stamp) != before:
+            raise SystemExit("The backup changed during its verification")
+
     def verify_recovery(self):
         """The backup that will rebuild the environment, checked in AWS right before it is needed."""
         recovery = self.state["recovery"]
@@ -1549,12 +1573,7 @@ class Account:
         if versions is not None and set(versions) != {*files, "backup.json"}:
             raise SystemExit("The recorded backup versions do not match the manifest")
 
-        def verify(name):
-            self.verify_backup_object(stamp, name, files[name], versions)
-            return name
-
-        if list(each(verify, files)) != list(files):
-            raise SystemExit("Not every file of the backup was verified")
+        self.verify_downloaded(stamp, files, versions)
         print(f"Backup {stamp} verified: two encrypted snapshots and {len(files) + 1} files", flush=True)
 
     def compare_recovery(self):
@@ -1637,10 +1656,16 @@ class Account:
         groups = [item["attributes"]["name"] for row in json.loads(state or b"{}").get("resources", [])
                   if row["type"] == "aws_cloudwatch_log_group" and row["mode"] == "managed" for item in row["instances"]]
         saved = {}
-        for group in groups:
+
+        def read(group):
             found = self.aws("logs", "describe-log-groups", "--log-group-name-prefix", group)["logGroups"]
             if any(row["logGroupName"] == group for row in found):
-                events = self.aws("logs", "filter-log-events", "--log-group-name", group)["events"]
+                return self.aws("logs", "filter-log-events", "--log-group-name", group)["events"]
+            return None
+
+        # Only the reads are simultaneous. Each group is encrypted here, one by one.
+        for group, events in zip(groups, each(read, groups), strict=True):
+            if events is not None:
                 vault.write(f"logs/{group.strip('/').replace('/', '__')}.json", json.dumps(events).encode())
                 saved[group] = len(events)
         vault.seal({"environment": self.environment, "created": stamp, "backup": self.state["recovery"]["stamp"],
@@ -1861,8 +1886,8 @@ class Account:
                 self.init(layer)
 
     # --- Services ----------------------------------------------------------------------------------------------------
-    def check_dns(self, outputs):
-        """The certificate and the public name depend on an external DNS."""
+    def check_dns(self, outputs, wait=True):
+        """The certificate and the public name depend on an external DNS. Without waiting it only publishes the records."""
         host, balancer = self.state["host"], outputs["gateway_public_alb_dns_name"]
 
         def pending():
@@ -1877,10 +1902,10 @@ class Account:
             changed = script("dynv6").publish(self.value(DNS_TOKEN), records)
             print(f"DNS records updated: {', '.join(changed) or 'none, they were already correct'}", flush=True)
             deadline = time.monotonic() + 15 * 60
-            while records and time.monotonic() < deadline:
+            while wait and records and time.monotonic() < deadline:
                 time.sleep(15)
                 status, records = pending()
-        if records:
+        if records and wait:
             raise Waiting("Publish these records in the external DNS, wait a few minutes and repeat the same command:\n  "
                           + "\n  ".join(f"CNAME  {name}  ->  {value}" for name, value in records.items())
                           + f"\nCertificate: {status}")
@@ -1966,6 +1991,11 @@ class Account:
                 raise SystemExit(f"The data host {host} did not finish. Read its log through Session Manager and repeat the command.")
             time.sleep(15)
 
+    def database_host(self, value):
+        """The data host starts n8n only with an address. "pending" withdraws the one of the last installation."""
+        if not self.parameters([DATABASE_HOST]) or self.value(DATABASE_HOST).strip() != value:
+            self.aws("ssm", "put-parameter", "--name", self.prefix + DATABASE_HOST, "--type", "SecureString", "--overwrite", "--value", value)
+
     def up(self, args):
         self.preflight("terraform", "docker")
         self.bucket(self.state_bucket, versions=True)
@@ -2044,8 +2074,12 @@ class Account:
             self.verify_recovery()
             self.use_sealed(candidate)
         if not installed:
+            self.database_host("pending")
             with self.step("foundation"):
                 self.apply("foundation")
+            if self.disposable:
+                # The load balancer exists. The name takes more than a minute to change, while the databases are compared.
+                self.check_dns(self.outputs(), wait=False)
         if not self.use_sealed(candidate) and args.release:
             images, release = self.publish(args.release)
             self.save(images=images, release=release)
@@ -2059,23 +2093,29 @@ class Account:
                     self.save(extra_databases=sorted(created_databases))
                 self.save(**({"restore": "done"} if vault else {}),
                           **({"recovery": {**state["recovery"], "verified": True}} if rebuild else {}))
-            with self.step("data host"):
-                self.apply("data")
-                self.wait_for_parameters((*DATA_PARAMETERS, *integration_parameters(state)), "The data host")
-                self.wait_for_host()
+            # The step checks the time before n8n can write.
             with self.step("DNS"):
+                # The stage changes first: an interrupted reconstruction then needs a new backup.
+                self.apply("data")
+                self.database_host(self.outputs()["postgres_rds_address"])
                 outputs = self.outputs()
                 self.check_dns(outputs)
                 self.save(certificate_arn=outputs["certificate_arn"])
             with self.step("identity"):
                 self.apply("identity")
                 self.realm()
+            # Identity only needs RDS, so it starts while n8n and the messaging do. Every other service needs the data host.
+            with self.step("data host"):
+                self.wait_for_parameters((*DATA_PARAMETERS, *integration_parameters(state)), "The data host")
+                self.wait_for_host()
             with self.step("services"):
                 self.apply("services")
                 # The parameters of the previous hosts survive a teardown, so only the ones of these hosts count.
                 # A new lab session changes LaunchTime. The root disk keeps the moment when the host was created.
                 created = min(disk["Ebs"]["AttachTime"] for disk in self.instance("storage-broker-primary")["BlockDeviceMappings"])
                 self.wait_for_parameters(BROKER_PARAMETERS, "The storage broker", since=moment(created))
+        else:
+            self.database_host(self.outputs()["postgres_rds_address"])
         with self.step("start"):
             self.migrate_reports()
             self.apply("running")

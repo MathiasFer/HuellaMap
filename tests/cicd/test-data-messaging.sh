@@ -32,7 +32,6 @@ AWS_REGION=us-east-1
 PRIVATE_IP=$(hostname -i)
 DATA_DIR=/data
 N8N_IMAGE=unused
-N8N_DB_HOST=unused
 N8N_DB_CA_SHA256=$(sha256sum < rds-ca.pem | cut -d' ' -f1)
 MESSAGING=1
 HEARTBEAT_LIMIT_SECONDS=8

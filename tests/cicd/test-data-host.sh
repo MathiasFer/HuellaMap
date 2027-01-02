@@ -34,7 +34,6 @@ AWS_REGION=us-east-1
 PRIVATE_IP=$(hostname -i)
 DATA_DIR=/data
 N8N_IMAGE=$N8N_IMAGE
-N8N_DB_HOST=$(hostname -i)
 N8N_DB_CA_SHA256=$(sha256sum < rds-ca.pem | cut -d' ' -f1)
 ENV
 # Simulated SSM: one file per parameter.
@@ -64,7 +63,18 @@ docker exec -e "HOST=$(hostname -i)" -e "N8N=$(cat /ssm/_huellamap_qa_automation
   AUTOMATION_SCHEMA="$(gzip -c /repo/automation/n8n/db/automation-schema.sql | base64 -w0)" bash /repo/infrastructure/database-bootstrap/bootstrap.sh'
 SETUP
 
-inside -c 'bash /opt/huellamap/data-host.sh apply' || fail "first start"
+# It starts before the databases are verified: Kafka and Elasticsearch work, and nothing touches the database.
+inside -c 'echo pending > /ssm/_huellamap_qa_data_database-host
+  docker exec database psql -qAtU postgres n8n -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = \$\$public\$\$" > /tmp/tables
+  (bash /opt/huellamap/data-host.sh apply > /tmp/first.log 2>&1; echo $? > /tmp/first.exit) &
+  for _ in $(seq 1 120); do if [[ "$(docker images -q n8nio/n8n)" ]] && docker ps -q --filter name=huellamap-elasticsearch --filter health=healthy | grep -q .; then break; fi; sleep 3; done
+  sleep 15
+  test ! -e /tmp/first.exit; test -z "$(docker ps -aq --filter name=huellamap-n8n)"; test ! -e /ssm/_huellamap_qa_data_host-ready
+  docker exec database psql -qAtU postgres n8n -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = \$\$public\$\$" | cmp - /tmp/tables
+  printf "%s\n" "$(hostname -i)" > /ssm/_huellamap_qa_data_database-host
+  for _ in $(seq 1 200); do if [[ -e /tmp/first.exit ]]; then break; fi; sleep 2; done
+  cat /tmp/first.log; grep -qx 0 /tmp/first.exit' || fail "first start"
+pass "n8n waits for the verified databases"
 pass "a new host starts"
 inside -c 'bash /opt/huellamap/data-host.sh verify' || fail "connections"
 inside -c 'echo kept | docker exec -i huellamap-kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic reports.events 2>/dev/null

@@ -76,7 +76,7 @@ class CompareTest(unittest.TestCase):
 
     def test_the_regenerated_secrets_are_the_ones_that_the_hosts_write(self):
         broker = {f"reports-service/ecs/BROKER_{name}" for name in ("SERVER_CA", "RENEWAL_CA")}
-        self.assertEqual(set(tool.REGENERATED), {clean_account.HOST_READY, *clean_account.BROKER_PARAMETERS} - broker)
+        self.assertEqual(set(tool.REGENERATED), {clean_account.HOST_READY, clean_account.DATABASE_HOST, *clean_account.BROKER_PARAMETERS} - broker)
         self.assertEqual({name for name in clean_account.DATA_PARAMETERS if not tool.RENEWABLE.match(name)},
                          {"kafka/ca-pem", "search/elasticsearch-ca-pem", "automation/N8N_WEBHOOK_CA_PEM"})
 

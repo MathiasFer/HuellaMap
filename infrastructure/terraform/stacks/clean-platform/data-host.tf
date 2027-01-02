@@ -24,7 +24,7 @@ module "data_host" {
   region            = var.aws_region
   subnet_id         = local.network.public_subnet_ids[0]
   security_group_id = module.security.data_security_group_id
-  rds_host          = one(module.postgres_rds[*].address)
+  # Without a reference to RDS, so both are created at the same time. The host reads the address from SSM (data/database-host).
   config = merge(var.data_host, {
     messaging = var.data_host.messaging_role_arn == null ? null : {
       bucket   = coalesce(var.photo_bucket_name, "missing")

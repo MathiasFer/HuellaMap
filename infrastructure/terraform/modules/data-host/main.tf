@@ -27,7 +27,6 @@ locals {
     PRIVATE_IP=${var.config.private_ip}
     DATA_DIR=/mnt/huellamap-data
     N8N_IMAGE=${var.config.n8n_image}
-    N8N_DB_HOST=${var.rds_host}
     N8N_DB_CA_SHA256=${var.config.rds_ca_sha256}
   ENV
   messaging_env = var.config.messaging == null ? "" : <<-ENV
